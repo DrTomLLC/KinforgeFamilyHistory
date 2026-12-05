@@ -75,10 +75,12 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
         }
     }
 
+    // Resolve explicit reciprocal links and pedigree before creating any family edges.
+    let pedigrees = resolve_pedigrees(&records, &person_map)?;
     // Pass 3: family records → relationships
     for rec in &records {
         if rec.tag == "FAM" {
-            let rels = parse_family_record(rec, &person_map)?;
+            let rels = parse_family_record(rec, &person_map, &pedigrees)?;
             for rel in rels {
                 db.insert_relationship(&rel)?;
                 stats.relationships += 1;
@@ -590,9 +592,58 @@ fn parse_source_record(rec: &GedcomRecord) -> KinforgeResult<Source> {
 
 // ── Family record parser ──────────────────────────────────────────────────────
 
+type Pedigrees = HashMap<(String, PersonId), RelationshipType>;
+
+fn resolve_pedigrees(records: &[GedcomRecord], people: &HashMap<String, PersonId>) -> KinforgeResult<Pedigrees> {
+    let mut families = HashMap::new();
+    for rec in records.iter().filter(|r| r.tag == "FAM") {
+        if families.insert(rec.xref_id.as_str(), rec).is_some() {
+            return Err(KinforgeError::ImportExport(format!("Duplicate family reference {}", rec.xref_id)));
+        }
+    }
+    let mut result = HashMap::new();
+    for rec in records.iter().filter(|r| r.tag == "INDI") {
+        let person = people.get(&rec.xref_id).ok_or_else(|| KinforgeError::ImportExport("Missing individual mapping".into()))?;
+        for (i, line) in rec.lines.iter().enumerate().filter(|(_, l)| l.level == 1 && matches!(l.tag.as_str(), "FAMC" | "FAMS")) {
+            let xref = extract_xref(line.value.as_deref()).ok_or_else(|| KinforgeError::ImportExport("Invalid individual family reference".into()))?;
+            let family = families.get(xref.as_str()).ok_or_else(|| KinforgeError::ImportExport(format!("Unresolved individual family reference {xref}")))?;
+            let child = line.tag == "FAMC";
+            let reciprocal = family.lines.iter().any(|l| l.level == 1 && (if child { l.tag == "CHIL" } else { matches!(l.tag.as_str(), "HUSB" | "WIFE") }) && extract_xref(l.value.as_deref()).as_deref() == Some(rec.xref_id.as_str()));
+            if !reciprocal { return Err(KinforgeError::ImportExport(format!("Inconsistent {} reference to {xref}", line.tag))); }
+            if !child { continue; }
+            let mut kind = None;
+            for sub in rec.lines.iter().skip(i + 1).take_while(|l| l.level > 1) {
+                if sub.level == 2 && sub.tag == "STAT" && !sub.value.as_deref().unwrap_or_default().trim().eq_ignore_ascii_case("proven") {
+                    return Err(KinforgeError::ImportExport("Uncertain or disputed family link requires evidence-aware import".into()));
+                }
+                if sub.level != 2 || sub.tag != "PEDI" { continue; }
+                let next = match sub.value.as_deref().unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+                    "birth" => RelationshipType::ParentChild,
+                    "adopted" => RelationshipType::AdoptiveParent,
+                    "foster" => RelationshipType::Foster,
+                    other => return Err(KinforgeError::ImportExport(format!("Unsupported child pedigree {other:?}; refusing to infer biological parentage"))),
+                };
+                if kind.replace(next).is_some() { return Err(KinforgeError::ImportExport("Repeated PEDI classification".into())); }
+            }
+            let key = (xref, person.clone());
+            let kind = kind.unwrap_or(RelationshipType::ParentChild);
+            if let Some(previous) = result.insert(key, kind.clone()) {
+                if previous != kind { return Err(KinforgeError::ImportExport("Conflicting child pedigree classifications".into())); }
+            }
+        }
+        // Parent-specific adoption has a distinct meaning and cannot be inferred
+        // from a family-wide classification. Fail closed until modeled explicitly.
+        if rec.lines.iter().any(|l| l.level == 1 && l.tag == "ADOP") {
+            return Err(KinforgeError::ImportExport("Adoption event requires parent-specific import support; original file not imported".into()));
+        }
+    }
+    Ok(result)
+}
+
 fn parse_family_record(
     rec: &GedcomRecord,
     person_map: &HashMap<String, PersonId>,
+    pedigrees: &Pedigrees,
 ) -> KinforgeResult<Vec<Relationship>> {
     let mut husb: Option<PersonId> = None;
     let mut wife: Option<PersonId> = None;
@@ -642,7 +693,7 @@ fn parse_family_record(
     for child_id in &children {
         for parent_id in &parents {
             rels.push(Relationship::new(
-                RelationshipType::ParentChild,
+                pedigrees.get(&(rec.xref_id.clone(), child_id.clone())).cloned().unwrap_or(RelationshipType::ParentChild),
                 (*parent_id).clone(),
                 child_id.clone(),
             ));
@@ -824,6 +875,52 @@ mod safety_tests {
         let restored = Database::open_in_memory().unwrap();
         import_gedcom(text, &restored).unwrap();
         assert_eq!(restored.list_people().unwrap()[0].notes.as_deref(), Some(original.as_str()));
+    }
+
+    #[test]
+    fn adopted_and_foster_edges_round_trip_without_false_biological_links() {
+        let db = Database::open_in_memory().unwrap();
+        let data = concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Birth /Parent/\n1 FAMS @F1@\n",
+            "0 @I2@ INDI\n1 NAME Adoptive /Parent/\n1 FAMS @F2@\n",
+            "0 @I3@ INDI\n1 NAME Foster /Parent/\n1 FAMS @F3@\n",
+            "0 @I4@ INDI\n1 NAME Child /Person/\n1 FAMC @F1@\n2 PEDI birth\n1 FAMC @F2@\n2 PEDI adopted\n1 FAMC @F3@\n2 PEDI foster\n",
+            "0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I4@\n0 @F2@ FAM\n1 WIFE @I2@\n1 CHIL @I4@\n0 @F3@ FAM\n1 WIFE @I3@\n1 CHIL @I4@\n0 TRLR\n");
+        import_gedcom(data, &db).unwrap();
+        let check = |database: &Database| {
+            let relationships = database.list_all_relationships().unwrap();
+            assert_eq!(relationships.len(), 3);
+            for (name, kind) in [("Birth Parent", RelationshipType::ParentChild), ("Adoptive Parent", RelationshipType::AdoptiveParent), ("Foster Parent", RelationshipType::Foster)] {
+                assert!(relationships.iter().any(|r| r.rel_type == kind && database.get_person(&r.person1_id).unwrap().display_name() == name && database.get_person(&r.person2_id).unwrap().display_name() == "Child Person"));
+            }
+        };
+        check(&db);
+        let mut output = Vec::new();
+        super::super::export_gedcom(&db, &mut output).unwrap();
+        let output = std::str::from_utf8(&output).unwrap();
+        assert_eq!(output.lines().filter(|l| l.starts_with("1 FAMS ")).count(), 3);
+        assert_eq!(output.lines().filter(|l| l.starts_with("1 FAMC ")).count(), 3);
+        assert!(output.contains("2 PEDI adopted"));
+        assert!(output.contains("2 PEDI foster"));
+        let restored = Database::open_in_memory().unwrap();
+        import_gedcom(output, &restored).unwrap();
+        check(&restored);
+    }
+
+    #[test]
+    fn unresolved_inconsistent_or_unsupported_pedigree_rolls_back() {
+        for data in [
+            "0 HEAD\n0 @I1@ INDI\n1 FAMC @MISSING@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 FAMS @F1@\n0 @F1@ FAM\n1 CHIL @I1@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 FAMC @F1@\n2 PEDI sealing\n0 @F1@ FAM\n1 CHIL @I1@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 FAMC @F1@\n2 STAT challenged\n0 @F1@ FAM\n1 CHIL @I1@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 ADOP\n2 FAMC @F1@\n3 ADOP HUSB\n0 @F1@ FAM\n1 CHIL @I1@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n0 @F1@ FAM\n1 CHIL @I1@\n0 @F1@ FAM\n1 CHIL @I1@\n0 TRLR\n",
+        ] {
+            let db = Database::open_in_memory().unwrap();
+            assert!(import_gedcom(data, &db).is_err(), "accepted {data:?}");
+            assert!(db.list_people().unwrap().is_empty());
+            assert!(db.list_all_relationships().unwrap().is_empty());
+        }
     }
 
     #[test]

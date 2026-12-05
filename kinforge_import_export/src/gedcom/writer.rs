@@ -31,6 +31,84 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         .map(|(i, s)| (s.id.as_str(), format!("S{}", i + 1)))
         .collect();
 
+    // Build family records and reciprocal INDI pointers from the same plan.
+    let mut family_bytes = Vec::new();
+    let mut family_links: HashMap<PersonId, Vec<(usize, Option<&'static str>)>> = HashMap::new();
+    {
+    let writer = &mut family_bytes;
+    // Export each biological parent-child edge exactly once, even if the
+    // parent has a spouse who is not that child's parent.
+    let mut fam_counter = 0usize;
+    let mut covered: HashSet<(PersonId, PersonId)> = HashSet::new();
+    let mut emitted_spouses: HashSet<(String, String)> = HashSet::new();
+    for rel in all_rels.iter().filter(|r| r.rel_type == RelationshipType::Spouse) {
+        let mut pair = [rel.person1_id.as_str(), rel.person2_id.as_str()];
+        pair.sort();
+        if !emitted_spouses.insert((pair[0].clone(), pair[1].clone())) {
+            continue;
+        }
+        let first = db.get_person(&rel.person1_id)?;
+        let second = db.get_person(&rel.person2_id)?;
+        let (husb, wife) = if first.sex == Sex::Female && second.sex != Sex::Female {
+            (&second.id, &first.id)
+        } else {
+            (&first.id, &second.id)
+        };
+        fam_counter += 1;
+        writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
+        // GEDCOM 5.5 has two distinct partner slots. Preserve both references.
+        writeln!(writer, "1 HUSB @{}@", gid_for(&person_gid, husb)?)?;
+        writeln!(writer, "1 WIFE @{}@", gid_for(&person_gid, wife)?)?;
+        family_links.entry(husb.clone()).or_default().push((fam_counter, None));
+        family_links.entry(wife.clone()).or_default().push((fam_counter, None));
+        let mut children = HashSet::new();
+        for child in all_rels.iter().filter(|r| {
+            r.rel_type == RelationshipType::ParentChild && r.person1_id == rel.person1_id
+        }) {
+            if all_rels.iter().any(|r| {
+                r.rel_type == RelationshipType::ParentChild
+                    && r.person1_id == rel.person2_id && r.person2_id == child.person2_id
+            }) && !covered.contains(&(rel.person1_id.clone(), child.person2_id.clone()))
+                && !covered.contains(&(rel.person2_id.clone(), child.person2_id.clone()))
+                && children.insert(child.person2_id.clone()) {
+                writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &child.person2_id)?)?;
+                family_links.entry(child.person2_id.clone()).or_default().push((fam_counter, Some("birth")));
+                covered.insert((rel.person1_id.clone(), child.person2_id.clone()));
+                covered.insert((rel.person2_id.clone(), child.person2_id.clone()));
+            }
+        }
+    }
+
+    for rel in all_rels.iter().filter(|r| r.rel_type == RelationshipType::ParentChild) {
+        if covered.insert((rel.person1_id.clone(), rel.person2_id.clone())) {
+            fam_counter += 1;
+            writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
+            let parent = db.get_person(&rel.person1_id)?;
+            let slot = if parent.sex == Sex::Female { "WIFE" } else { "HUSB" };
+            writeln!(writer, "1 {} @{}@", slot, gid_for(&person_gid, &rel.person1_id)?)?;
+            writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &rel.person2_id)?)?;
+            family_links.entry(rel.person1_id.clone()).or_default().push((fam_counter, None));
+            family_links.entry(rel.person2_id.clone()).or_default().push((fam_counter, Some("birth")));
+        }
+    }
+
+    // Non-biological edges get their own family record to avoid inventing a
+    // partnership or assigning adoption to another, unrecorded parent.
+    let mut covered_nonbiological = HashSet::new();
+    for rel in all_rels.iter().filter(|r| matches!(r.rel_type, RelationshipType::AdoptiveParent | RelationshipType::Foster)) {
+        let pedigree = if rel.rel_type == RelationshipType::AdoptiveParent { "adopted" } else { "foster" };
+        if !covered_nonbiological.insert((rel.person1_id.clone(), rel.person2_id.clone(), pedigree)) { continue; }
+        fam_counter += 1;
+        writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
+        let parent = db.get_person(&rel.person1_id)?;
+        let slot = if parent.sex == Sex::Female { "WIFE" } else { "HUSB" };
+        writeln!(writer, "1 {} @{}@", slot, gid_for(&person_gid, &rel.person1_id)?)?;
+        writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &rel.person2_id)?)?;
+        family_links.entry(rel.person1_id.clone()).or_default().push((fam_counter, None));
+        family_links.entry(rel.person2_id.clone()).or_default().push((fam_counter, Some(pedigree)));
+    }
+    }
+
     // ── INDI records ──────────────────────────────────────────────────────────
     for person in &people {
         let gid = person_gid.get(&person.id.as_str()).unwrap();
@@ -102,60 +180,20 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         if let Some(ref notes) = person.notes {
             write_text(writer, 1, "NOTE", notes)?;
         }
-    }
-
-    // Export each biological parent-child edge exactly once, even if the
-    // parent has a spouse who is not that child's parent.
-    let mut fam_counter = 0usize;
-    let mut covered: HashSet<(PersonId, PersonId)> = HashSet::new();
-    let mut emitted_spouses: HashSet<(String, String)> = HashSet::new();
-    for rel in all_rels.iter().filter(|r| r.rel_type == RelationshipType::Spouse) {
-        let mut pair = [rel.person1_id.as_str(), rel.person2_id.as_str()];
-        pair.sort();
-        if !emitted_spouses.insert((pair[0].clone(), pair[1].clone())) {
-            continue;
-        }
-        let first = db.get_person(&rel.person1_id)?;
-        let second = db.get_person(&rel.person2_id)?;
-        let (husb, wife) = if first.sex == Sex::Female && second.sex != Sex::Female {
-            (&second.id, &first.id)
-        } else {
-            (&first.id, &second.id)
-        };
-        fam_counter += 1;
-        writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
-        // GEDCOM 5.5 has two distinct partner slots. Preserve both references.
-        writeln!(writer, "1 HUSB @{}@", gid_for(&person_gid, husb)?)?;
-        writeln!(writer, "1 WIFE @{}@", gid_for(&person_gid, wife)?)?;
-        let mut children = HashSet::new();
-        for child in all_rels.iter().filter(|r| {
-            r.rel_type == RelationshipType::ParentChild && r.person1_id == rel.person1_id
-        }) {
-            if all_rels.iter().any(|r| {
-                r.rel_type == RelationshipType::ParentChild
-                    && r.person1_id == rel.person2_id && r.person2_id == child.person2_id
-            }) && !covered.contains(&(rel.person1_id.clone(), child.person2_id.clone()))
-                && !covered.contains(&(rel.person2_id.clone(), child.person2_id.clone()))
-                && children.insert(child.person2_id.clone()) {
-                writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &child.person2_id)?)?;
-                covered.insert((rel.person1_id.clone(), child.person2_id.clone()));
-                covered.insert((rel.person2_id.clone(), child.person2_id.clone()));
+        if let Some(links) = family_links.get(&person.id) {
+            for (family, pedigree) in links {
+                if let Some(pedigree) = pedigree {
+                    writeln!(writer, "1 FAMC @F{}@", family)?;
+                    writeln!(writer, "2 PEDI {}", pedigree)?;
+                } else {
+                    writeln!(writer, "1 FAMS @F{}@", family)?;
+                }
             }
         }
     }
 
-    for rel in all_rels.iter().filter(|r| r.rel_type == RelationshipType::ParentChild) {
-        if covered.insert((rel.person1_id.clone(), rel.person2_id.clone())) {
-            fam_counter += 1;
-            writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
-            let parent = db.get_person(&rel.person1_id)?;
-            let slot = if parent.sex == Sex::Female { "WIFE" } else { "HUSB" };
-            writeln!(writer, "1 {} @{}@", slot, gid_for(&person_gid, &rel.person1_id)?)?;
-            writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &rel.person2_id)?)?;
-        }
-    }
-
     // ── SOUR records ──────────────────────────────────────────────────────────
+    writer.write_all(&family_bytes)?;
     for source in &sources {
         let gid = source_gid.get(&source.id.as_str()).unwrap();
         writeln!(writer, "0 @{}@ SOUR", gid)?;
