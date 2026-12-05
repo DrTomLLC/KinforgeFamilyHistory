@@ -1,6 +1,6 @@
 mod person_merge;
 pub use person_merge::{MergeReview, MergeResult, MergeSide};
-use kinforge_config::Config;
+use kinforge_config::{BackupPolicy,Config};
 use kinforge_core::{models::*, validation, KinforgeError, KinforgeResult};
 use kinforge_plugin_api::{PluginEvent, PluginRegistry};
 use kinforge_storage::{repository::DatabaseStats, Database, FtsResult};
@@ -1575,6 +1575,61 @@ impl Application {
         }
         *self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?=Some(receipt.token);
         Ok(receipt.path)
+    }
+
+    /// Apply a successfully persisted policy without reopening the database.
+    /// Invalidate previous backup acknowledgement if the destination or
+    /// retention changes, so a new copy is required even for an idle tree.
+    pub fn apply_backup_policy(&mut self,policy:&BackupPolicy)->bool{
+        let changed=self.config.secondary_backup_dir!=policy.secondary_backup_dir||self.config.max_backups!=policy.max_backups;
+        policy.apply(&mut self.config);
+        if changed{
+            // Poisoning cannot be caused by ordinary use; conservatively
+            // reset the inner value even if an earlier worker panicked.
+            *self.last_backup_token.lock().unwrap_or_else(|e|e.into_inner())=None;
+        }
+        changed
+    }
+
+    /// Probe the actual namespaced secondary directory using the same
+    /// no-overwrite publication primitive and locking as ordinary backups.
+    /// Never rotate or remove any existing backup as part of settings review.
+    pub fn validate_backup_policy(database:&Path,policy:&BackupPolicy)->KinforgeResult<()>{
+        use std::io::Write;
+        let mut cfg=Config{database_path:database.to_path_buf(),..Default::default()};
+        policy.apply(&mut cfg);cfg.validate()?;
+        let Some(dir)=&policy.secondary_backup_dir else{return Ok(());};
+        if !dir.is_absolute(){return Err(KinforgeError::Validation("Secondary backup directory must be an absolute path".into()));}
+        let primary=backup_dir_for(&cfg)?;
+        std::fs::create_dir_all(&primary)?;
+        if !std::fs::symlink_metadata(&primary)?.file_type().is_dir(){return Err(KinforgeError::Validation("Primary backup path must be a real directory".into()));}
+        // Reject an existing ancestor/descendant alias before creating subdirectories.
+        std::fs::create_dir_all(dir)?;
+        if !std::fs::symlink_metadata(dir)?.file_type().is_dir(){return Err(KinforgeError::Validation("Secondary backup path must be a real directory".into()));}
+        let a=std::fs::canonicalize(&primary)?;
+        let b=std::fs::canonicalize(dir)?;
+        if a.starts_with(&b)||b.starts_with(&a){
+            return Err(KinforgeError::Validation("Secondary directory must not overlap the primary backup or recovery tree".into()));
+        }
+        let name=database.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
+        let key=kinforge_storage::backup::backup_namespace(&primary)?;
+        let secondary=dir.join(name).join(key);
+        std::fs::create_dir_all(&secondary)?;
+        if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir(){return Err(KinforgeError::Validation("Secondary database directory must be a real directory".into()));}
+        let resolved=std::fs::canonicalize(&secondary)?;
+        if resolved.starts_with(&a)||a.starts_with(&resolved)||!resolved.starts_with(&b){
+            return Err(KinforgeError::Validation("Secondary database directory overlaps protected storage or escapes its root".into()));
+        }
+        let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(secondary.join(".backup.lock"))?;
+        lock.try_lock().map_err(|e|KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
+        let path=kinforge_storage::backup::new_snapshot_path(&secondary).with_extension("probe");
+        let bytes=b"Kinforge backup destination verification";
+        kinforge_storage::backup::publish_new_file(&path,|f|{f.write_all(bytes)?;Ok(())})?;
+        let read=std::fs::read(&path);
+        let removed=std::fs::remove_file(&path);
+        if read?!=bytes{return Err(KinforgeError::Storage("Secondary destination readback did not match".into()));}
+        removed?;
+        Ok(())
     }
 
     /// Durable pre-destructive snapshots are not subject to ordinary backup rotation.

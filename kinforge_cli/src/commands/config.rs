@@ -36,7 +36,7 @@ pub fn handle(cmd: ConfigCommands, config: &Config, explicit_path: Option<&std::
                 );
             } else {
                 let default = Config::default();
-                default.save(&path).map_err(|e| anyhow::anyhow!("{}", e))?;
+                default.save_checked(&path,None).map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!(
                     "{} {}",
                     "Created default config at".green().bold(),
@@ -51,11 +51,8 @@ pub fn handle(cmd: ConfigCommands, config: &Config, explicit_path: Option<&std::
                 .ok_or_else(|| anyhow::anyhow!("Cannot determine config file path"))?;
 
             // Load existing config or start from default
-            let mut cfg = if path.exists() {
-                Config::load(&path).map_err(|e| anyhow::anyhow!("{}", e))?
-            } else {
-                Config::default()
-            };
+            let expected=Config::load_optional(&path)?;
+            let mut cfg=expected.clone().unwrap_or_default();
 
             match key.to_lowercase().replace('_', "-").as_str() {
                 "database-path" => {
@@ -92,7 +89,7 @@ pub fn handle(cmd: ConfigCommands, config: &Config, explicit_path: Option<&std::
                 }
             }
 
-            cfg.save(&path).map_err(|e| anyhow::anyhow!("{}", e))?;
+            cfg.save_checked(&path,expected.as_ref()).map_err(|e| anyhow::anyhow!("{}", e))?;
             println!(
                 "{} {} = {}",
                 "Set".green().bold(),

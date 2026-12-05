@@ -2,6 +2,7 @@
 
 mod media_library;
 mod person_merge;
+mod backup_settings;
 
 use eframe::egui;
 use kinforge_app::{Application, BackupReceipt, BackupRequest, NotesMatch};
@@ -244,15 +245,18 @@ enum BackupWork {
     Ordinary(BackupRequest),
     Copy {source:PathBuf,destination:PathBuf},
     Restore {source:PathBuf,destination:PathBuf},
+    Settings(backup_settings::SaveRequest),
 }
 enum BackupOutcome {
     Ordinary(BackupReceipt),
     Copy(PathBuf),
     Restore(PathBuf),
+    Settings(kinforge_config::BackupPolicy),
 }
 impl BackupWork {
     fn execute(self)->Result<BackupOutcome,String>{
         match self {
+            Self::Settings(request)=>request.execute().map(BackupOutcome::Settings).map_err(|e|e.to_string()),
             Self::Ordinary(request)=>request.execute().map(BackupOutcome::Ordinary).map_err(|e|e.to_string()),
             Self::Copy{source,destination}=>Application::restore_backup_to(&source,&destination)
                 .map(|_|BackupOutcome::Copy(destination)).map_err(|e|e.to_string()),
@@ -328,6 +332,8 @@ struct KinforgeApp {
     backup_source: String,
     backup_destination: String,
     startup_config: Option<PathBuf>,
+    backup_settings:Option<backup_settings::Editor>,
+    settings_saving:bool,
     backup_next_check: std::time::Instant,
     backup_job: Option<BackupJob>,
     backup_on_open_pending: bool,
@@ -393,6 +399,8 @@ impl KinforgeApp {
             backup_source: String::new(),
             backup_destination: String::new(),
             startup_config: None,
+            backup_settings:None,
+            settings_saving:false,
             backup_next_check: std::time::Instant::now(),
             backup_job:None,
             backup_on_open_pending:false,
@@ -450,6 +458,8 @@ impl KinforgeApp {
                 self.backup_error=None;
                 self.media_library=media_library::Library::default();
                 self.merge_dialog=None;
+                self.backup_settings=None;
+                self.settings_saving=false;
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -580,6 +590,7 @@ impl eframe::App for KinforgeApp {
         self.media_library.windows(ctx,self.app.as_ref(),&mut self.status_msg);
         self.relationship_windows(ctx);
         self.merge_window(ctx);
+        self.backup_settings_window(ctx);
         self.claim_window(ctx);
         self.place_window(ctx);
         self.backup_failure_window(ctx);
@@ -608,7 +619,17 @@ impl KinforgeApp {
     fn finish_backup_job(&mut self)->Option<Result<(),String>>{
         if !self.backup_job.as_ref().is_some_and(|job|job.is_finished()){return None;}
         let job=self.backup_job.take().expect("finished job");
+        let settings=std::mem::take(&mut self.settings_saving);
         let result=match job.join(){
+            Ok(Ok(BackupOutcome::Settings(policy)))=>{
+                let app=self.app.as_mut().expect("database open during settings worker");
+                let force=app.apply_backup_policy(&policy);
+                self.backup_on_open_pending=force || (self.backup_on_open_pending&&policy.backup_on_open);
+                self.backup_settings=None;
+                self.backup_status="Backup settings saved and active.".into();
+                if force{self.backup_status.push_str(" A fresh verified backup is queued.");}
+                Ok(())
+            }
             Ok(Ok(BackupOutcome::Ordinary(receipt)))=>{
                 self.app.as_ref().ok_or_else(||"Database closed during backup".to_string())
                     .and_then(|app|app.accept_backup(receipt).map_err(|e|e.to_string())).map(|path|{
@@ -623,6 +644,13 @@ impl KinforgeApp {
             Err(_)=>Err("Backup worker terminated unexpectedly; no successful backup acknowledged".into()),
         };
         if let Err(e)=&result{
+            if settings{
+                if let Some(editor)=&mut self.backup_settings{editor.error=Some(e.clone());}
+                self.backup_status=format!("Settings not saved: {e}");
+                // A failed settings edit does not acknowledge any backup.
+                // The old policy remains active and governs shutdown.
+                return Some(Ok(()));
+            }
             self.backup_error=Some(format!("Backup or restore failed: {e}"));
             self.backup_status=e.clone();
         }
@@ -633,7 +661,6 @@ impl KinforgeApp {
     fn automatic_backup(&mut self,ctx:&egui::Context)->bool {
         let now=std::time::Instant::now();
         let Some(app)=&self.app else{return false;};
-        let minutes=app.config.automatic_backup_minutes;
         let on_close=app.config.backup_on_close;
         let close=ctx.input(|i|i.viewport().close_requested());
         if close && self.close_without_backup {return true;}
@@ -643,7 +670,11 @@ impl KinforgeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }else{return true;}
         }
-        if let Some(result)=self.finish_backup_job(){
+        let completed=self.finish_backup_job();
+        let app=self.app.as_ref().expect("database open");
+        let minutes=app.config.automatic_backup_minutes;
+        let on_close=app.config.backup_on_close;
+        if let Some(result)=completed{
             self.backup_next_check=now+std::time::Duration::from_secs(if result.is_ok(){u64::from(minutes.max(1))*60}else{60});
             if result.is_err() && self.closing_for_backup {self.backup_close_prompt=true;}
         }
@@ -2076,6 +2107,12 @@ impl KinforgeApp {
                         ui.label("Secondary backup directory:");ui.label(app.config.secondary_backup_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into()));ui.end_row();
                     });
 
+                if ui.add_enabled(self.backup_job.is_none()&&self.backup_settings.is_none(),egui::Button::new("Edit backup settings")).clicked(){
+                    match backup_settings::Editor::load(self.startup_config.clone().or_else(Config::default_config_path),&app.config){
+                        Ok(editor)=>self.backup_settings=Some(editor),
+                        Err(e)=>self.backup_status=e,
+                    }
+                }
                 ui.add_space(12.0);
                 ui.heading("Database backup and recovery");
                 match app.recovery_details() {
@@ -2123,8 +2160,8 @@ impl KinforgeApp {
             ui.separator();
             ui.label(
                 egui::RichText::new(
-                    "To change settings, edit the config file and restart.\n\
-                     Use config.toml in the platform user configuration directory, or launch with --config.",
+                    "Backup settings take effect after saving; no restart required.\n\
+                     The database path and unrelated configuration are not changed.",
                 )
                 .small()
                 .color(egui::Color32::GRAY),

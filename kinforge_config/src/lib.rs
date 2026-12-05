@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The application configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Path to the SQLite database file.
@@ -43,6 +43,32 @@ impl Default for Config {
     }
 }
 
+/// Editable backup policy, intentionally excluding the active database path.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct BackupPolicy {
+    pub backup_on_open:bool,
+    pub backup_on_close:bool,
+    pub automatic_backup_minutes:u32,
+    pub max_backups:u32,
+    pub secondary_backup_dir:Option<PathBuf>,
+}
+impl BackupPolicy {
+    pub fn from_config(cfg:&Config)->Self{
+        Self{backup_on_open:cfg.backup_on_open,backup_on_close:cfg.backup_on_close,
+            automatic_backup_minutes:cfg.automatic_backup_minutes,max_backups:cfg.max_backups,
+            secondary_backup_dir:cfg.secondary_backup_dir.clone()}
+    }
+    pub fn apply(&self,cfg:&mut Config){
+        cfg.backup_on_open=self.backup_on_open;cfg.backup_on_close=self.backup_on_close;
+        cfg.automatic_backup_minutes=self.automatic_backup_minutes;cfg.max_backups=self.max_backups;
+        cfg.secondary_backup_dir=self.secondary_backup_dir.clone();
+    }
+    pub fn reduces_protection(&self,previous:&Self)->bool{
+        (previous.backup_on_open&&!self.backup_on_open)||(previous.backup_on_close&&!self.backup_on_close)||
+        (previous.automatic_backup_minutes>0&&(self.automatic_backup_minutes==0||self.automatic_backup_minutes>previous.automatic_backup_minutes))||
+        self.max_backups<previous.max_backups||(previous.secondary_backup_dir.is_some()&&self.secondary_backup_dir.is_none())
+    }
+}
 impl Config {
     /// Load configuration from a TOML file.
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, KinforgeError> {
@@ -68,11 +94,28 @@ impl Config {
     /// Write a complete configuration beside the destination, flush it, and
     /// replace atomically. Failure never truncates the previous configuration.
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<(), KinforgeError> {
+        self.save_inner(path.as_ref(),None)
+    }
+
+    /// Compare the complete previously loaded configuration under the same
+    /// lock as replacement. None means the file must still be absent.
+    pub fn save_checked<P:AsRef<Path>>(&self,path:P,expected:Option<&Self>)->Result<(),KinforgeError>{
+        self.save_inner(path.as_ref(),Some(expected))
+    }
+    pub fn load_optional<P:AsRef<Path>>(path:P)->Result<Option<Self>,KinforgeError>{
+        let path=path.as_ref();
+        match std::fs::symlink_metadata(path){
+            Ok(m) if m.is_file()&&!m.file_type().is_symlink()=>Self::load(path).map(Some),
+            Ok(_)=>Err(KinforgeError::Config("Configuration must be a regular file".into())),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+            Err(e)=>Err(e.into()),
+        }
+    }
+    fn save_inner(&self,path:&Path,expected:Option<Option<&Self>>)->Result<(),KinforgeError>{
         use std::{fs, io::Write, sync::atomic::{AtomicU64, Ordering}};
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         self.validate()?;
         let text = toml::to_string_pretty(self).map_err(|e| KinforgeError::Config(e.to_string()))?;
-        let path = path.as_ref();
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         let lock_name = {
@@ -87,6 +130,11 @@ impl Config {
             Ok(_) => {},
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => {},
             Err(e) => return Err(e.into()),
+        }
+        if let Some(expected)=expected{
+            if Self::load_optional(path)?.as_ref()!=expected{
+                return Err(KinforgeError::Config("Configuration changed since editing began; reload before saving".into()));
+            }
         }
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| KinforgeError::Config(e.to_string()))?.as_nanos();
