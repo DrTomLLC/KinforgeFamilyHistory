@@ -1,3 +1,4 @@
+mod media_library;
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui;
@@ -39,6 +40,7 @@ fn main() -> eframe::Result {
 enum Tab {
     People,
     Sources,
+    Media,
     Places,
     Tasks,
     Evidence,
@@ -73,7 +75,7 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
             "--tab" if !tab_seen => {
                 let name = args.next().ok_or("--tab requires a view name")?;
                 startup.tab = match name.as_str() {
-                    "people" => Tab::People, "sources" => Tab::Sources, "places" => Tab::Places, "tasks" => Tab::Tasks, "evidence" => Tab::Evidence,
+                    "people" => Tab::People, "sources" => Tab::Sources, "media" => Tab::Media, "places" => Tab::Places, "tasks" => Tab::Tasks, "evidence" => Tab::Evidence,
                     "reports" => Tab::Reports, "import-export" => Tab::ImportExport, "settings" => Tab::Settings,
                     _ => return Err(format!("Unknown view {name}")),
                 };
@@ -301,6 +303,7 @@ struct KinforgeApp {
     citation_edit: Option<CitationEdit>,
     original_import: Option<OriginalImport>,
     original_export: Option<(MediaId, String)>,
+    media_library: media_library::Library,
     task_edit: Option<(Option<Task>, Task)>,
     claim_edit: Option<(Option<EvidenceClaim>, EvidenceClaim)>,
     claim_filter: String,
@@ -370,6 +373,7 @@ impl KinforgeApp {
             citation_edit: None,
             original_import: None,
             original_export: None,
+            media_library:media_library::Library::default(),
             task_edit: None,
             claim_edit: None,
             claim_filter: String::new(),
@@ -440,6 +444,7 @@ impl KinforgeApp {
                 self.backup_on_open_pending=a.config.backup_on_open;
                 self.backup_next_check=std::time::Instant::now()+std::time::Duration::from_secs(u64::from(a.config.automatic_backup_minutes.max(1))*60);
                 self.backup_error=None;
+                self.media_library=media_library::Library::default();
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -536,6 +541,7 @@ impl eframe::App for KinforgeApp {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.current_tab, Tab::People, "👥  People");
                 ui.selectable_value(&mut self.current_tab, Tab::Sources, "📚  Sources");
+                ui.selectable_value(&mut self.current_tab, Tab::Media, "Media");
                 ui.selectable_value(&mut self.current_tab, Tab::Places, "Places");
                 ui.selectable_value(&mut self.current_tab, Tab::Tasks, "Research tasks");
                 ui.selectable_value(&mut self.current_tab, Tab::Evidence, "Evidence");
@@ -557,6 +563,7 @@ impl eframe::App for KinforgeApp {
         match self.current_tab {
             Tab::People => self.tab_people(ctx),
             Tab::Sources => self.tab_sources(ctx),
+            Tab::Media => self.media_library.show(ctx,self.app.as_ref(),&mut self.status_msg),
             Tab::Places => self.tab_places(ctx),
             Tab::Tasks => self.tab_tasks(ctx),
             Tab::Evidence => self.tab_evidence(ctx),
@@ -565,6 +572,7 @@ impl eframe::App for KinforgeApp {
             Tab::Settings => self.tab_settings(ctx),
         }
         self.evidence_windows(ctx);
+        self.media_library.windows(ctx,self.app.as_ref(),&mut self.status_msg);
         self.relationship_windows(ctx);
         self.claim_window(ctx);
         self.place_window(ctx);
@@ -999,6 +1007,7 @@ impl KinforgeApp {
                                     if ui.small_button("Edit").clicked() && self.edit_event.is_none() {
                                         self.edit_event = Some(EventEdit::new(ev.clone()));
                                     }
+                                    if ui.small_button("Media").clicked(){self.media_library.scope(MediaEntityType::Event,ev.id.as_str());self.current_tab=Tab::Media;}
                                     if ui.small_button("Citations").clicked() {
                                         self.citation_event = Some(ev.id.clone());
                                     }
@@ -1008,6 +1017,8 @@ impl KinforgeApp {
                         });
 
                     ui.add_space(8.0);
+
+                    if ui.button("Manage person media").clicked(){self.media_library.scope(MediaEntityType::Person,pid.as_str());self.current_tab=Tab::Media;}
 
                     // Relationships
                     ui.horizontal(|ui| {
@@ -1387,6 +1398,7 @@ impl KinforgeApp {
                 }
                 ui.separator();
                 ui.heading("Original documents");
+                if ui.button("Manage source media").clicked(){self.media_library.scope(MediaEntityType::Source,id.as_str());self.current_tab=Tab::Media;}
                 ui.label("Preserved originals are copied into the database and verified. External references are not preserved copies.");
                 if ui.button("Preserve original file").clicked() && self.original_import.is_none() {
                     self.original_import = Some(OriginalImport { source_id:id.clone(), title:String::new(), path:String::new(), kind:MediaType::Document });

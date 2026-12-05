@@ -1023,17 +1023,34 @@ impl Application {
         m.url = url.map(|s| s.to_string());
         m.description = description.map(|s| s.to_string());
         m.date = date.map(|s| s.to_string());
-        self.db.insert_media(&m)?;
-        Ok(m)
+        self.create_media(m,None)
+    }
+
+    /// Create metadata or an external reference with an optional initial
+    /// attachment. A failed attachment must leave no partial record.
+    pub fn create_media(&self,media:Media,link:Option<(MediaEntityType,String)>)->KinforgeResult<Media>{
+        Self::validate_media(&media)?;
+        self.db.atomic(||{
+            self.db.insert_media(&media)?;
+            if let Some((kind,id))=link{self.db.insert_media_link(&MediaLink::new(media.id.clone(),kind,id))?;}
+            Ok(media)
+        })
+    }
+
+    fn validate_media(media:&Media)->KinforgeResult<()>{
+        if media.title.trim().is_empty(){return Err(KinforgeError::Validation("Media title is required".into()));}
+        Ok(())
     }
 
     /// Import an actual document, independently of its original filesystem path.
     pub fn import_original(&self, title: &str, media_type: MediaType, path: &Path,
         link: Option<(MediaEntityType, String)>) -> KinforgeResult<Media> {
-        if title.trim().is_empty() {
-            return Err(KinforgeError::Validation("Original title is required".into()));
-        }
-        let media = Media::new(title, media_type);
+        self.preserve_media(Media::new(title,media_type),path,link)
+    }
+
+    /// Preserve exact original bytes alongside metadata and initial attachment.
+    pub fn preserve_media(&self,media:Media,path:&Path,link:Option<(MediaEntityType,String)>)->KinforgeResult<Media>{
+        Self::validate_media(&media)?;
         let original = kinforge_storage::originals::ManagedOriginal::read_file(media.id.clone(), path)?;
         self.db.atomic(|| {
             self.db.insert_media(&media)?;
@@ -1060,7 +1077,52 @@ impl Application {
     }
 
     pub fn update_media(&self, media: Media) -> KinforgeResult<Media> {
+        Self::validate_media(&media)?;
         self.protected_atomic(true,||{self.db.update_media(&media)?;Ok(media)})
+    }
+
+    pub fn update_media_checked(&self,original:&Media,updated:Media)->KinforgeResult<Media>{
+        if original.id!=updated.id{return Err(KinforgeError::Validation("Media identity cannot change".into()));}
+        Self::validate_media(&updated)?;
+        self.protected_atomic(original!=&updated,||{
+            if self.db.get_media(&original.id)?!=*original{return Err(KinforgeError::Validation("Media changed since editing began; reopen and review".into()));}
+            if original!=&updated{self.db.update_media(&updated)?;}
+            Ok(updated)
+        })
+    }
+
+    /// Add an immutable original to an existing reference. Never replace a
+    /// previously preserved original, even when the filename is identical.
+    pub fn preserve_existing_media(&self,expected:&Media,path:&Path)->KinforgeResult<()>{
+        let original=kinforge_storage::originals::ManagedOriginal::read_file(expected.id.clone(),path)?;
+        self.db.write_reserved(||{
+            if self.db.get_media(&expected.id)?!=*expected{return Err(KinforgeError::Validation("Media changed since editing began; reopen and review".into()));}
+            self.db.insert_original(&original)
+        })
+    }
+
+    pub fn delete_media_checked(&self,expected:&Media,expected_links:&[MediaLink])->KinforgeResult<()>{
+        self.protected_atomic(true,||{
+            if self.db.get_media(&expected.id)?!=*expected || self.db.list_media_links_for_media(&expected.id)?!=expected_links{
+                return Err(KinforgeError::Validation("Media or attachments changed; review before deletion".into()));
+            }
+            self.db.delete_media(&expected.id)
+        })
+    }
+
+    pub fn detach_media_checked(&self,expected:&MediaLink)->KinforgeResult<()>{
+        self.protected_atomic(true,||{
+            if !self.db.list_media_links_for_media(&expected.media_id)?.contains(expected){
+                return Err(KinforgeError::Validation("Attachment changed; review before detaching".into()));
+            }
+            self.db.delete_media_link(&expected.id)
+        })
+    }
+
+    /// Verify a preserved original without exporting or modifying it.
+    pub fn verify_original(&self,id:&MediaId)->KinforgeResult<()>{
+        self.db.get_original(id)?;
+        Ok(())
     }
 
     pub fn delete_media(&self, id: &MediaId) -> KinforgeResult<()> {
@@ -1082,11 +1144,15 @@ impl Application {
         entity_type: MediaEntityType,
         entity_id: &str,
     ) -> KinforgeResult<MediaLink> {
-        // Verify media exists
-        self.db.get_media(media_id)?;
-        let link = MediaLink::new(media_id.clone(), entity_type, entity_id);
-        self.db.insert_media_link(&link)?;
-        Ok(link)
+        self.db.write_reserved(||{
+            self.db.get_media(media_id)?;
+            if self.db.list_media_links_for_media(media_id)?.iter().any(|l|l.entity_type==entity_type&&l.entity_id==entity_id){
+                return Err(KinforgeError::Validation("This record already has that attachment".into()));
+            }
+            let link=MediaLink::new(media_id.clone(),entity_type,entity_id);
+            self.db.insert_media_link(&link)?;
+            Ok(link)
+        })
     }
 
     pub fn detach_media(&self, link_id: &MediaLinkId) -> KinforgeResult<()> {

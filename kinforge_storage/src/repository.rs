@@ -1413,7 +1413,7 @@ impl Database {
             .conn
             .prepare(
                 "SELECT id, media_id, entity_type, entity_id
-                 FROM media_links WHERE media_id=?1",
+                 FROM media_links WHERE media_id=?1 ORDER BY id",
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let rows = stmt
