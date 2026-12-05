@@ -146,7 +146,7 @@ impl EventQuery {
                         | EventDate::Before(nd)
                         | EventDate::After(nd)
                         | EventDate::Between(nd, _) => Some(nd.year()),
-                        EventDate::Unknown => None,
+                        EventDate::Unknown | EventDate::Verbatim(_) => None,
                     });
                     match year {
                         None => return false,

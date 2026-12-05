@@ -24,7 +24,7 @@ fn year_from_date(date: &EventDate) -> Option<String> {
         | EventDate::Before(nd)
         | EventDate::After(nd) => Some(nd.format("%Y").to_string()),
         EventDate::Between(nd, _) => Some(nd.format("%Y").to_string()),
-        EventDate::Unknown => None,
+        EventDate::Unknown | EventDate::Verbatim(_) => None,
     }
 }
 
@@ -514,7 +514,7 @@ pub fn timeline_report(db: &Database, person_id: &PersonId) -> KinforgeResult<St
                 | EventDate::Before(nd)
                 | EventDate::After(nd)
                 | EventDate::Between(nd, _) => Some(*nd),
-                EventDate::Unknown => None,
+                EventDate::Unknown | EventDate::Verbatim(_) => None,
             })
         };
         match (key(a), key(b)) {
@@ -877,6 +877,7 @@ fn format_date_prose(date: &EventDate) -> String {
         EventDate::Between(nd1, nd2) => {
             format!("between {} and {}", nd1.format("%Y"), nd2.format("%Y"))
         }
+        EventDate::Verbatim(value) => value.clone(),
         EventDate::Unknown => String::new(),
     }
 }
@@ -1060,7 +1061,8 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
                             EventDate::Before(nd) => format!("bef. {}", nd.format("%Y")),
                             EventDate::After(nd) => format!("aft. {}", nd.format("%Y")),
                             EventDate::Between(n1, n2) => format!("{}/{}",n1.format("%Y"),n2.format("%Y")),
-                            EventDate::Unknown => String::new(),
+                            EventDate::Verbatim(value) => value.clone(),
+        EventDate::Unknown => String::new(),
                         }
                     })
                     .unwrap_or_default();
@@ -1213,7 +1215,7 @@ pub fn global_timeline_report(db: &Database, limit: usize) -> KinforgeResult<Str
                 EventDate::Exact(nd) | EventDate::Approximate(nd)
                 | EventDate::Before(nd) | EventDate::After(nd)
                 | EventDate::Between(nd, _) => Some(*nd),
-                EventDate::Unknown => None,
+                EventDate::Unknown | EventDate::Verbatim(_) => None,
             })
         };
         match (key(a), key(b)) {

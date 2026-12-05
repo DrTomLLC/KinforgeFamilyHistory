@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -53,6 +53,13 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     if version < 4 {
         tx.execute_batch(MIGRATION_4)?;
         tx.execute("INSERT INTO schema_version (version) VALUES (4)", [])?;
+    }
+
+    // Schema 5 recognizes verbatim date_kind values in the existing columns.
+    // Do not rewrite previously stored exact dates: their original precision
+    // cannot be reconstructed from the database.
+    if version < 5 {
+        tx.execute("INSERT INTO schema_version (version) VALUES (5)", [])?;
     }
 
     tx.commit()?;

@@ -60,7 +60,11 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
             writeln!(writer, "1 {}", tag)?;
 
             if let Some(ref date) = event.date {
-                writeln!(writer, "2 DATE {}", gedcom_date_str(date))?;
+                let expression = gedcom_date_str(date);
+                if expression.contains(['\r', '\n']) {
+                    return Err(KinforgeError::ImportExport("Date expression contains a line break".into()));
+                }
+                writeln!(writer, "2 DATE {}", expression)?;
             }
             if let Some(ref place_id) = event.place_id {
                 let place = db.get_place(place_id)?;
@@ -123,7 +127,9 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
             if all_rels.iter().any(|r| {
                 r.rel_type == RelationshipType::ParentChild
                     && r.person1_id == rel.person2_id && r.person2_id == child.person2_id
-            }) && children.insert(child.person2_id.clone()) {
+            }) && !covered.contains(&(rel.person1_id.clone(), child.person2_id.clone()))
+                && !covered.contains(&(rel.person2_id.clone(), child.person2_id.clone()))
+                && children.insert(child.person2_id.clone()) {
                 writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &child.person2_id)?)?;
                 covered.insert((rel.person1_id.clone(), child.person2_id.clone()));
                 covered.insert((rel.person2_id.clone(), child.person2_id.clone()));
@@ -213,6 +219,7 @@ fn gedcom_date_str(date: &EventDate) -> String {
         EventDate::Before(d) => format!("BEF {}", fmt(d)),
         EventDate::After(d) => format!("AFT {}", fmt(d)),
         EventDate::Between(d1, d2) => format!("BET {} AND {}", fmt(d1), fmt(d2)),
+        EventDate::Verbatim(value) => value.clone(),
         EventDate::Unknown => "UNKNOWN".to_string(),
     }
 }

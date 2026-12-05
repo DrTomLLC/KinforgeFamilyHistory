@@ -371,6 +371,19 @@ fn parse_event_sublines(
 }
 
 fn parse_gedcom_date(s: &str) -> Option<EventDate> {
+    let value = s.trim();
+    // The typed parser accepts only complete dates. Preserve all other original
+    // expressions, including partial dates, calendars and uncertain wording.
+    parse_complete_gedcom_date(value).or_else(|| {
+        if value.is_empty() {
+            None
+        } else {
+            Some(EventDate::Verbatim(value.to_owned()))
+        }
+    })
+}
+
+fn parse_complete_gedcom_date(s: &str) -> Option<EventDate> {
     let s = s.trim();
     if s.is_empty() || s == "UNKNOWN" {
         return Some(EventDate::Unknown);
@@ -387,7 +400,7 @@ fn parse_gedcom_date(s: &str) -> Option<EventDate> {
         if parts.len() == 2 {
             let d1 = parse_gedcom_date_value(parts[0].trim())?;
             let d2 = parse_gedcom_date_value(parts[1].trim())?;
-            return Some(EventDate::Between(d1, d2));
+            return if d1 <= d2 { Some(EventDate::Between(d1, d2)) } else { None };
         }
         return None;
     } else {
@@ -404,7 +417,7 @@ fn parse_gedcom_date(s: &str) -> Option<EventDate> {
 }
 
 fn parse_gedcom_date_value(s: &str) -> Option<NaiveDate> {
-    // Try various formats: "15 JAN 1900", "JAN 1900", "1900"
+    // Accept a complete day/month/year only; never assume missing precision.
     let parts: Vec<&str> = s.split_whitespace().collect();
     match parts.as_slice() {
         [day, month, year] => {
@@ -412,15 +425,6 @@ fn parse_gedcom_date_value(s: &str) -> Option<NaiveDate> {
             let d: u32 = day.parse().ok()?;
             let y: i32 = year.parse().ok()?;
             NaiveDate::from_ymd_opt(y, m, d)
-        }
-        [month, year] => {
-            let m = month_abbr_to_num(month)?;
-            let y: i32 = year.parse().ok()?;
-            NaiveDate::from_ymd_opt(y, m, 1)
-        }
-        [year] => {
-            let y: i32 = year.parse().ok()?;
-            NaiveDate::from_ymd_opt(y, 1, 1)
         }
         _ => None,
     }
@@ -645,6 +649,25 @@ mod safety_tests {
         import_gedcom(data, &db).unwrap();
         assert_eq!(db.list_people().unwrap().len(), 2);
         assert_eq!(db.list_all_relationships().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn historical_date_expressions_survive_database_and_gedcom_roundtrip() {
+        for original in ["1837", "DEC 1837", "ABT 1837", "BET 1836 AND 1838",
+                         "@#DJULIAN@ 10 DEC 1837", "FROM 1837 TO 1839", "10 FEB 1837/38"] {
+            let db = Database::open_in_memory().unwrap();
+            let data = format!("0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n1 BIRT\n2 DATE {original}\n0 TRLR\n");
+            import_gedcom(&data, &db).unwrap();
+            let expected = EventDate::Verbatim(original.to_owned());
+            assert_eq!(db.list_all_events().unwrap()[0].date.as_ref(), Some(&expected));
+            let mut output = Vec::new();
+            super::super::export_gedcom(&db, &mut output).unwrap();
+            let exported = std::str::from_utf8(&output).unwrap();
+            assert!(exported.lines().any(|line| line == format!("2 DATE {original}")));
+            let restored = Database::open_in_memory().unwrap();
+            import_gedcom(exported, &restored).unwrap();
+            assert_eq!(restored.list_all_events().unwrap()[0].date.as_ref(), Some(&expected));
+        }
     }
 
     #[test]
