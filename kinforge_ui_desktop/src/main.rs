@@ -11,6 +11,10 @@ use kinforge_reports::{
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    let startup = match parse_startup_args(std::env::args().skip(1)) {
+        Ok(value) => value,
+        Err(error) => { eprintln!("Kinforge: {error}"); std::process::exit(2); }
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
@@ -21,13 +25,17 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Kinforge Family History",
         options,
-        Box::new(|_cc| Ok(Box::new(KinforgeApp::new()))),
+        Box::new(move |_cc| {
+            let mut app = KinforgeApp::new();
+            app.apply_startup(startup);
+            Ok(Box::new(app))
+        }),
     )
 }
 
 // ── Tabs ───────────────────────────────────────────────────────────────────────
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 enum Tab {
     People,
     Sources,
@@ -35,6 +43,51 @@ enum Tab {
     Reports,
     ImportExport,
     Settings,
+}
+
+#[derive(Debug)]
+struct Startup {
+    database: Option<String>,
+    tab: Tab,
+    source: Option<SourceId>,
+}
+
+/// Explicit database/view links do not create databases on misspelled paths.
+fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup, String> {
+    let mut startup = Startup { database:None, tab:Tab::People, source:None };
+    let mut tab_seen = false;
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--db" if startup.database.is_none() => {
+                let path = args.next().ok_or("--db requires a file path")?;
+                if path.trim().is_empty() { return Err("Database path is empty".into()); }
+                startup.database = Some(path);
+            }
+            "--tab" if !tab_seen => {
+                let name = args.next().ok_or("--tab requires a view name")?;
+                startup.tab = match name.as_str() {
+                    "people" => Tab::People, "sources" => Tab::Sources, "tasks" => Tab::Tasks,
+                    "reports" => Tab::Reports, "import-export" => Tab::ImportExport, "settings" => Tab::Settings,
+                    _ => return Err(format!("Unknown view {name}")),
+                };
+                tab_seen = true;
+            }
+            "--source" if startup.source.is_none() => {
+                let id = args.next().ok_or("--source requires a full source UUID")?;
+                startup.source = Some(SourceId::from_str(&id).map_err(|_| "Invalid source UUID")?);
+            }
+            _ => return Err(format!("Unknown or repeated argument {flag}")),
+        }
+    }
+    if startup.database.is_none() && (tab_seen || startup.source.is_some()) {
+        return Err("A view or source link requires --db".into());
+    }
+    if startup.source.is_some() {
+        if tab_seen && startup.tab != Tab::Sources { return Err("--source requires the sources view".into()); }
+        startup.tab = Tab::Sources;
+    }
+    Ok(startup)
 }
 
 // ── Forms ─────────────────────────────────────────────────────────────────────
@@ -237,6 +290,26 @@ impl KinforgeApp {
             backup_status: String::new(),
             backup_source: String::new(),
             backup_destination: String::new(),
+        }
+    }
+
+    fn apply_startup(&mut self, startup: Startup) {
+        if let Some(database) = startup.database {
+            self.db_path_str = database;
+            if !std::path::Path::new(&self.db_path_str).is_file() {
+                self.open_error = Some("Explicit database file does not exist. Use Open / Create to create a new database deliberately.".into());
+                return;
+            }
+            self.open_db();
+            if let Some(app) = &self.app {
+                self.current_tab = startup.tab;
+                if let Some(id) = startup.source {
+                    match app.get_source(&id) {
+                        Ok(_) => self.selected_source = Some(id),
+                        Err(error) => self.status_msg = error.to_string(),
+                    }
+                }
+            }
         }
     }
 
@@ -1669,5 +1742,29 @@ mod evidence_ui_tests {
         assert_eq!(app.get_citation(&citation.id).unwrap(), citation);
         assert_eq!(app.get_task(&task.id).unwrap(), task);
         assert!(ui.source_edit.is_some() && ui.citation_edit.is_some() && ui.task_edit.is_some());
+    }
+}
+
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    #[test]
+    fn explicit_startup_view_requires_database_and_rejects_invalid_arguments() {
+        let parse = |args: &[&str]| parse_startup_args(args.iter().map(|s| s.to_string()));
+        assert!(parse(&["--tab", "tasks"]).is_err());
+        assert!(parse(&["--db"]).is_err());
+        assert!(parse(&["--db", "a.db", "--db", "b.db"]).is_err());
+        assert!(parse(&["--db", "a.db", "--tab", "unknown"]).is_err());
+        assert_eq!(parse(&["--db", "a.db", "--tab", "tasks"]).unwrap().tab, Tab::Tasks);
+        let id = SourceId::new().to_string();
+        assert_eq!(parse(&["--db", "a.db", "--source", &id]).unwrap().tab, Tab::Sources);
+        assert!(parse(&["--db", "a.db", "--source", &id, "--tab", "tasks"]).is_err());
+        let path = std::env::temp_dir().join(format!("kf-missing-{}.db", PersonId::new()));
+        let mut app = KinforgeApp::new();
+        app.apply_startup(parse_startup_args(["--db".to_string(), path.to_string_lossy().into_owned()]).unwrap());
+        assert!(app.app.is_none());
+        assert!(app.open_error.is_some());
+        assert!(!path.exists());
     }
 }
