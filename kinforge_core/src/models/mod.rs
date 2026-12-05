@@ -19,3 +19,7 @@ pub use person::{NameType, Person, PersonName, Sex};
 pub use place::Place;
 pub use relationship::{Relationship, RelationshipType};
 pub use source::Source;
+
+pub mod claim;
+pub use claim::{EvidenceClaim, SourceKind, InformationKind, EvidenceKind, ClaimStatus};
+pub use ids::ClaimId;

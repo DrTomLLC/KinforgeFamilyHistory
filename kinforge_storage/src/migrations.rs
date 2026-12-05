@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 7;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -69,6 +69,10 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     if version < 7 {
         tx.execute_batch(MIGRATION_7)?;
         tx.execute("INSERT INTO schema_version (version) VALUES (7)", [])?;
+    }
+    if version < 8 {
+        tx.execute_batch(MIGRATION_8)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (8)", [])?;
     }
     tx.commit()?;
     Ok(())
@@ -243,6 +247,18 @@ BEGIN
         SELECT 1 FROM descendants WHERE id = NEW.person1_id
     );
 END;
+";
+
+// Do not silently cascade-delete evidence when a person or source is removed.
+const MIGRATION_8: &str = "
+CREATE TABLE evidence_claims (
+    id TEXT PRIMARY KEY,
+    person_id TEXT NOT NULL REFERENCES people(id) ON DELETE RESTRICT,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    payload TEXT NOT NULL
+);
+CREATE INDEX evidence_claims_person ON evidence_claims(person_id);
+CREATE INDEX evidence_claims_source ON evidence_claims(source_id);
 ";
 
 #[cfg(test)]

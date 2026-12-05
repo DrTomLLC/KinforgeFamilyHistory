@@ -45,3 +45,4 @@ define_id!(CitationId);
 define_id!(MediaId);
 define_id!(MediaLinkId);
 define_id!(TaskId);
+define_id!(ClaimId);

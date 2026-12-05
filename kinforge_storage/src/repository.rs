@@ -735,6 +735,62 @@ impl Database {
         Ok(())
     }
 
+    // ── Independent evidence claims ──────────────────────────────────────────
+    pub fn insert_claim(&self, claim:&EvidenceClaim)->KinforgeResult<()> {
+        claim.validate()?;
+        let payload=serde_json::to_string(claim).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        self.conn.execute("INSERT INTO evidence_claims(id,person_id,source_id,payload) VALUES(?1,?2,?3,?4)",
+            params![claim.id.as_str(),claim.person_id.as_str(),claim.source_id.as_str(),payload])
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn update_claim(&self, claim:&EvidenceClaim)->KinforgeResult<()> {
+        claim.validate()?;
+        let payload=serde_json::to_string(claim).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let n=self.conn.execute("UPDATE evidence_claims SET person_id=?2,source_id=?3,payload=?4 WHERE id=?1",
+            params![claim.id.as_str(),claim.person_id.as_str(),claim.source_id.as_str(),payload])
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if n==0 {return Err(KinforgeError::NotFound{entity_type:"Claim".into(),id:claim.id.as_str()});}
+        Ok(())
+    }
+
+    fn read_claim(row:&rusqlite::Row<'_>)->rusqlite::Result<EvidenceClaim> {
+        let id:String=row.get(0)?;
+        let person:String=row.get(1)?;
+        let source:String=row.get(2)?;
+        let payload:String=row.get(3)?;
+        let claim:EvidenceClaim=serde_json::from_str(&payload).map_err(|e|invalid_column(3,e))?;
+        if claim.id.as_str()!=id || claim.person_id.as_str()!=person || claim.source_id.as_str()!=source {
+            return Err(invalid_column(3,"Claim identifiers disagree with stored references"));
+        }
+        claim.validate().map_err(|e|invalid_column(3,e))?;
+        Ok(claim)
+    }
+
+    pub fn get_claim(&self,id:&ClaimId)->KinforgeResult<EvidenceClaim> {
+        self.conn.query_row("SELECT id,person_id,source_id,payload FROM evidence_claims WHERE id=?1",
+            params![id.as_str()],Self::read_claim).map_err(|e|KinforgeError::Storage(e.to_string()))
+    }
+
+    pub fn list_claims(&self)->KinforgeResult<Vec<EvidenceClaim>> {
+        let mut stmt=self.conn.prepare("SELECT id,person_id,source_id,payload FROM evidence_claims ORDER BY rowid")
+            .map_err(|e|KinforgeError::Storage(e.to_string()))?;
+        let claims=stmt.query_map([],Self::read_claim).map_err(|e|KinforgeError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>,_>>().map_err(|e|KinforgeError::Storage(e.to_string()))?;
+        Ok(claims)
+    }
+
+    pub fn reassign_claims(&self,from:&PersonId,to:&PersonId)->KinforgeResult<()> {
+        self.atomic(||{
+            for mut claim in self.list_claims()?.into_iter().filter(|c|c.person_id==*from) {
+                claim.person_id=to.clone();
+                self.update_claim(&claim)?;
+            }
+            Ok(())
+        })
+    }
+
     // ── Sources ───────────────────────────────────────────────────────────────
 
     pub fn insert_source(&self, source: &Source) -> KinforgeResult<()> {
@@ -1006,7 +1062,6 @@ impl Database {
     /// Reassign all relationships involving `from` to use `to` instead.
     ///
     /// Reassigns both ends atomically. Conflicting links are rejected.
-    /// check prevented the move) are deleted.
     pub fn reassign_relationships_to_person(
         &self,
         from: &PersonId,
