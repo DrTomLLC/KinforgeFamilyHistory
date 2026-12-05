@@ -14,6 +14,7 @@ pub(super) struct Library{
     detach:Option<MediaLink>,
     preserve:Option<(Media,String)>,
     extract:Option<(MediaId,String)>,
+    preview:Option<(MediaId,Option<Result<String,String>>)>,
 }
 struct Editor{original:Option<Media>,draft:Media,copy_original:bool,file:String,target:Option<Target>}
 struct Attachment{media:MediaId,kind:MediaEntityType,id:String,search:String}
@@ -46,7 +47,12 @@ fn error(ui:&mut egui::Ui,msg:impl ToString){ui.colored_label(egui::Color32::RED
 fn path_field(ui:&mut egui::Ui,title:&str,path:&mut String){
     ui.label(title);
     ui.text_edit_singleline(path);
-    ui.label("Paste a full file path.");
+    ui.label("Paste a full file path, or drop one file onto this window.");
+    let dropped=ui.ctx().input(|i|i.raw.dropped_files.clone());
+    if dropped.len()==1{if let Some(p)=&dropped[0].path{
+        // Dropped files are never opened until the user explicitly saves.
+        *path=p.display().to_string();
+    }}
 }
 impl Library{
     pub(super) fn scope(&mut self,kind:MediaEntityType,id:String){
@@ -108,6 +114,7 @@ impl Library{
                     ui.horizontal(|ui|{
                         if ui.button("Verify original").clicked(){*status=match app.verify_original(&id){Ok(())=>"Original checksum verified.".into(),Err(e)=>e.to_string()};}
                         if ui.button("Extract verified original").clicked()&&self.extract.is_none(){self.extract=Some((id.clone(),String::new()));}
+                        if ui.button("Inspect original").clicked(){self.preview=Some((id.clone(),None));}
                     });
                 }else{
                     ui.label("Reference only — original bytes are not stored in Kinforge.");
@@ -134,6 +141,25 @@ impl Library{
 
     pub(super) fn windows(&mut self,ctx:&egui::Context,app:Option<&Application>,status:&mut String){
         let Some(app)=app else{return;};
+        if let Some((id,mut result))=self.preview.take(){
+            let mut open=true;
+            let contents=result.get_or_insert_with(||{
+                let original=app.database().get_original(&id).map_err(|e|e.to_string())?;
+                // Bounded text-only inspection, no executable rendering.
+                let header=format!("{}\n{} bytes\nSHA-256: {}\n",original.filename,original.bytes.len(),original.sha256);
+                let n=original.bytes.len().min(65536);
+                match std::str::from_utf8(&original.bytes[..n]){
+                    Ok(t) if !t.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))=>{
+                        Ok(format!("{header}\n{t}{}",if n<original.bytes.len(){"\n[Preview truncated; extract full original.]"}else{""}))
+                    }
+                    _=>Ok(format!("{header}\nBinary original verified. Extract to a new file to inspect with your preferred viewer.")),
+                }
+            });
+            egui::Window::new("Original inspection").open(&mut open).default_width(550.0).show(ctx,|ui|{
+                match contents{Ok(t)=>{egui::ScrollArea::vertical().max_height(460.0).show(ui,|ui|{ui.label(t.as_str());});},Err(e)=>error(ui,e.as_str())}
+            });
+            if open{self.preview=Some((id,result));}
+        }
         if let Some(mut e)=self.editor.take(){
             let(mut open,mut save,mut cancel)=(true,false,false);
             egui::Window::new("Media details").open(&mut open).show(ctx,|ui|{
@@ -194,7 +220,7 @@ impl Library{
                 ui.checkbox(&mut d.confirmed,"I have reviewed this deletion");
                 ui.horizontal(|ui|{save=tracked_action(ui,"Confirm delete media").clicked()&&d.confirmed;cancel=tracked_action(ui,"Cancel deletion").clicked();});
             });
-            if save{match app.delete_media_checked(&d.media,&d.links){Ok(())=>{self.selected=None;*status="Media deleted; external files untouched.".into();},Err(e)=>{*status=e.to_string();self.deletion=Some(d);}}}
+            if save{match app.delete_media_checked(&d.media,&d.links,d.original){Ok(())=>{self.selected=None;*status="Media deleted; external files untouched.".into();},Err(e)=>{*status=e.to_string();self.deletion=Some(d);}}}
             else if open&&!cancel{self.deletion=Some(d);}
         }
         if let Some(link)=self.detach.take(){
@@ -219,11 +245,101 @@ impl Library{
         if let Some((id,mut path))=self.extract.take(){
             let(mut open,mut save,mut cancel)=(true,false,false);
             egui::Window::new("Extract media original").open(&mut open).show(ctx,|ui|{
-                path_field(ui,"New output file (never overwrites)",&mut path);
+                ui.label("New output file (never overwrites)");ui.text_edit_singleline(&mut path);
                 ui.horizontal(|ui|{save=tracked_action(ui,"Extract file").clicked();cancel=tracked_action(ui,"Cancel extraction").clicked();});
             });
             if save{match app.extract_original(&id,Path::new(path.trim())){Ok(())=>*status="Verified original extracted.".into(),Err(e)=>{*status=e.to_string();self.extract=Some((id,path));}}}
             else if open&&!cancel{self.extract=Some((id,path));}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    struct Temp(PathBuf);
+    impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    fn frame(ctx:&egui::Context,lib:&mut Library,app:&Application,status:&mut String,events:Vec<egui::Event>){
+        let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),events,..Default::default()};
+        let _=ctx.run(input,|ctx|lib.windows(ctx,Some(app),status));
+    }
+    fn click(ctx:&egui::Context,lib:&mut Library,app:&Application,status:&mut String,label:&str){
+        for _ in 0..4{frame(ctx,lib,app,status,vec![]);}
+        let pos=ACTION_RECTS.with(|r|r.borrow().get(label).expect("visible button").center());
+        frame(ctx,lib,app,status,vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true,false]{
+            frame(ctx,lib,app,status,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+        }
+    }
+    #[test]
+    fn media_editor_preserve_edit_attach_extract_detach_delete_via_pointer_input(){
+        let dir=Temp(std::env::temp_dir().join(format!("kf-media-ui-{}",MediaId::new())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let input=dir.0.join("scan.txt");std::fs::write(&input,b"Exact transcription").unwrap();
+        let app=Application::open_in_memory().unwrap();
+        let person=app.add_person(Some("Synthetic"),None,Sex::Unknown,None).unwrap();
+        let source=app.add_source("Register",None,None,None,None,None).unwrap();
+        let event=app.add_event(person.id.clone(),EventType::Birth,None,None,None).unwrap();
+        let ctx=egui::Context::default();let mut lib=Library::default();let mut status=String::new();
+        lib.scope(MediaEntityType::Source,source.id.as_str());lib.new_editor(true);
+        let e=lib.editor.as_mut().unwrap();e.draft.title="Original scan".into();e.file=dir.0.join("missing").display().to_string();
+        click(&ctx,&mut lib,&app,&mut status,"Save media");
+        assert!(lib.editor.is_some());assert!(app.list_media().unwrap().is_empty());
+        lib.editor.as_mut().unwrap().file=input.display().to_string();
+        click(&ctx,&mut lib,&app,&mut status,"Save media");
+        assert!(lib.editor.is_none(),"{status}");
+        let id=lib.selected.clone().unwrap();let original=app.get_media(&id).unwrap();
+        assert_eq!(app.list_media_for_source(&source.id).unwrap(),vec![original.clone()]);
+        let mut draft=original.clone();draft.description=Some("Exact historical reading".into());
+        lib.editor=Some(Editor{original:Some(original),draft:draft.clone(),copy_original:false,file:String::new(),target:None});
+        click(&ctx,&mut lib,&app,&mut status,"Save media");
+        assert_eq!(app.get_media(&id).unwrap(),draft);
+        for (kind,target) in [(MediaEntityType::Person,person.id.as_str()),(MediaEntityType::Event,event.id.as_str())]{
+            lib.attachment=Some(Attachment{media:id.clone(),kind,id:target,search:String::new()});
+            click(&ctx,&mut lib,&app,&mut status,"Save attachment");
+            assert!(lib.attachment.is_none(),"{status}");
+        }
+        assert_eq!(app.list_media_links_for_media(&id).unwrap().len(),3);
+        let output=dir.0.join("out.txt");std::fs::write(&output,b"Do not replace").unwrap();
+        lib.extract=Some((id.clone(),output.display().to_string()));
+        click(&ctx,&mut lib,&app,&mut status,"Extract file");
+        assert!(lib.extract.is_some());assert_eq!(std::fs::read(&output).unwrap(),b"Do not replace");
+        std::fs::remove_file(&output).unwrap();
+        click(&ctx,&mut lib,&app,&mut status,"Extract file");
+        assert!(lib.extract.is_none(),"{status}");assert_eq!(std::fs::read(&output).unwrap(),b"Exact transcription");
+        let link=app.list_media_links_for_media(&id).unwrap().remove(0);
+        lib.detach=Some(link);
+        click(&ctx,&mut lib,&app,&mut status,"Confirm detach");
+        assert_eq!(app.list_media_links_for_media(&id).unwrap().len(),2);
+        app.verify_original(&id).unwrap();
+        lib.deletion=Some(Deletion{media:draft.clone(),links:app.list_media_links_for_media(&id).unwrap(),original:true,confirmed:false});
+        click(&ctx,&mut lib,&app,&mut status,"Confirm delete media");
+        assert!(app.get_media(&id).is_ok());
+        lib.deletion.as_mut().unwrap().confirmed=true;
+        click(&ctx,&mut lib,&app,&mut status,"Confirm delete media");
+        assert!(app.get_media(&id).is_err());assert_eq!(std::fs::read(&input).unwrap(),b"Exact transcription");
+    }
+    #[test]
+    fn media_reference_cancel_and_preserve_existing_via_pointer_input(){
+        let dir=Temp(std::env::temp_dir().join(format!("kf-media-ui-{}",MediaId::new())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let input=dir.0.join("scan.txt");std::fs::write(&input,b"Immutable").unwrap();
+        let app=Application::open_in_memory().unwrap();
+        let ctx=egui::Context::default();let mut lib=Library::default();let mut status=String::new();
+        lib.new_editor(false);lib.editor.as_mut().unwrap().draft.title="Cancelled".into();
+        click(&ctx,&mut lib,&app,&mut status,"Cancel media");
+        assert!(app.list_media().unwrap().is_empty());
+        lib.new_editor(false);lib.editor.as_mut().unwrap().draft.title="Reference".into();
+        lib.editor.as_mut().unwrap().draft.url=Some("https://example.org/record".into());
+        click(&ctx,&mut lib,&app,&mut status,"Save media");
+        let id=lib.selected.clone().unwrap();let m=app.get_media(&id).unwrap();
+        assert!(app.list_original_info().unwrap().is_empty());
+        lib.preserve=Some((m.clone(),input.display().to_string()));
+        click(&ctx,&mut lib,&app,&mut status,"Preserve file");
+        assert!(lib.preserve.is_none(),"{status}");
+        app.verify_original(&id).unwrap();
+        lib.preserve=Some((m,input.display().to_string()));
+        click(&ctx,&mut lib,&app,&mut status,"Preserve file");
+        assert!(lib.preserve.is_some());assert_eq!(app.list_original_info().unwrap().len(),1);
     }
 }

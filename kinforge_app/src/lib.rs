@@ -1101,9 +1101,10 @@ impl Application {
         })
     }
 
-    pub fn delete_media_checked(&self,expected:&Media,expected_links:&[MediaLink])->KinforgeResult<()>{
+    pub fn delete_media_checked(&self,expected:&Media,expected_links:&[MediaLink],expected_original:bool)->KinforgeResult<()>{
         self.protected_atomic(true,||{
-            if self.db.get_media(&expected.id)?!=*expected || self.db.list_media_links_for_media(&expected.id)?!=expected_links{
+            if self.db.get_media(&expected.id)?!=*expected || self.db.list_media_links_for_media(&expected.id)?!=expected_links
+                || self.db.list_original_info()?.iter().any(|o|o.media_id==expected.id)!=expected_original{
                 return Err(KinforgeError::Validation("Media or attachments changed; review before deletion".into()));
             }
             self.db.delete_media(&expected.id)

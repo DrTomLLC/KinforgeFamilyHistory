@@ -2500,3 +2500,57 @@ fn failed_recovery_capture_blocks_destructive_and_unchecked_update_operations(){
     Application::restore_backup_to(&usage.points[0].path,&restored).unwrap();
     assert_eq!(kinforge_storage::Database::open(restored).unwrap().get_person(&p.id).unwrap(),p);
 }
+
+#[test]
+fn media_library_checked_operations_preserve_originals_and_reject_stale_deletion(){
+    let dir=std::env::temp_dir().join(format!("kf-media-library-{}",MediaId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let a=Application::open(kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:false,..Default::default()}).unwrap();
+    let p=a.add_person(Some("Synthetic"),None,Sex::Unknown,None).unwrap();
+    let src=a.add_source("Register",None,None,None,None,None).unwrap();
+    let ev=a.add_event(p.id.clone(),EventType::Birth,None,None,None).unwrap();
+    let input=dir.join("original.bin");std::fs::write(&input,b"immutable scan").unwrap();
+    let media=Media::new("Original",MediaType::Document);
+    assert!(a.preserve_media(media.clone(),&input,Some((MediaEntityType::Person,PersonId::new().as_str()))).is_err());
+    assert!(a.list_media().unwrap().is_empty());assert!(a.list_original_info().unwrap().is_empty());
+    let media=a.preserve_media(media,&input,Some((MediaEntityType::Source,src.id.as_str()))).unwrap();
+    let mut updated=media.clone();updated.title="Revised metadata".into();
+    a.update_media_checked(&media,updated.clone()).unwrap();
+    assert!(a.update_media_checked(&media,media.clone()).is_err());
+    let links=a.list_media_links_for_media(&media.id).unwrap();
+    let added=a.attach_media(&media.id,MediaEntityType::Person,&p.id.as_str()).unwrap();
+    assert!(a.attach_media(&media.id,MediaEntityType::Person,&p.id.as_str()).is_err());
+    a.attach_media(&media.id,MediaEntityType::Event,&ev.id.as_str()).unwrap();
+    assert!(a.delete_media_checked(&updated,&links,true).is_err());
+    a.detach_media_checked(&added).unwrap();assert!(a.detach_media_checked(&added).is_err());
+    a.verify_original(&media.id).unwrap();
+    let links=a.list_media_links_for_media(&media.id).unwrap();
+    a.delete_media_checked(&updated,&links,true).unwrap();
+    assert!(a.get_media(&media.id).is_err());assert!(a.list_original_info().unwrap().is_empty());
+    assert_eq!(std::fs::read(&input).unwrap(),b"immutable scan");
+    let point=a.recovery_details().unwrap().points.remove(0);
+    let restored=dir.join("restored.db");Application::restore_backup_to(&point.path,&restored).unwrap();
+    let db=kinforge_storage::Database::open(restored).unwrap();
+    assert_eq!(db.get_media(&media.id).unwrap(),updated);
+    assert_eq!(db.get_original(&media.id).unwrap().bytes,b"immutable scan");
+    assert_eq!(db.list_media_links_for_media(&media.id).unwrap(),links);
+}
+
+#[test]
+fn reference_upgrade_does_not_replace_original_or_permit_stale_delete(){
+    let dir=std::env::temp_dir().join(format!("kf-media-upgrade-{}",MediaId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let a=app();
+    assert!(a.create_media(Media::new(" ",MediaType::Other),None).is_err());
+    let m=a.create_media(Media::new("Reference",MediaType::Document),None).unwrap();
+    let path=dir.join("scan.txt");std::fs::write(&path,b"first").unwrap();
+    a.preserve_existing_media(&m,&path).unwrap();
+    assert!(a.delete_media_checked(&m,&[],false).is_err());
+    std::fs::write(&path,b"second").unwrap();
+    assert!(a.preserve_existing_media(&m,&path).is_err());
+    assert_eq!(a.database().get_original(&m.id).unwrap().bytes,b"first");
+}
