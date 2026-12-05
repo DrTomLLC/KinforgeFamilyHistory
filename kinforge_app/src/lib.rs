@@ -1,4 +1,3 @@
-use chrono::Local;
 use kinforge_config::Config;
 use kinforge_core::{models::*, validation, KinforgeError, KinforgeResult};
 use kinforge_plugin_api::{PluginEvent, PluginRegistry};
@@ -82,10 +81,11 @@ impl Application {
             }
         }
 
-        // Backup if configured.
-        if config.backup_on_open && config.database_path.exists() {
-            if let Err(e) = create_backup(&config) {
-                eprintln!("Warning: backup failed: {}", e);
+        // Existing databases must have a verified snapshot before migration.
+        if config.database_path.try_exists()? {
+            let needs_migration = kinforge_storage::backup::needs_migration(&config.database_path)?;
+            if config.backup_on_open || needs_migration {
+                create_backup(&config, None)?;
             }
         }
 
@@ -1174,101 +1174,76 @@ impl Application {
 
 // ── Backup ────────────────────────────────────────────────────────────────────
 
-fn create_backup(config: &Config) -> KinforgeResult<()> {
-    let src = &config.database_path;
-    if !src.exists() {
-        return Ok(());
+fn create_backup(config: &Config, db: Option<&Database>) -> KinforgeResult<std::path::PathBuf> {
+    let dir = backup_dir_for(config)?;
+    std::fs::create_dir_all(&dir)?;
+    if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
+        return Err(KinforgeError::Validation("Backup path must be a real directory".into()));
     }
-
-    let backup_dir = src.parent().unwrap_or(Path::new(".")).join("backups");
-    std::fs::create_dir_all(&backup_dir)?;
-
-    // Human-readable timestamp: YYYY-MM-DD_HH-MM-SS
-    let ts = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("kinforge");
-    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("db");
-    let backup_path = backup_dir.join(format!("{}_{}.{}", stem, ts, ext));
-
-    std::fs::copy(src, &backup_path)?;
-
-    // Prune old backups
-    prune_backups(&backup_dir, config.max_backups)?;
-    Ok(())
-}
-
-fn prune_backups(dir: &Path, max: u32) -> KinforgeResult<()> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().map(|x| x == "db").unwrap_or(false))
-        .collect();
-
-    // Sort by modification time, oldest first
-    entries.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-
-    while entries.len() > max as usize {
-        let oldest = entries.remove(0);
-        std::fs::remove_file(oldest.path())?;
+    let path = kinforge_storage::backup::new_snapshot_path(&dir);
+    match db {
+        Some(db) => db.snapshot(&path)?,
+        None => kinforge_storage::backup::snapshot_file(&config.database_path, &path)?,
     }
-    Ok(())
+    // Retain at least the new verified snapshot. Never prune legacy or unrelated files.
+    let max = config.max_backups.max(1) as usize;
+    let mut retained = 1;
+    for entry in scan_backup_dir(&dir)? {
+        if entry.path == path {
+            continue;
+        }
+        if retained < max {
+            retained += 1;
+        } else if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
+            std::fs::remove_file(entry.path)?;
+        }
+    }
+    Ok(path)
 }
 
-fn backup_dir_for(config: &Config) -> std::path::PathBuf {
-    config
-        .database_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("backups")
+fn backup_dir_for(config: &Config) -> KinforgeResult<std::path::PathBuf> {
+    let name = config.database_path.file_name().ok_or_else(|| {
+        KinforgeError::Validation("Database must have a filename".into())
+    })?;
+    let parent = config.database_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Ok(parent.join("backups").join(name))
 }
 
-fn scan_backup_dir(dir: &std::path::PathBuf) -> KinforgeResult<Vec<BackupInfo>> {
-    if !dir.exists() {
+fn scan_backup_dir(dir: &Path) -> KinforgeResult<Vec<BackupInfo>> {
+    if !dir.try_exists()? {
         return Ok(vec![]);
     }
-    let mut infos: Vec<BackupInfo> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().map(|x| x == "db").unwrap_or(false))
-        .filter_map(|e| {
-            let path = e.path();
-            let size_bytes = e.metadata().ok()?.len();
-            let stem = path.file_stem()?.to_str()?.to_string();
-            // filename: kinforge_2026-03-27_14-00-00.db  → timestamp is after first '_'
-            let timestamp = stem
-                .splitn(2, '_')
-                .nth(1)
-                .unwrap_or(&stem)
-                .to_string();
-            Some(BackupInfo { path, size_bytes, timestamp })
-        })
-        .collect();
-
-    // Newest first
+    let mut infos = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file() || !kinforge_storage::backup::is_snapshot_name(&path) {
+            continue;
+        }
+        let size_bytes = entry.metadata()?.len();
+        let timestamp = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        infos.push(BackupInfo { path, size_bytes, timestamp });
+    }
     infos.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
     Ok(infos)
 }
 
 impl Application {
-    /// Create a manual backup right now, regardless of `backup_on_open` setting.
-    /// Returns the path to the new backup file.
+    /// Create a manual snapshot and return its exact path.
     pub fn backup_now(&self) -> KinforgeResult<std::path::PathBuf> {
-        create_backup(&self.config)?;
-        let dir = backup_dir_for(&self.config);
-        let infos = scan_backup_dir(&dir)?;
-        infos
-            .into_iter()
-            .next()
-            .map(|i| i.path)
-            .ok_or_else(|| KinforgeError::NotFound {
-                entity_type: "backup".to_string(),
-                id: "latest".to_string(),
-            })
+        if !self.db.is_file_backed() {
+            return Err(KinforgeError::Validation("In-memory database has no configured backup location".into()));
+        }
+        create_backup(&self.config, Some(&self.db))
     }
 
-    /// List all backup files for the current database, newest first.
+    /// List verified-format snapshots scoped to this database filename.
     pub fn list_backups(&self) -> KinforgeResult<Vec<BackupInfo>> {
-        let dir = backup_dir_for(&self.config);
-        scan_backup_dir(&dir)
+        scan_backup_dir(&backup_dir_for(&self.config)?)
+    }
+
+    /// Restore into an absent file, leaving the original and all backups intact.
+    pub fn restore_backup_to(backup: &Path, destination: &Path) -> KinforgeResult<()> {
+        kinforge_storage::backup::restore_to_new_file(backup, destination)
     }
 }

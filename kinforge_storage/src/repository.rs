@@ -40,7 +40,48 @@ impl Database {
 
     // ── People ───────────────────────────────────────────────────────────────
 
+    /// Run an atomic operation; savepoints permit nested repository writes.
+    pub fn atomic<T>(&self, operation: impl FnOnce() -> KinforgeResult<T>) -> KinforgeResult<T> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!("kf_{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let storage = |e: rusqlite::Error| KinforgeError::Storage(e.to_string());
+        self.conn.execute_batch(&format!("SAVEPOINT {name}")).map_err(storage)?;
+        struct Rollback<'a> {
+            conn: &'a Connection,
+            name: String,
+            active: bool,
+        }
+        impl Drop for Rollback<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let _ = self.conn.execute_batch(&format!(
+                        "ROLLBACK TO {}; RELEASE {}", self.name, self.name
+                    ));
+                }
+            }
+        }
+        let mut guard = Rollback { conn: &self.conn, name, active: true };
+        let value = operation()?;
+        self.conn.execute_batch(&format!("RELEASE {}", guard.name)).map_err(storage)?;
+        guard.active = false;
+        Ok(value)
+    }
+
+    pub fn is_file_backed(&self) -> bool {
+        self.conn.path().is_some_and(|p| !p.is_empty() && p != ":memory:")
+    }
+
+    /// Create a verified standalone snapshot without replacing an existing file.
+    pub fn snapshot(&self, destination: &Path) -> KinforgeResult<()> {
+        crate::backup::snapshot_connection(&self.conn, destination)
+    }
+
     pub fn insert_person(&self, person: &Person) -> KinforgeResult<()> {
+        self.atomic(|| self.insert_person_inner(person))
+    }
+
+    fn insert_person_inner(&self, person: &Person) -> KinforgeResult<()> {
         self.conn
             .execute(
                 "INSERT INTO people (id, sex, notes) VALUES (?1, ?2, ?3)",
@@ -53,6 +94,10 @@ impl Database {
     }
 
     pub fn update_person(&self, person: &Person) -> KinforgeResult<()> {
+        self.atomic(|| self.update_person_inner(person))
+    }
+
+    fn update_person_inner(&self, person: &Person) -> KinforgeResult<()> {
         let affected = self
             .conn
             .execute(
@@ -1844,5 +1889,45 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(db.list_people().unwrap().len(), 5);
+    }
+}
+
+
+#[cfg(test)]
+mod transaction_safety_tests {
+    use super::*;
+
+    #[test]
+    fn nested_success_is_rolled_back_on_outer_error() {
+        let db = Database::open_in_memory().unwrap();
+        let p = Person::new(Sex::Unknown);
+        let result: KinforgeResult<()> = db.atomic(|| {
+            db.insert_person(&p)?;
+            Err(KinforgeError::Validation("simulated failure".into()))
+        });
+        assert!(result.is_err());
+        assert!(db.get_person(&p.id).is_err());
+        db.insert_person(&p).unwrap();
+        assert_eq!(db.list_people().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_name_update_preserves_original_person() {
+        let db = Database::open_in_memory().unwrap();
+        let mut p = Person::new(Sex::Unknown);
+        p.names.push(PersonName {
+            given: Some("Original".into()), surname: None, name_type: NameType::Birth,
+            prefix: None, suffix: None,
+        });
+        db.insert_person(&p).unwrap();
+        let before = db.get_person(&p.id).unwrap();
+        db.conn.execute_batch(
+            "CREATE TRIGGER reject_name BEFORE INSERT ON person_names
+             BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;"
+        ).unwrap();
+        p.names[0].given = Some("Changed".into());
+        p.notes = Some("Changed".into());
+        assert!(db.update_person(&p).is_err());
+        assert_eq!(db.get_person(&p.id).unwrap(), before);
     }
 }

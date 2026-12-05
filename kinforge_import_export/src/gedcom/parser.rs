@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use kinforge_core::{models::*, KinforgeError, KinforgeResult};
 use kinforge_storage::Database;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ImportStats;
 
@@ -9,6 +9,10 @@ use crate::ImportStats;
 
 /// Import a GEDCOM 5.5 file into the database.
 pub fn import_gedcom(content: &str, db: &Database) -> KinforgeResult<ImportStats> {
+    db.atomic(|| import_gedcom_inner(content, db))
+}
+
+fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportStats> {
     let records = parse_top_level(content)?;
     let mut stats = ImportStats::default();
 
@@ -16,60 +20,16 @@ pub fn import_gedcom(content: &str, db: &Database) -> KinforgeResult<ImportStats
     let mut person_map: HashMap<String, PersonId> = HashMap::new();
     let mut source_map: HashMap<String, SourceId> = HashMap::new();
 
-    // Build a fingerprint set from people already in the DB so we can skip duplicates.
-    // Fingerprint: lowercase(display_name) + birth_year (or "?")
-    let mut seen_fingerprints: HashSet<String> = db
-        .list_people()
-        .unwrap_or_default()
-        .iter()
-        .map(|p| {
-            let birth_year = db
-                .list_events_for_person(&p.id)
-                .ok()
-                .and_then(|evts| {
-                    evts.into_iter()
-                        .find(|e| matches!(e.event_type, EventType::Birth))
-                        .and_then(|e| e.date)
-                        .and_then(|d| match d {
-                            EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                                Some(nd.format("%Y").to_string())
-                            }
-                            _ => None,
-                        })
-                })
-                .unwrap_or_else(|| "?".to_string());
-            format!("{}|{}", p.display_name().to_lowercase(), birth_year)
-        })
-        .collect();
-
     // Pass 1: individuals
     for rec in &records {
         if rec.tag == "INDI" {
             let (person, events) = parse_individual_record(rec)?;
 
-            // Compute fingerprint for duplicate check
-            let birth_year = events
-                .iter()
-                .find(|pe| matches!(pe.event.event_type, EventType::Birth))
-                .and_then(|pe| pe.event.date.as_ref())
-                .and_then(|d| match d {
-                    EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                        Some(nd.format("%Y").to_string())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| "?".to_string());
-            let fp = format!("{}|{}", person.display_name().to_lowercase(), birth_year);
-
-            if seen_fingerprints.contains(&fp) {
-                stats.duplicates_skipped += 1;
-                // Still need a mapping so family records don't error — skip insertion only
-                person_map.insert(rec.xref_id.clone(), person.id.clone());
-                continue;
+            // Same names and years are not proof of identity. Preserve distinct
+            // records for later reviewed deduplication; reject ambiguous xrefs.
+            if person_map.insert(rec.xref_id.clone(), person.id.clone()).is_some() {
+                return Err(KinforgeError::ImportExport(format!("Duplicate individual xref {}", rec.xref_id)));
             }
-            seen_fingerprints.insert(fp);
-
-            person_map.insert(rec.xref_id.clone(), person.id.clone());
             db.insert_person(&person)?;
             stats.people += 1;
 
@@ -545,5 +505,28 @@ fn extract_xref(val: Option<&str>) -> Option<String> {
         Some(v[1..v.len() - 1].to_string())
     } else {
         None
+    }
+}
+
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+
+    #[test]
+    fn same_name_people_remain_distinct() {
+        let db = Database::open_in_memory().unwrap();
+        let data = "0 HEAD\n0 @I1@ INDI\n1 NAME John /Smith/\n0 @I2@ INDI\n1 NAME John /Smith/\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n0 TRLR\n";
+        import_gedcom(data, &db).unwrap();
+        assert_eq!(db.list_people().unwrap().len(), 2);
+        assert_eq!(db.list_all_relationships().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn duplicate_xref_rolls_back_import() {
+        let db = Database::open_in_memory().unwrap();
+        let data = "0 HEAD\n0 @I1@ INDI\n1 NAME John /Smith/\n0 @I1@ INDI\n1 NAME Jane /Smith/\n0 TRLR\n";
+        assert!(import_gedcom(data, &db).is_err());
+        assert!(db.list_people().unwrap().is_empty());
     }
 }

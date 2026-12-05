@@ -1,3 +1,4 @@
+pub mod backup;
 mod migrations;
 pub mod repository;
 

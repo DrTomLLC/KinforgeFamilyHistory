@@ -1,45 +1,61 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 4;
+
+pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(0);
+    }
+    conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |row| row.get(0))
+}
 
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    if schema_version(conn)? > CURRENT_SCHEMA_VERSION {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;",
     )?;
 
-    conn.execute_batch(
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER NOT NULL
         );",
     )?;
 
-    let version: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let version = schema_version(&tx)?;
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
 
     if version < 1 {
-        conn.execute_batch(MIGRATION_1)?;
-        conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
+        tx.execute_batch(MIGRATION_1)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (1)", [])?;
     }
 
     if version < 2 {
-        conn.execute_batch(MIGRATION_2)?;
-        conn.execute("INSERT INTO schema_version (version) VALUES (2)", [])?;
+        tx.execute_batch(MIGRATION_2)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (2)", [])?;
     }
 
     if version < 3 {
-        conn.execute_batch(MIGRATION_3)?;
-        conn.execute("INSERT INTO schema_version (version) VALUES (3)", [])?;
+        tx.execute_batch(MIGRATION_3)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (3)", [])?;
     }
 
     if version < 4 {
-        conn.execute_batch(MIGRATION_4)?;
-        conn.execute("INSERT INTO schema_version (version) VALUES (4)", [])?;
+        tx.execute_batch(MIGRATION_4)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (4)", [])?;
     }
 
+    tx.commit()?;
     Ok(())
 }
 
@@ -161,3 +177,30 @@ CREATE TABLE IF NOT EXISTS research_tasks (
 CREATE INDEX IF NOT EXISTS idx_tasks_person_id ON research_tasks(person_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON research_tasks(status);
 ";
+
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+
+    #[test]
+    fn failed_migration_rolls_back_all_schema_changes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE person_names (id TEXT PRIMARY KEY)").unwrap();
+        assert!(run_migrations(&conn).is_err());
+        assert_eq!(schema_version(&conn).unwrap(), 0);
+        let people_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='people')",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert!(!people_exists);
+    }
+
+    #[test]
+    fn future_schema_rejected_without_migration() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE schema_version(version INTEGER NOT NULL); INSERT INTO schema_version VALUES(99)").unwrap();
+        assert!(run_migrations(&conn).is_err());
+        assert_eq!(schema_version(&conn).unwrap(), 99);
+    }
+}
