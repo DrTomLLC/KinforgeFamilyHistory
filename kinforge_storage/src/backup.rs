@@ -214,6 +214,19 @@ pub fn publish_new_file(
     Ok(())
 }
 
+/// Verify a reconstructed standalone snapshot and publish it without making
+/// another full SQLite copy. The caller owns the temporary file.
+pub(crate) fn publish_verified_snapshot(staged:&Path,destination:&Path)->KinforgeResult<()>{
+    ensure_unused_snapshot_destination(destination)?;
+    verify_snapshot(staged)?;
+    fs::OpenOptions::new().write(true).open(staged)?.sync_all()?;
+    ensure_unused_snapshot_destination(destination)?;
+    fs::hard_link(staged,destination)?;
+    #[cfg(unix)]
+    fs::File::open(destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.sync_all()?;
+    Ok(())
+}
+
 /// Restore into a new path; never overwrite a live database or its WAL.
 pub fn restore_to_new_file(backup: &Path, destination: &Path) -> KinforgeResult<()> {
     ensure_unused_snapshot_destination(destination)?;

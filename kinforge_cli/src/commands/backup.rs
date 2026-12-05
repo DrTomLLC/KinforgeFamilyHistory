@@ -9,6 +9,8 @@ pub enum BackupCommands {
     List,
     /// List protected recovery points and deduplicated storage usage
     Recovery,
+    /// Remove only verified, unreferenced recovery chunks (never recovery points)
+    RecoveryGc,
     /// Create a manual backup of the database right now
     Create,
     /// Restore a verified backup to a NEW file without opening the live database.
@@ -17,6 +19,10 @@ pub enum BackupCommands {
 
 pub fn handle(cmd: BackupCommands, app: &Application) -> Result<()> {
     match cmd {
+        BackupCommands::RecoveryGc=>{
+            let (count,bytes)=app.collect_recovery_orphans()?;
+            println!("Removed {count} unreferenced chunks ({}); recovery points retained.",format_size(bytes));
+        }
         BackupCommands::Recovery=>{
             let usage=app.recovery_details()?;
             println!("{} protected points; {} stored, {} logical",usage.points.len(),format_size(usage.stored_bytes),format_size(usage.logical_bytes));

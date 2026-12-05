@@ -173,6 +173,7 @@ impl Application {
         surname: Option<&str>,
         name_type: NameType,
     ) -> KinforgeResult<Person> {
+        self.protected_atomic(true,||{
         let mut person = self.db.get_person(person_id)?;
         person.names.push(PersonName {
             given: given.map(|s| s.to_string()),
@@ -184,6 +185,7 @@ impl Application {
         validation::validate_person(&person)?;
         self.db.update_person(&person)?;
         Ok(person)
+        })
     }
 
     /// Edit a name entry in-place by zero-based index.
@@ -1387,11 +1389,13 @@ impl Application {
 
     /// Mark a task as Done and touch its updated timestamp.
     pub fn complete_task(&self, id: &TaskId) -> KinforgeResult<Task> {
+        self.protected_atomic(true,||{
         let mut t = self.db.get_task(id)?;
         t.status = TaskStatus::Done;
         t.touch();
         self.db.update_task(&t)?;
         Ok(t)
+        })
     }
 
     /// Resolve a task ID from a full UUID or unambiguous short prefix.
@@ -1612,6 +1616,10 @@ impl Application {
 
     pub fn recovery_details(&self)->KinforgeResult<kinforge_storage::recovery::RecoveryUsage>{
         kinforge_storage::recovery::usage(&self.recovery_directory()?)
+    }
+
+    pub fn collect_recovery_orphans(&self)->KinforgeResult<(usize,u64)>{
+        kinforge_storage::recovery::collect_orphans(&self.recovery_directory()?)
     }
 
     /// Directory containing this database's snapshots (legacy backups remain untouched).

@@ -50,6 +50,10 @@ Startup backups of an existing compatible database, scheduled changed-data backu
 
 Pre-migration and pre-destructive-operation recovery snapshots remain mandatory synchronous barriers. They are not waived by background backup success. Network filesystem operations may take longer than SQLite's copy-step deadline; the UI remains responsive while the worker runs. Ordinary retention excludes the protected recovery directory.
 
+### Protected recovery history
+
+Before a destructive or overwriting application operation, Kinforge reserves the SQLite writer, verifies a committed preimage, publishes a recovery point, then commits the mutation. Failure to capture prevents the operation. Recovery points (.kfr) reference SHA-256-addressed 64 KiB blocks in the adjacent `chunks` directory. Unchanged blocks are stored once across points. Old standalone .db recovery snapshots remain readable and untouched. The manifest and its chunk directory must travel together; restore with Kinforge to a NEW standalone .db before sharing or opening a recovered database. Use `kinforge backup recovery` to list points and logical/stored file lengths, and `kinforge backup restore POINT NEW_DB` to verify and recover. The Settings view also lists points and supports background restoration. `kinforge backup recovery-gc` explicitly removes only verified unreferenced blocks after validating all manifests; no history is pruned automatically. Recovery capture still requires a temporary full SQLite snapshot and holds a synchronous writer barrier, so storage savings are persistent, not a promise of constant-time edits. Ordinary independent NAS backups remain standalone and separate from local protected history.
+
 ## Evidence and originals
 
 Use the Evidence view or `kinforge claim --help` to record competing claims without fabricating relationships. Original media is preserved in the database; older external path references remain external unless explicitly imported. Managed files currently have a 32 MiB per-file limit; portable JSON/sync has a 128 MiB aggregate original-file limit. Native SQLite snapshots preserve larger total collections.

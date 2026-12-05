@@ -121,7 +121,7 @@ pub fn restore(point:&Path,destination:&Path)->KinforgeResult<()>{
     if remaining!=0||format!("{:x}",whole.finalize())!=m.sha256{return Err(invalid("Recovery snapshot SHA-256 mismatch"));}
     out.sync_all()?;
     drop(out);
-    backup::restore_to_new_file(&temp.0,destination)
+    backup::publish_verified_snapshot(&temp.0,destination)
 }
 #[derive(Debug)]
 pub struct RecoveryPoint{pub path:PathBuf,pub logical_bytes:u64}
@@ -156,6 +156,55 @@ pub fn usage(dir:&Path)->KinforgeResult<RecoveryUsage>{
     }
     result.points.sort_by(|a,b|b.path.cmp(&a.path));
     Ok(result)
+}
+
+
+/// Check all published manifests and referenced chunks, before removing
+/// only recognized unreferenced chunks. Unknown files and legacy snapshots
+/// are deliberately untouched. No automatic deletion of history.
+pub fn collect_orphans(dir:&Path)->KinforgeResult<(usize,u64)>{
+    use std::collections::HashSet;
+    if !dir.try_exists()?{return Ok((0,0));}
+    let _lock=lock(dir)?;
+    let chunks=dir.join("chunks");
+    if !chunks.try_exists()?{return Ok((0,0));}
+    if !fs::symlink_metadata(&chunks)?.file_type().is_dir(){return Err(invalid("Invalid recovery chunk directory"));}
+    let mut referenced=HashSet::new();
+    for entry in fs::read_dir(dir)?{
+        let entry=entry?;
+        let path=entry.path();
+        // Even a damaged or renamed manifest must prevent collection.
+        if path.extension().is_some_and(|s|s=="kfr"){
+            let m=load_manifest(&path)?;
+            let mut whole=Sha256::new();
+            let mut remaining=m.bytes;
+            for hash in m.chunks{
+                let n=remaining.min(CHUNK as u64) as usize;
+                let bytes=read_chunk(&chunks.join(&hash),&hash,n)?;
+                whole.update(bytes);
+                remaining-=n as u64;
+                referenced.insert(hash);
+            }
+            if remaining!=0||format!("{:x}",whole.finalize())!=m.sha256{return Err(invalid("Recovery snapshot SHA-256 mismatch"));}
+        }
+    }
+    let mut candidates=Vec::new();
+    for entry in fs::read_dir(&chunks)?{
+        let entry=entry?;
+        let name=entry.file_name();
+        if name.to_str().is_some_and(|s|valid_hash(s)&&!referenced.contains(s)){
+            let size=regular(&entry.path())?;
+            // Only remove genuine content-addressed objects, not unrelated files.
+            if size>0&&size<=CHUNK as u64&&read_chunk(&entry.path(),name.to_str().unwrap(),size as usize).is_ok(){
+                candidates.push((entry.path(),size));
+            }
+        }
+    }
+    let mut count=0;let mut bytes=0u64;
+    for (path,size) in candidates{fs::remove_file(path)?;count+=1;bytes+=size;}
+    #[cfg(unix)]
+    fs::File::open(&chunks)?.sync_all()?;
+    Ok((count,bytes))
 }
 
 #[cfg(test)]
@@ -254,5 +303,22 @@ mod tests{
         let u=usage(&dir).unwrap();assert_eq!(u.points.len(),1);
         let restored=f.0.join("restored.db");backup::restore_to_new_file(&u.points[0].path,&restored).unwrap();
         assert_eq!(Database::open(restored).unwrap().get_person(&p.id).unwrap(),p);
+    }
+
+    #[test]
+    fn orphan_collection_refuses_damaged_history_and_preserves_unknown_files(){
+        let f=Fixture::new();let source=f.0.join("live.db");let dir=f.0.join("recovery");
+        let db=Database::open(&source).unwrap();db.insert_person(&Person::new(Sex::Unknown)).unwrap();
+        let point=capture(&source,&dir).unwrap();
+        let data=b"unreferenced test block";
+        let orphan=dir.join("chunks").join(digest(data));fs::write(&orphan,data).unwrap();
+        let unknown=dir.join("chunks").join("unrelated.txt");fs::write(&unknown,b"retain").unwrap();
+        let saved=fs::read(&point).unwrap();
+        fs::write(&point,b"bad manifest").unwrap();
+        assert!(collect_orphans(&dir).is_err());assert!(orphan.is_file());
+        fs::write(&point,saved).unwrap();
+        assert_eq!(collect_orphans(&dir).unwrap(),(1,data.len() as u64));
+        assert!(!orphan.exists());assert!(unknown.is_file());
+        backup::restore_to_new_file(&point,&f.0.join("restored.db")).unwrap();
     }
 }
