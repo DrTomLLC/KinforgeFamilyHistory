@@ -128,7 +128,7 @@ fn main() -> Result<()> {
     let mut config = if let Some(ref cfg_path) = cli.config {
         Config::load(cfg_path)?
     } else {
-        Config::load_or_default()
+        Config::load_user()?
     };
 
     // CLI --db flag overrides config

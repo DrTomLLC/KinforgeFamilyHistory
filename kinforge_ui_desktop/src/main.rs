@@ -49,17 +49,21 @@ enum Tab {
 #[derive(Debug)]
 struct Startup {
     database: Option<String>,
+    config: Option<PathBuf>,
     tab: Tab,
     source: Option<SourceId>,
 }
 
 /// Explicit database/view links do not create databases on misspelled paths.
 fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup, String> {
-    let mut startup = Startup { database:None, tab:Tab::People, source:None };
+    let mut startup = Startup { database:None, config:None, tab:Tab::People, source:None };
     let mut tab_seen = false;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--config" if startup.config.is_none() => {
+                startup.config=Some(PathBuf::from(args.next().ok_or("--config requires a file path")?));
+            }
             "--db" if startup.database.is_none() => {
                 let path = args.next().ok_or("--db requires a file path")?;
                 if path.trim().is_empty() { return Err("Database path is empty".into()); }
@@ -247,6 +251,9 @@ struct KinforgeApp {
     backup_status: String,
     backup_source: String,
     backup_destination: String,
+    startup_config: Option<PathBuf>,
+    backup_next_check: std::time::Instant,
+    backup_error: Option<String>,
 }
 
 impl KinforgeApp {
@@ -299,10 +306,19 @@ impl KinforgeApp {
             backup_status: String::new(),
             backup_source: String::new(),
             backup_destination: String::new(),
+            startup_config: None,
+            backup_next_check: std::time::Instant::now(),
+            backup_error: None,
         }
     }
 
     fn apply_startup(&mut self, startup: Startup) {
+        self.startup_config=startup.config;
+        let config=match self.load_configuration() {
+            Ok(config)=>config,
+            Err(e)=>{self.open_error=Some(e.to_string());return;}
+        };
+        self.db_path_str=config.database_path.display().to_string();
         if let Some(database) = startup.database {
             self.db_path_str = database;
             if !std::path::Path::new(&self.db_path_str).is_file() {
@@ -322,15 +338,24 @@ impl KinforgeApp {
         }
     }
 
+    fn load_configuration(&self)->Result<Config,kinforge_core::KinforgeError> {
+        match &self.startup_config {Some(path)=>Config::load(path),None=>Config::load_user()}
+    }
+
     fn open_db(&mut self) {
-        let path = PathBuf::from(self.db_path_str.trim());
-        let config = Config {
-            database_path: path,
-            ..Default::default()
+        let path=PathBuf::from(self.db_path_str.trim());
+        if self.db_path_str.trim().is_empty() {
+            self.open_error=Some("Database path is required".into());return;
+        }
+        let mut config=match self.load_configuration() {
+            Ok(config)=>config,Err(e)=>{self.open_error=Some(e.to_string());return;}
         };
+        config.database_path=path;
         match Application::open(config) {
             Ok(a) => {
                 self.open_error = None;
+                self.backup_next_check=std::time::Instant::now()+std::time::Duration::from_secs(60);
+                self.backup_error=None;
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -344,20 +369,31 @@ impl KinforgeApp {
 
     fn refresh_people(&mut self) {
         if let Some(app) = &self.app {
-            self.people = app.list_people().unwrap_or_default();
+            match app.list_people() {
+                Ok(records)=>self.people=records,
+                Err(e)=>self.status_msg=format!("Cannot read people: {e}"),
+            }
         }
     }
 
     fn refresh_sources(&mut self) {
         if let Some(app) = &self.app {
-            self.sources = app.list_sources().unwrap_or_default();
+            match app.list_sources() {
+                Ok(records)=>self.sources=records,
+                Err(e)=>self.status_msg=format!("Cannot read sources: {e}"),
+            }
         }
     }
 
     fn refresh_selected_person(&mut self) {
         if let (Some(app), Some(pid)) = (&self.app, &self.selected_person_id) {
-            self.person_events = app.list_events_for_person(pid).unwrap_or_default();
-            self.person_relationships = app.list_relationships_for_person(pid).unwrap_or_default();
+            self.person_events.clear();self.person_relationships.clear();
+            match app.list_events_for_person(pid) {
+                Ok(records)=>self.person_events=records,Err(e)=>self.status_msg=format!("Cannot read events: {e}"),
+            }
+            match app.list_relationships_for_person(pid) {
+                Ok(records)=>self.person_relationships=records,Err(e)=>self.status_msg=format!("Cannot read relationships: {e}"),
+            }
         }
     }
 }
@@ -400,6 +436,14 @@ impl eframe::App for KinforgeApp {
             return;
         }
 
+        self.automatic_backup(ctx);
+        if let Some(error)=&self.backup_error {
+            egui::TopBottomPanel::bottom("backup_warning").show(ctx,|ui|{
+                ui.colored_label(egui::Color32::RED,error);
+                ui.label("Database changes remain saved locally. Repair the backup destination and retry.");
+            });
+        }
+
         // Tab bar
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -440,6 +484,30 @@ impl eframe::App for KinforgeApp {
 // ── People tab ────────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
+    fn automatic_backup(&mut self,ctx:&egui::Context) {
+        let Some(app)=&self.app else{return;};
+        let now=std::time::Instant::now();
+        let close=ctx.input(|i|i.viewport().close_requested());
+        let due=app.config.automatic_backup_minutes>0 && now>=self.backup_next_check;
+        if due || (close && app.config.backup_on_close) {
+            match app.backup_if_changed() {
+                Ok(path)=>{
+                    self.backup_error=None;
+                    if let Some(path)=path {self.backup_status=format!("Automatic verified backup: {}",path.display());}
+                    self.backup_next_check=now+std::time::Duration::from_secs(u64::from(app.config.automatic_backup_minutes.max(1))*60);
+                }
+                Err(e)=>{
+                    self.backup_error=Some(format!("Automatic backup failed: {e}"));
+                    self.backup_next_check=now+std::time::Duration::from_secs(60);
+                    if close {ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
+                }
+            }
+        }
+        if app.config.automatic_backup_minutes>0 {
+            ctx.request_repaint_after(self.backup_next_check.saturating_duration_since(now));
+        }
+    }
+
     fn person_label(&self, id: &PersonId) -> String {
         self.people.iter().find(|p| &p.id == id).map(|p| p.display_name())
             .unwrap_or_else(|| id.to_string())
@@ -1705,13 +1773,23 @@ impl KinforgeApp {
                         ui.label(egui::RichText::new("Max backups:").strong());
                         ui.label(app.config.max_backups.to_string());
                         ui.end_row();
+                        ui.label("Automatic backup interval:");
+                        ui.label(if app.config.automatic_backup_minutes==0 {"Disabled".into()} else {format!("{} min",app.config.automatic_backup_minutes)});
+                        ui.end_row();
+                        ui.label("Backup changed data on close:");ui.label(app.config.backup_on_close.to_string());ui.end_row();
+                        ui.label("Secondary backup directory:");ui.label(app.config.secondary_backup_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into()));ui.end_row();
                     });
 
                 ui.add_space(12.0);
                 ui.heading("Database backup and recovery");
+                match app.recovery_usage() {
+                    Ok((count,bytes))=>{ui.label(format!("Protected recovery history: {count} snapshots, {:.2} MiB",bytes as f64/1048576.0));}
+                    Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
+                }
                 if ui.button("Create verified backup now").clicked() {
                     match app.backup_now() {
                         Ok(path) => {
+                            self.backup_error=None;
                             self.backup_source = path.display().to_string();
                             self.backup_status = format!("Verified backup: {}", path.display());
                         }
@@ -1753,7 +1831,7 @@ impl KinforgeApp {
             ui.label(
                 egui::RichText::new(
                     "To change settings, edit the config file and restart.\n\
-                     Config location: ~/.config/kinforge/kinforge.toml (Linux) or equivalent.",
+                     Use config.toml in the platform user configuration directory, or launch with --config.",
                 )
                 .small()
                 .color(egui::Color32::GRAY),
