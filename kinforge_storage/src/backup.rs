@@ -21,23 +21,28 @@ pub fn needs_migration(path: &Path) -> KinforgeResult<bool> {
     Ok(version < crate::migrations::CURRENT_SCHEMA_VERSION)
 }
 
-/// Stable path-derived namespace; no family data is exposed in its name.
-pub fn database_path_key(path: &Path) -> String {
-    use sha2::{Digest,Sha256};
-    let mut hash=Sha256::new();
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        for unit in path.as_os_str().encode_wide() { hash.update(unit.to_le_bytes()); }
+/// Persist a random backup namespace locally, outside the database. Restoring
+/// the same database on another computer must not share its retention set.
+pub fn backup_namespace(dir: &Path) -> KinforgeResult<String> {
+    fs::create_dir_all(dir)?;
+    let path=dir.join(".secondary-namespace");
+    if !path.try_exists()? {
+        let value=Uuid::new_v4().to_string();
+        use std::io::Write;
+        match publish_new_file(&path, |file| {file.write_all(value.as_bytes())?; Ok(())}) {
+            Ok(())=>{},
+            Err(KinforgeError::Io(e)) if e.kind()==std::io::ErrorKind::AlreadyExists =>{},
+            Err(e)=>return Err(e),
+        }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        hash.update(path.as_os_str().as_bytes());
+    let metadata=fs::symlink_metadata(&path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len()!=36 {
+        return Err(KinforgeError::Storage("Invalid backup namespace file".into()));
     }
-    #[cfg(not(any(unix,windows)))]
-    hash.update(path.to_string_lossy().as_bytes());
-    format!("{:x}",hash.finalize())
+    let value=fs::read_to_string(&path)?;
+    let id=Uuid::parse_str(&value).map_err(|e|KinforgeError::Storage(e.to_string()))?;
+    if value!=id.to_string() {return Err(KinforgeError::Storage("Invalid backup namespace".into()));}
+    Ok(value)
 }
 
 pub fn new_snapshot_path(dir: &Path) -> PathBuf {

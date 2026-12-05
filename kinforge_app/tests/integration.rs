@@ -2280,7 +2280,7 @@ fn changed_only_backup_detects_external_writes_and_secondary_failure() {
     assert!(a.backup_if_changed().unwrap().is_none());
     a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
     let path=a.backup_if_changed().unwrap().unwrap();
-    let key=kinforge_storage::backup::database_path_key(&std::fs::canonicalize(&cfg.database_path).unwrap());
+    let key=kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
     assert!(dir.join("secondary").join("family.db").join(key).join(path.file_name().unwrap()).is_file());
     assert!(a.backup_if_changed().unwrap().is_none());
     let mut other_cfg=cfg.clone();other_cfg.secondary_backup_dir=None;
@@ -2309,7 +2309,7 @@ fn independent_backups_of_same_named_databases_do_not_prune_each_other() {
     a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
     b.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
     let first=a.backup_now().unwrap();
-    let key=kinforge_storage::backup::database_path_key(&std::fs::canonicalize(&a.config.database_path).unwrap());
+    let key=kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
     let copy=dir.join("secondary").join("family.db").join(key).join(first.file_name().unwrap());
     b.backup_now().unwrap();
     b.backup_now().unwrap();

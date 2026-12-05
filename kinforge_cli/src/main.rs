@@ -128,9 +128,13 @@ enum Commands {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // Restoration must remain available even if the live configuration is damaged.
+    if let Commands::Backup(BackupCommands::Restore { backup, output }) = &cli.command {
+        return commands::backup::restore(backup, output);
+    }
     // Build config
     let mut config = if let Some(ref cfg_path) = cli.config {
-        Config::load(cfg_path)?
+        if matches!(&cli.command,Commands::Config(ConfigCommands::Init)) && !cfg_path.try_exists()? { Config::default() } else { Config::load(cfg_path)? }
     } else {
         Config::load_user()?
     };
@@ -143,10 +147,6 @@ fn main() -> Result<()> {
     // Handle the Config meta-command before opening DB (does not require DB access)
     if let Commands::Config(cmd) = cli.command {
         return commands::config::handle(cmd, &config, cli.config.as_deref());
-    }
-
-    if let Commands::Backup(BackupCommands::Restore { backup, output }) = &cli.command {
-        return commands::backup::restore(backup, output);
     }
 
     let app = Application::open(config)?;

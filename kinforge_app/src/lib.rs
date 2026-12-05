@@ -74,7 +74,7 @@ impl Application {
 }
 
 impl Application {
-    pub fn open(config: Config) -> KinforgeResult<Self> {
+    pub fn open(mut config: Config) -> KinforgeResult<Self> {
         config.validate()?;
         // Ensure the database parent directory exists.
         if let Some(parent) = config.database_path.parent() {
@@ -83,6 +83,13 @@ impl Application {
             }
         }
 
+        // Resolve aliases before opening/backup scoping. For a new database
+        // resolve the parent without creating a second database.
+        let path=&config.database_path;
+        config.database_path=if path.try_exists()? {std::fs::canonicalize(path)?} else {
+            let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::canonicalize(parent)?.join(path.file_name().ok_or_else(||KinforgeError::Validation("Missing database filename".into()))?)
+        };
         // Existing databases must have a verified snapshot before migration.
         if config.database_path.try_exists()? {
             let needs_migration = kinforge_storage::backup::needs_migration(&config.database_path)?;
@@ -1483,10 +1490,9 @@ impl Application {
             // Copy the *same* verified snapshot to the independent location.
             // Use database-scoped subdirectory and ordinary retention there too.
             let name=self.config.database_path.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
-            // Separate same-named databases by canonical source path. Old
-            // unscoped directories are deliberately left untouched.
-            let identity=std::fs::canonicalize(&self.config.database_path)?;
-            let key=kinforge_storage::backup::database_path_key(&identity);
+            // Independent local namespace also isolates restored copies on
+            // different computers. Old unscoped folders are never pruned.
+            let key=kinforge_storage::backup::backup_namespace(&self.backup_directory()?)?;
             let secondary=dir.join(name).join(key);
             std::fs::create_dir_all(&secondary)?;
             if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir()
