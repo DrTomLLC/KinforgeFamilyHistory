@@ -216,6 +216,10 @@ pub fn publish_new_file(
 
 /// Restore into a new path; never overwrite a live database or its WAL.
 pub fn restore_to_new_file(backup: &Path, destination: &Path) -> KinforgeResult<()> {
+    ensure_unused_snapshot_destination(destination)?;
+    if crate::recovery::is_recovery_point(backup){
+        return crate::recovery::restore(backup,destination);
+    }
     let conn = read_only(backup)?;
     // Full integrity validation happens on the writable staged destination.
     let version = crate::migrations::schema_version(&conn).map_err(storage)?;

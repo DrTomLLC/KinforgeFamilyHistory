@@ -68,6 +68,22 @@ impl Database {
         Ok(value)
     }
 
+    /// Reserve the writer while an independent read connection snapshots
+    /// the committed preimage, then commit the protected mutation atomically.
+    pub fn write_reserved<T>(&self,operation:impl FnOnce()->KinforgeResult<T>)->KinforgeResult<T>{
+        if !self.conn.is_autocommit(){
+            return Err(KinforgeError::Validation("Recovery operation requires an outer transaction".into()));
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(|e|KinforgeError::Storage(e.to_string()))?;
+        struct Rollback<'a>(&'a Connection,bool);
+        impl Drop for Rollback<'_>{fn drop(&mut self){if self.1{let _=self.0.execute_batch("ROLLBACK");}}}
+        let mut guard=Rollback(&self.conn,true);
+        let result=operation()?;
+        self.conn.execute_batch("COMMIT").map_err(|e|KinforgeError::Storage(e.to_string()))?;
+        guard.1=false;
+        Ok(result)
+    }
+
     pub fn is_file_backed(&self) -> bool {
         self.conn.path().is_some_and(|p| !p.is_empty() && p != ":memory:")
     }
