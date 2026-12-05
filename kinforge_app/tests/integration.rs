@@ -2220,4 +2220,3 @@ fn checked_evidence_and_task_edits_preserve_existing_records() {
     assert_eq!(a.get_task(&task.id).unwrap(), saved);
     assert!(a.add_task("  ", None, TaskPriority::Low, None).is_err());
 }
-
