@@ -198,6 +198,7 @@ impl Application {
         surname: Option<Option<String>>,
         name_type: Option<NameType>,
     ) -> KinforgeResult<Person> {
+        self.protected_atomic(true,||{
         let mut person = self.db.get_person(person_id)?;
         let entry = person.names.get_mut(index).ok_or_else(|| {
             KinforgeError::InvalidField {
@@ -217,6 +218,7 @@ impl Application {
         validation::validate_person(&person)?;
         self.db.update_person(&person)?;
         Ok(person)
+        })
     }
 
     /// Remove a name entry by zero-based index.
@@ -228,7 +230,7 @@ impl Application {
         person_id: &PersonId,
         index: usize,
     ) -> KinforgeResult<Person> {
-        self.recovery_snapshot()?;
+        self.protected_atomic(true,||{
         let mut person = self.db.get_person(person_id)?;
         if person.names.len() <= 1 && index == 0 {
             return Err(KinforgeError::InvalidField {
@@ -245,6 +247,7 @@ impl Application {
         person.names.remove(index);
         self.db.update_person(&person)?;
         Ok(person)
+        })
     }
 
     /// Search person notes and event notes for `query` (case-insensitive).
@@ -285,8 +288,7 @@ impl Application {
 
     pub fn update_person(&self, person: Person) -> KinforgeResult<Person> {
         validation::validate_person(&person)?;
-        self.db.update_person(&person)?;
-        Ok(person)
+        self.protected_atomic(true,||{self.db.update_person(&person)?;Ok(person)})
     }
 
     /// Reject stale desktop edits instead of silently overwriting other changes.
@@ -295,8 +297,7 @@ impl Application {
             return Err(KinforgeError::Validation("Person editor cannot change identity".into()));
         }
         validation::validate_person(&updated)?;
-        if original != &updated { self.recovery_snapshot()?; }
-        self.db.atomic(|| {
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_person(&original.id)? != *original {
                 return Err(KinforgeError::Validation("Person changed since editing began. Reopen the record and review both versions.".into()));
             }
@@ -314,8 +315,7 @@ impl Application {
     }
 
     pub fn delete_person(&self, id: &PersonId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_person(id))
+        self.protected_atomic(true,|| self.db.delete_person(id))
     }
 
     // ── ID resolution (full UUID or unambiguous prefix) ────────────────────
@@ -418,8 +418,7 @@ impl Application {
             ));
         }
 
-        self.recovery_snapshot()?;
-        self.db.atomic(|| {
+        self.protected_atomic(true,|| {
         let source = self.db.get_person(source_id)?;
         let mut target = self.db.get_person(target_id)?;
         if source.sex != Sex::Unknown && target.sex != Sex::Unknown && source.sex != target.sex {
@@ -733,8 +732,7 @@ impl Application {
 
     pub fn update_event(&self, event: Event) -> KinforgeResult<Event> {
         validation::validate_event(&event)?;
-        self.db.update_event(&event)?;
-        Ok(event)
+        self.protected_atomic(true,||{self.db.update_event(&event)?;Ok(event)})
     }
 
     pub fn update_event_checked(&self, original: &Event, updated: Event) -> KinforgeResult<Event> {
@@ -742,8 +740,7 @@ impl Application {
             return Err(KinforgeError::Validation("Event editor cannot change event or person identity".into()));
         }
         validation::validate_event(&updated)?;
-        if original != &updated { self.recovery_snapshot()?; }
-        self.db.atomic(|| {
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_event(&original.id)? != *original {
                 return Err(KinforgeError::Validation("Event changed since editing began. Reopen the record and review both versions.".into()));
             }
@@ -753,8 +750,7 @@ impl Application {
     }
 
     pub fn delete_event(&self, id: &EventId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_event(id))
+        self.protected_atomic(true,|| self.db.delete_event(id))
     }
 
     pub fn list_events_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Event>> {
@@ -789,15 +785,13 @@ impl Application {
 
     pub fn update_place(&self, place: Place) -> KinforgeResult<Place> {
         validation::validate_place(&place)?;
-        self.db.update_place(&place)?;
-        Ok(place)
+        self.protected_atomic(true,||{self.db.update_place(&place)?;Ok(place)})
     }
 
     pub fn update_place_checked(&self, original:&Place, updated:Place)->KinforgeResult<Place> {
         if original.id!=updated.id {return Err(KinforgeError::Validation("Place identity cannot change".into()));}
         validation::validate_place(&updated)?;
-        if original!=&updated {self.recovery_snapshot()?;}
-        self.db.atomic(||{
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_place(&original.id)?!=*original {
                 return Err(KinforgeError::Validation("Place changed since editing began; reopen and review".into()));
             }
@@ -807,8 +801,7 @@ impl Application {
     }
 
     pub fn delete_place(&self, id: &PlaceId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_place(id))
+        self.protected_atomic(true,|| self.db.delete_place(id))
     }
 
     pub fn list_places(&self) -> KinforgeResult<Vec<Place>> {
@@ -849,8 +842,7 @@ impl Application {
     }
 
     pub fn delete_relationship(&self, id: &RelationshipId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_relationship(id))
+        self.protected_atomic(true,|| self.db.delete_relationship(id))
     }
 
     pub fn get_relationship(&self, id: &RelationshipId) -> KinforgeResult<Relationship> {
@@ -859,15 +851,13 @@ impl Application {
 
     pub fn update_relationship(&self, rel: Relationship) -> KinforgeResult<Relationship> {
         validation::validate_relationship(&rel)?;
-        self.db.update_relationship(&rel)?;
-        Ok(rel)
+        self.protected_atomic(true,||{self.db.update_relationship(&rel)?;Ok(rel)})
     }
 
     pub fn update_relationship_checked(&self, original: &Relationship, updated: Relationship) -> KinforgeResult<Relationship> {
         if original.id != updated.id { return Err(KinforgeError::Validation("Relationship identity cannot change".into())); }
         validation::validate_relationship(&updated)?;
-        if original != &updated { self.recovery_snapshot()?; }
-        self.db.atomic(|| {
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_relationship(&original.id)? != *original {
                 return Err(KinforgeError::Validation("Relationship changed since editing began. Reopen and review both versions.".into()));
             }
@@ -899,8 +889,7 @@ impl Application {
             return Err(KinforgeError::Validation("Claim identity, person and source cannot change; add a separate claim".into()));
         }
         updated.validate()?;
-        if original!=&updated {self.recovery_snapshot()?;}
-        self.db.atomic(||{
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_claim(&original.id)?!=*original {
                 return Err(KinforgeError::Validation("Claim changed since editing began; reopen and review".into()));
             }
@@ -931,15 +920,13 @@ impl Application {
 
     pub fn update_source(&self, source: Source) -> KinforgeResult<Source> {
         validation::validate_source(&source)?;
-        self.db.update_source(&source)?;
-        Ok(source)
+        self.protected_atomic(true,||{self.db.update_source(&source)?;Ok(source)})
     }
 
     pub fn update_source_checked(&self, original: &Source, updated: Source) -> KinforgeResult<Source> {
         if original.id != updated.id { return Err(KinforgeError::Validation("Source identity cannot change".into())); }
         validation::validate_source(&updated)?;
-        if original != &updated { self.recovery_snapshot()?; }
-        self.db.atomic(|| {
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_source(&original.id)? != *original {
                 return Err(KinforgeError::Validation("Source changed since editing began. Reopen and review both versions.".into()));
             }
@@ -949,8 +936,7 @@ impl Application {
     }
 
     pub fn delete_source(&self, id: &SourceId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_source(id))
+        self.protected_atomic(true,|| self.db.delete_source(id))
     }
 
     pub fn get_source(&self, id: &SourceId) -> KinforgeResult<Source> {
@@ -980,16 +966,14 @@ impl Application {
     }
 
     pub fn update_citation(&self, citation: Citation) -> KinforgeResult<Citation> {
-        self.db.update_citation(&citation)?;
-        Ok(citation)
+        self.protected_atomic(true,||{self.db.update_citation(&citation)?;Ok(citation)})
     }
 
     pub fn update_citation_checked(&self, original: &Citation, updated: Citation) -> KinforgeResult<Citation> {
         if original.id != updated.id || original.event_id != updated.event_id {
             return Err(KinforgeError::Validation("Citation or event identity cannot change".into()));
         }
-        if original != &updated { self.recovery_snapshot()?; }
-        self.db.atomic(|| {
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_citation(&original.id)? != *original {
                 return Err(KinforgeError::Validation("Citation changed since editing began. Reopen and review both versions.".into()));
             }
@@ -999,8 +983,7 @@ impl Application {
     }
 
     pub fn delete_citation(&self, id: &CitationId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_citation(id))
+        self.protected_atomic(true,|| self.db.delete_citation(id))
     }
 
     pub fn get_citation(&self, id: &CitationId) -> KinforgeResult<Citation> {
@@ -1075,13 +1058,11 @@ impl Application {
     }
 
     pub fn update_media(&self, media: Media) -> KinforgeResult<Media> {
-        self.db.update_media(&media)?;
-        Ok(media)
+        self.protected_atomic(true,||{self.db.update_media(&media)?;Ok(media)})
     }
 
     pub fn delete_media(&self, id: &MediaId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_media(id))
+        self.protected_atomic(true,|| self.db.delete_media(id))
     }
 
     pub fn get_media(&self, id: &MediaId) -> KinforgeResult<Media> {
@@ -1107,8 +1088,7 @@ impl Application {
     }
 
     pub fn detach_media(&self, link_id: &MediaLinkId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_media_link(link_id))
+        self.protected_atomic(true,|| self.db.delete_media_link(link_id))
     }
 
     pub fn list_media_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Media>> {
@@ -1371,8 +1351,7 @@ impl Application {
         if task.description.trim().is_empty() {
             return Err(KinforgeError::Validation("Research task description is required".into()));
         }
-        self.db.update_task(&task)?;
-        Ok(task)
+        self.protected_atomic(true,||{self.db.update_task(&task)?;Ok(task)})
     }
 
     pub fn update_task_checked(&self, original: &Task, mut updated: Task) -> KinforgeResult<Task> {
@@ -1382,8 +1361,7 @@ impl Application {
         if updated.description.trim().is_empty() {
             return Err(KinforgeError::Validation("Research task description is required".into()));
         }
-        if original != &updated { self.recovery_snapshot()?; }
-        self.db.atomic(|| {
+        self.protected_atomic(original!=&updated,|| {
             if self.db.get_task(&original.id)? != *original {
                 return Err(KinforgeError::Validation("Task changed since editing began. Reopen and review both versions.".into()));
             }
@@ -1396,8 +1374,7 @@ impl Application {
     }
 
     pub fn delete_task(&self, id: &TaskId) -> KinforgeResult<()> {
-        self.recovery_snapshot()?;
-        self.db.atomic(|| self.db.delete_task(id))
+        self.protected_atomic(true,|| self.db.delete_task(id))
     }
 
     pub fn list_tasks(&self) -> KinforgeResult<Vec<Task>> {
@@ -1592,14 +1569,16 @@ impl Application {
 
     fn recovery_snapshot(&self) -> KinforgeResult<()> {
         if self.db.is_file_backed() {
-            let dir = self.recovery_directory()?;
-            std::fs::create_dir_all(&dir)?;
-            if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
-                return Err(KinforgeError::Validation("Recovery directory must be a real directory".into()));
-            }
-            self.db.snapshot(&kinforge_storage::backup::new_snapshot_path(&dir))?;
+            kinforge_storage::recovery::capture(&self.config.database_path,&self.recovery_directory()?)?;
         }
         Ok(())
+    }
+
+    fn protected_atomic<T>(&self,changed:bool,operation:impl FnOnce()->KinforgeResult<T>)->KinforgeResult<T>{
+        self.db.write_reserved(||{
+            if changed{self.recovery_snapshot()?;}
+            operation()
+        })
     }
 
     /// Create a manual snapshot and return its exact path.
@@ -1627,8 +1606,12 @@ impl Application {
 
     /// Recovery snapshots are never silently pruned. Display their real size.
     pub fn recovery_usage(&self)->KinforgeResult<(usize,u64)> {
-        let snapshots=scan_backup_dir(&self.recovery_directory()?)?;
-        Ok((snapshots.len(),snapshots.iter().map(|b|b.size_bytes).sum()))
+        let usage=self.recovery_details()?;
+        Ok((usage.points.len(),usage.stored_bytes))
+    }
+
+    pub fn recovery_details(&self)->KinforgeResult<kinforge_storage::recovery::RecoveryUsage>{
+        kinforge_storage::recovery::usage(&self.recovery_directory()?)
     }
 
     /// Directory containing this database's snapshots (legacy backups remain untouched).
@@ -1643,20 +1626,14 @@ impl Application {
 
     /// Import GEDCOM only after obtaining a recovery snapshot for a file-backed DB.
     pub fn import_gedcom(&self, content: &str) -> KinforgeResult<kinforge_import_export::ImportStats> {
-        if self.db.is_file_backed() {
-            self.recovery_snapshot()?;
-            self.backup_now()?;
-        }
-        kinforge_import_export::import_gedcom(content, &self.db)
+        if self.db.is_file_backed(){self.backup_now()?;}
+        self.protected_atomic(true,||kinforge_import_export::import_gedcom(content, &self.db))
     }
 
     /// Import JSON only after obtaining a recovery snapshot for a file-backed DB.
     pub fn import_json<R: std::io::Read>(&self, reader: &mut R) -> KinforgeResult<kinforge_import_export::ImportStats> {
-        if self.db.is_file_backed() {
-            self.recovery_snapshot()?;
-            self.backup_now()?;
-        }
-        kinforge_import_export::import_json(&self.db, reader)
+        if self.db.is_file_backed(){self.backup_now()?;}
+        self.protected_atomic(true,||kinforge_import_export::import_json(&self.db, reader))
     }
 
     /// List verified-format snapshots scoped to this database filename.

@@ -2059,8 +2059,19 @@ impl KinforgeApp {
 
                 ui.add_space(12.0);
                 ui.heading("Database backup and recovery");
-                match app.recovery_usage() {
-                    Ok((count,bytes))=>{ui.label(format!("Protected recovery history: {count} snapshots, {:.2} MiB",bytes as f64/1048576.0));}
+                match app.recovery_details() {
+                    Ok(usage)=>{
+                        ui.label(format!("Protected recovery history: {} points, {:.2} MiB stored / {:.2} MiB logical",usage.points.len(),usage.stored_bytes as f64/1048576.0,usage.logical_bytes as f64/1048576.0));
+                        egui::CollapsingHeader::new("Recovery points").show(ui,|ui|{
+                            egui::ScrollArea::vertical().max_height(180.0).show(ui,|ui|{
+                                for point in usage.points{
+                                    if ui.selectable_label(self.backup_source==point.path.display().to_string(),point.path.file_name().unwrap_or_default().to_string_lossy()).clicked(){
+                                        self.backup_source=point.path.display().to_string();
+                                    }
+                                }
+                            });
+                        });
+                    }
                     Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
                 }
                 let ordinary=ui.add_enabled(self.backup_job.is_none(),egui::Button::new("Create verified backup now")).clicked();

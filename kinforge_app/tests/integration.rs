@@ -2089,7 +2089,7 @@ fn destructive_person_delete_has_independent_recovery_snapshot() {
     let event = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
     a.delete_person(&p.id).unwrap();
     assert!(a.get_person(&p.id).is_err());
-    let snapshots: Vec<_> = std::fs::read_dir(a.recovery_directory().unwrap()).unwrap().map(|x| x.unwrap().path()).collect();
+    let snapshots: Vec<_> = a.recovery_details().unwrap().points.into_iter().map(|x|x.path).collect();
     assert_eq!(snapshots.len(), 1);
     a.backup_now().unwrap();
     a.backup_now().unwrap();

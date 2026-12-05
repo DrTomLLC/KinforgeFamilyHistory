@@ -7,6 +7,8 @@ use kinforge_app::Application;
 pub enum BackupCommands {
     /// List all existing backup files (newest first)
     List,
+    /// List protected recovery points and deduplicated storage usage
+    Recovery,
     /// Create a manual backup of the database right now
     Create,
     /// Restore a verified backup to a NEW file without opening the live database.
@@ -15,6 +17,11 @@ pub enum BackupCommands {
 
 pub fn handle(cmd: BackupCommands, app: &Application) -> Result<()> {
     match cmd {
+        BackupCommands::Recovery=>{
+            let usage=app.recovery_details()?;
+            println!("{} protected points; {} stored, {} logical",usage.points.len(),format_size(usage.stored_bytes),format_size(usage.logical_bytes));
+            for point in usage.points{println!("{}  {}",format_size(point.logical_bytes),point.path.display());}
+        }
         BackupCommands::List => {
             let backups = app.list_backups()?;
             if backups.is_empty() {
