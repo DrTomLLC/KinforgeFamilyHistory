@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 8;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -73,6 +73,10 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     if version < 8 {
         tx.execute_batch(MIGRATION_8)?;
         tx.execute("INSERT INTO schema_version (version) VALUES (8)", [])?;
+    }
+    if version < 9 {
+        tx.execute_batch(MIGRATION_9)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (9)", [])?;
     }
     tx.commit()?;
     Ok(())
@@ -259,6 +263,40 @@ CREATE TABLE evidence_claims (
 );
 CREATE INDEX evidence_claims_person ON evidence_claims(person_id);
 CREATE INDEX evidence_claims_source ON evidence_claims(source_id);
+";
+
+// Preserve existing places; prevent new self references and hierarchy loops.
+const MIGRATION_9: &str = "
+CREATE TRIGGER place_no_cycle_insert
+BEFORE INSERT ON places
+WHEN NEW.parent_id IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'Place hierarchy cycle')
+    WHERE EXISTS (
+        WITH RECURSIVE ancestors(id) AS (
+            SELECT NEW.parent_id
+            UNION
+            SELECT p.parent_id FROM places p JOIN ancestors a ON p.id=a.id
+            WHERE p.parent_id IS NOT NULL
+        )
+        SELECT 1 FROM ancestors WHERE id=NEW.id
+    );
+END;
+CREATE TRIGGER place_no_cycle_update
+BEFORE UPDATE OF parent_id ON places
+WHEN NEW.parent_id IS NOT NULL
+BEGIN
+    SELECT RAISE(ABORT, 'Place hierarchy cycle')
+    WHERE EXISTS (
+        WITH RECURSIVE ancestors(id) AS (
+            SELECT NEW.parent_id
+            UNION
+            SELECT p.parent_id FROM places p JOIN ancestors a ON p.id=a.id
+            WHERE p.parent_id IS NOT NULL
+        )
+        SELECT 1 FROM ancestors WHERE id=NEW.id
+    );
+END;
 ";
 
 #[cfg(test)]

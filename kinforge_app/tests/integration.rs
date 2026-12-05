@@ -2319,3 +2319,53 @@ fn independent_backups_of_same_named_databases_do_not_prune_each_other() {
     let result=kinforge_storage::Database::open(&restored).unwrap();
     assert_eq!(result.list_people().unwrap()[0].display_name(),"First");
 }
+
+#[test]
+fn place_hierarchy_cycle_is_rejected_without_losing_original_links() {
+    let a=app();
+    let root=a.add_place("Region",None,None,None).unwrap();
+    let child=a.add_place("Town",None,None,Some(root.id.clone())).unwrap();
+    let mut updated=root.clone();
+    updated.parent_id=Some(child.id.clone());
+    assert!(a.database().update_place(&updated).is_err());
+    assert_eq!(a.database().get_place(&root.id).unwrap(),root);
+    updated.parent_id=Some(root.id.clone());
+    assert!(a.database().update_place(&updated).is_err());
+    assert_eq!(a.database().get_place(&child.id).unwrap(),child);
+}
+
+#[test]
+fn large_synthetic_family_and_originals_survive_snapshot_restore() {
+    let dir=std::env::temp_dir().join(format!("kf-scale-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let a=Application::open(kinforge_config::Config{database_path:dir.join("scale.db"),
+        backup_on_open:false,..Default::default()}).unwrap();
+    let db=a.database();
+    db.atomic(|| {
+        for n in 0..5000 {
+            let mut person=kinforge_core::models::Person::new(Sex::Unknown);
+            person.names.push(kinforge_core::models::PersonName {
+                given:Some(format!("Synthetic {n}")),surname:Some("Scale".into()),
+                name_type:kinforge_core::models::NameType::Birth,prefix:None,suffix:None});
+            db.insert_person(&person)?;
+            let mut event=kinforge_core::models::Event::new(EventType::Birth,person.id.clone());
+            event.date=Some(EventDate::Verbatim("1837".into()));
+            db.insert_event(&event)?;
+        }
+        Ok(())
+    }).unwrap();
+    let media=kinforge_core::models::Media::new("Synthetic original",kinforge_core::models::MediaType::Document);
+    db.insert_media(&media).unwrap();
+    let original=kinforge_storage::originals::ManagedOriginal::new(media.id.clone(),"synthetic.bin".into(),vec![7;8*1024*1024]).unwrap();
+    db.insert_original(&original).unwrap();
+    let snapshot=a.backup_now().unwrap();
+    let dest=dir.join("restored.db");
+    Application::restore_backup_to(&snapshot,&dest).unwrap();
+    let restored=kinforge_storage::Database::open(&dest).unwrap();
+    assert_eq!(restored.stats().unwrap().people,5000);
+    assert_eq!(restored.stats().unwrap().events,5000);
+    assert_eq!(restored.get_original(&media.id).unwrap().bytes,original.bytes);
+}

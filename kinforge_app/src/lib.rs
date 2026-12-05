@@ -93,6 +93,15 @@ impl Application {
         // Existing databases must have a verified snapshot before migration.
         if config.database_path.try_exists()? {
             let needs_migration = kinforge_storage::backup::needs_migration(&config.database_path)?;
+            if needs_migration {
+                // Keep the rollback version outside ordinary retention.
+                let dir=backup_dir_for(&config)?.join("recovery");
+                std::fs::create_dir_all(&dir)?;
+                if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
+                    return Err(KinforgeError::Validation("Recovery directory must be a real directory".into()));
+                }
+                kinforge_storage::backup::snapshot_file(&config.database_path,&kinforge_storage::backup::new_snapshot_path(&dir))?;
+            }
             if config.backup_on_open || needs_migration {
                 create_backup(&config, None)?;
             }

@@ -90,6 +90,9 @@ fn verify_connection(conn: &Connection) -> KinforgeResult<()> {
     if !(1..=crate::migrations::CURRENT_SCHEMA_VERSION).contains(&version) {
         return Err(KinforgeError::Storage(format!("Unsupported snapshot schema {version}")));
     }
+    if version >= 3 {
+        conn.execute("INSERT INTO fts_index(fts_index) VALUES('integrity-check')", []).map_err(storage)?;
+    }
     if version >= 6 {
         use kinforge_core::models::MediaId;
         let mut stmt = conn.prepare("SELECT media_id,filename,sha256,data FROM managed_originals").map_err(storage)?;
@@ -166,7 +169,10 @@ pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> Ki
         if !mode.eq_ignore_ascii_case("delete") {
             return Err(KinforgeError::Storage("Could not make snapshot standalone".into()));
         }
-        verify_connection(&target)?;
+        let verification=target.unchecked_transaction().map_err(storage)?;
+        let result=verify_connection(&verification);
+        verification.rollback().map_err(storage)?;
+        result?;
         target.close().map_err(|(_, e)| storage(e))?;
     }
     fs::OpenOptions::new().write(true).open(&staged.0)?.sync_all()?;
