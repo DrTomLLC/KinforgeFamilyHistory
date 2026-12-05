@@ -2369,3 +2369,20 @@ fn large_synthetic_family_and_originals_survive_snapshot_restore() {
     assert_eq!(restored.stats().unwrap().events,5000);
     assert_eq!(restored.get_original(&media.id).unwrap().bytes,original.bytes);
 }
+
+#[test]
+fn event_place_selection_and_checked_edits_preserve_distinct_same_named_places() {
+    let a=app();
+    let p=a.add_person(Some("Subject"),None,Sex::Unknown,None).unwrap();
+    let region=a.add_place("Region",None,None,None).unwrap();
+    let one=a.add_place("Town",None,None,Some(region.id.clone())).unwrap();
+    let two=a.add_place("Town",None,None,None).unwrap();
+    let event=a.add_event_at_place(p.id.clone(),EventType::Birth,None,Some(two.id.clone()),None).unwrap();
+    assert_eq!(event.place_id,Some(two.id.clone()));
+    assert_eq!(a.list_places().unwrap().len(),3);
+    let mut revised=one.clone();revised.name="Town (historical name)".into();
+    a.update_place_checked(&one,revised.clone()).unwrap();
+    assert!(a.update_place_checked(&one,one.clone()).is_err());
+    assert_eq!(a.get_place(&one.id).unwrap(),revised);
+    assert_eq!(a.get_place(&two.id).unwrap(),two);
+}

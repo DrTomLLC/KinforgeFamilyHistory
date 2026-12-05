@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
 enum Tab {
     People,
     Sources,
+    Places,
     Tasks,
     Evidence,
     Reports,
@@ -72,7 +73,7 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
             "--tab" if !tab_seen => {
                 let name = args.next().ok_or("--tab requires a view name")?;
                 startup.tab = match name.as_str() {
-                    "people" => Tab::People, "sources" => Tab::Sources, "tasks" => Tab::Tasks, "evidence" => Tab::Evidence,
+                    "people" => Tab::People, "sources" => Tab::Sources, "places" => Tab::Places, "tasks" => Tab::Tasks, "evidence" => Tab::Evidence,
                     "reports" => Tab::Reports, "import-export" => Tab::ImportExport, "settings" => Tab::Settings,
                     _ => return Err(format!("Unknown view {name}")),
                 };
@@ -109,8 +110,51 @@ struct PersonForm {
 struct EventForm {
     event_type: String,
     date_str: String,
-    place: String,
+    place_id: Option<PlaceId>,
+    new_place: String,
     notes: String,
+}
+
+struct PlaceEdit {
+    original:Option<Place>,
+    draft:Place,
+    lat:String,
+    lon:String,
+}
+impl PlaceEdit {
+    fn new(original:Option<Place>)->Self {
+        let draft=original.clone().unwrap_or_else(||Place::new(""));
+        let lat=draft.latitude.map(|n|n.to_string()).unwrap_or_default();
+        let lon=draft.longitude.map(|n|n.to_string()).unwrap_or_default();
+        Self{original,draft,lat,lon}
+    }
+    fn updated(&self)->Result<Place,String>{
+        fn number(s:&str)->Result<Option<f64>,String>{
+            if s.trim().is_empty(){return Ok(None);}
+            let n=s.trim().parse::<f64>().map_err(|_|"Invalid coordinate".to_string())?;
+            if !n.is_finite(){return Err("Coordinate must be finite".into());}
+            Ok(Some(n))
+        }
+        let mut draft=self.draft.clone();
+        draft.latitude=number(&self.lat)?;
+        draft.longitude=number(&self.lon)?;
+        kinforge_core::validation::validate_place(&draft).map_err(|e|e.to_string())?;
+        Ok(draft)
+    }
+}
+
+fn place_label(places:&[Place],id:&PlaceId)->String{
+    let mut parts=Vec::new();
+    let mut seen=std::collections::HashSet::new();
+    let mut next=Some(id.clone());
+    while let Some(id)=next{
+        if !seen.insert(id.clone()){parts.push("[cycle]".into());break;}
+        match places.iter().find(|p|p.id==id){
+            Some(p)=>{parts.push(p.name.clone());next=p.parent_id.clone();}
+            None=>{parts.push(format!("[missing {id}]"));break;}
+        }
+    }
+    parts.join(", ")
 }
 
 struct SourceEdit {
@@ -219,6 +263,9 @@ struct KinforgeApp {
     show_add_relationship: bool,
     rel_person2_id_str: String,
     rel_type_str: String,
+    rel_reverse: bool,
+    place_edit: Option<PlaceEdit>,
+    place_filter: String,
     rel_notes: String,
     status_msg: String,
 
@@ -284,6 +331,9 @@ impl KinforgeApp {
             show_add_relationship: false,
             rel_person2_id_str: String::new(),
             rel_type_str: "ParentChild".to_string(),
+            rel_reverse:false,
+            place_edit:None,
+            place_filter:String::new(),
             rel_notes: String::new(),
             status_msg: String::new(),
             sources: Vec::new(),
@@ -453,6 +503,7 @@ impl eframe::App for KinforgeApp {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.current_tab, Tab::People, "👥  People");
                 ui.selectable_value(&mut self.current_tab, Tab::Sources, "📚  Sources");
+                ui.selectable_value(&mut self.current_tab, Tab::Places, "Places");
                 ui.selectable_value(&mut self.current_tab, Tab::Tasks, "Research tasks");
                 ui.selectable_value(&mut self.current_tab, Tab::Evidence, "Evidence");
                 ui.selectable_value(&mut self.current_tab, Tab::Reports, "📊  Reports");
@@ -473,6 +524,7 @@ impl eframe::App for KinforgeApp {
         match self.current_tab {
             Tab::People => self.tab_people(ctx),
             Tab::Sources => self.tab_sources(ctx),
+            Tab::Places => self.tab_places(ctx),
             Tab::Tasks => self.tab_tasks(ctx),
             Tab::Evidence => self.tab_evidence(ctx),
             Tab::Reports => self.tab_reports(ctx),
@@ -482,6 +534,7 @@ impl eframe::App for KinforgeApp {
         self.evidence_windows(ctx);
         self.relationship_windows(ctx);
         self.claim_window(ctx);
+        self.place_window(ctx);
         self.backup_failure_window(ctx);
     }
 }
@@ -712,6 +765,7 @@ impl KinforgeApp {
                     .filter(|p| {
                         search_lower.is_empty()
                             || p.display_name().to_lowercase().contains(&search_lower)
+                            || p.names.iter().any(|n|format!("{} {}",n.given.as_deref().unwrap_or(""),n.surname.as_deref().unwrap_or("")).to_lowercase().contains(&search_lower))
                     })
                     .cloned()
                     .collect();
@@ -809,12 +863,13 @@ impl KinforgeApp {
                         }
                     });
                     egui::Grid::new("events_grid")
-                        .num_columns(4)
+                        .num_columns(5)
                         .striped(true)
                         .spacing([12.0, 4.0])
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new("Type").strong());
                             ui.label(egui::RichText::new("Date").strong());
+                            ui.label(egui::RichText::new("Place").strong());
                             ui.label(egui::RichText::new("Notes").strong());
                             ui.label("Actions");
                             ui.end_row();
@@ -830,6 +885,10 @@ impl KinforgeApp {
                                     .map(|d| d.to_string())
                                     .unwrap_or_else(|| "—".to_string());
                                 ui.label(&date_str);
+                                let place=ev.place_id.as_ref().map(|id|match self.app.as_ref().map(|a|a.get_place(id)){
+                                    Some(Ok(p))=>p.name,Some(Err(e))=>format!("Place error: {e}"),None=>id.to_string()
+                                }).unwrap_or_else(||"—".into());
+                                ui.label(place);
                                 ui.label(
                                     egui::RichText::new(ev.notes.as_deref().unwrap_or(""))
                                         .small()
@@ -858,6 +917,7 @@ impl KinforgeApp {
                                 self.rel_person2_id_str.clear();
                                 self.rel_notes.clear();
                                 self.rel_type_str = "ParentChild".into();
+                                self.rel_reverse=false;
                                 self.show_add_relationship = true;
                             }
                         }
@@ -1021,8 +1081,22 @@ impl KinforgeApp {
                                 ui.label("Date:");
                                 ui.text_edit_singleline(&mut self.event_form.date_str);
                                 ui.end_row();
-                                ui.label("Place:");
-                                ui.text_edit_singleline(&mut self.event_form.place);
+                                ui.label("Existing place:");
+                                if let Some(app)=&self.app{
+                                    match app.list_places(){
+                                        Ok(places)=>{
+                                            let label=self.event_form.place_id.as_ref().map(|id|place_label(&places,id)).unwrap_or_else(||"No place selected".into());
+                                            egui::ComboBox::from_id_salt("new_event_place").selected_text(label).show_ui(ui,|ui|{
+                                                ui.selectable_value(&mut self.event_form.place_id,None,"No existing place");
+                                                for p in &places{ui.selectable_value(&mut self.event_form.place_id,Some(p.id.clone()),place_label(&places,&p.id));}
+                                            });
+                                        }
+                                        Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
+                                    }
+                                }
+                                ui.end_row();
+                                ui.label("Or new place:");
+                                ui.add_enabled(self.event_form.place_id.is_none(),egui::TextEdit::singleline(&mut self.event_form.new_place));
                                 ui.end_row();
                                 ui.label("Notes:");
                                 ui.text_edit_multiline(&mut self.event_form.notes);
@@ -1040,11 +1114,14 @@ impl KinforgeApp {
                         if ui.button("Save").clicked() {
                             let et = parse_event_type(&self.event_form.event_type);
                             let date = parse_date(&self.event_form.date_str);
-                            let place = opt_str(&self.event_form.place);
+                            let place = opt_str(&self.event_form.new_place);
                             let notes = opt_str(&self.event_form.notes);
                             let mut saved = false;
                             if let Some(app) = &self.app {
-                                match app.add_event(pid.clone(), et, date, place, notes) {
+                                let result=if self.event_form.place_id.is_some() || place.is_none(){
+                                    app.add_event_at_place(pid.clone(),et,date,self.event_form.place_id.clone(),notes)
+                                }else{app.add_event(pid.clone(),et,date,place,notes)};
+                                match result {
                                     Ok(_) => {
                                         self.status_msg = "Event added.".to_string();
                                         saved = true;
@@ -1073,16 +1150,26 @@ impl KinforgeApp {
                     .resizable(false)
                     .show(ctx, |ui| {
                         ui.label(format!("From: {}", self.person_label(&pid)));
-                        ui.label("For parent-type relationships, this person is the parent.");
+                        ui.label("For parent-type relationships choose which person is the parent.");
                         egui::Grid::new("add_rel_grid")
                             .num_columns(2)
                             .spacing([8.0, 6.0])
                             .show(ui, |ui| {
-                                ui.label("Other person ID:");
-                                ui.text_edit_singleline(&mut self.rel_person2_id_str);
+                                ui.label("Other person:");
+                                let label=self.people.iter().find(|p|p.id.as_str()==self.rel_person2_id_str).map(|p|p.display_name()).unwrap_or_else(||"Select person".into());
+                                egui::ComboBox::from_id_salt("relationship_person").selected_text(label).show_ui(ui,|ui|{
+                                    for p in &self.people{if p.id!=pid{ui.selectable_value(&mut self.rel_person2_id_str,p.id.as_str(),p.display_name());}}
+                                });
                                 ui.end_row();
                                 ui.label("Type:");
-                                ui.text_edit_singleline(&mut self.rel_type_str);
+                                egui::ComboBox::from_id_salt("relationship_kind").selected_text(&self.rel_type_str).show_ui(ui,|ui|{
+                                    for kind in [RelationshipType::ParentChild,RelationshipType::Spouse,RelationshipType::Sibling,RelationshipType::AdoptiveParent,RelationshipType::Godparent,RelationshipType::HalfSibling,RelationshipType::StepParent,RelationshipType::Foster]{
+                                        ui.selectable_value(&mut self.rel_type_str,kind.to_string(),kind.to_string());
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Direction:");
+                                ui.checkbox(&mut self.rel_reverse,"Other person is parent (for parent-type links)");
                                 ui.end_row();
                                 ui.label("Notes:");
                                 ui.text_edit_multiline(&mut self.rel_notes);
@@ -1110,7 +1197,8 @@ impl KinforgeApp {
                                     let notes = opt_str(&self.rel_notes);
                                     let mut saved = false;
                                     if let Some(app) = &self.app {
-                                        match app.add_relationship(rt, pid.clone(), p2, notes) {
+                                        let (first,second)=if self.rel_reverse{(p2,pid.clone())}else{(pid.clone(),p2)};
+                                        match app.add_relationship(rt, first, second, notes) {
                                             Ok(_) => {
                                                 self.status_msg =
                                                     "Relationship added.".to_string();
@@ -1223,6 +1311,71 @@ impl KinforgeApp {
                 }
             });
         });
+    }
+
+    fn tab_places(&mut self,ctx:&egui::Context){
+        egui::CentralPanel::default().show(ctx,|ui|{
+            ui.heading("Historical places");
+            ui.horizontal(|ui|{
+                ui.text_edit_singleline(&mut self.place_filter);
+                if ui.button("Add place").clicked() && self.place_edit.is_none(){self.place_edit=Some(PlaceEdit::new(None));}
+            });
+            let Some(app)=&self.app else{return};
+            let places=match app.list_places(){Ok(p)=>p,Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());return;}};
+            let query=self.place_filter.to_lowercase();
+            egui::ScrollArea::vertical().show(ui,|ui|{
+                for place in &places{
+                    let label=place_label(&places,&place.id);
+                    if !label.to_lowercase().contains(&query){continue;}
+                    ui.push_id(place.id.to_string(),|ui|{
+                        ui.horizontal(|ui|{
+                            ui.label(label);
+                            if let (Some(lat),Some(lon))=(place.latitude,place.longitude){ui.label(format!("{lat}, {lon}"));}
+                            if ui.button("Edit").clicked() && self.place_edit.is_none(){self.place_edit=Some(PlaceEdit::new(Some(place.clone())));}
+                        });
+                    });
+                }
+            });
+        });
+    }
+
+    fn place_window(&mut self,ctx:&egui::Context){
+        if let Some(mut edit)=self.place_edit.take(){
+            let mut open=true;let mut save=false;let mut cancel=false;
+            egui::Window::new("Place details").open(&mut open).show(ctx,|ui|{
+                ui.label("Historical place name");ui.text_edit_singleline(&mut edit.draft.name);
+                ui.label("Latitude (optional)");ui.text_edit_singleline(&mut edit.lat);
+                ui.label("Longitude (optional)");ui.text_edit_singleline(&mut edit.lon);
+                if let Some(app)=&self.app{
+                    match app.list_places(){
+                        Ok(places)=>{
+                            let label=edit.draft.parent_id.as_ref().map(|id|place_label(&places,id)).unwrap_or_else(||"No parent place".into());
+                            egui::ComboBox::from_id_salt("parent_place").selected_text(label).show_ui(ui,|ui|{
+                                ui.selectable_value(&mut edit.draft.parent_id,None,"No parent place");
+                                for p in &places{if p.id!=edit.draft.id{
+                                    ui.selectable_value(&mut edit.draft.parent_id,Some(p.id.clone()),place_label(&places,&p.id));
+                                }}
+                            });
+                        }
+                        Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
+                    }
+                }
+                ui.horizontal(|ui|{save=tracked_action(ui,"Save place").clicked();cancel=ui.button("Cancel").clicked();});
+            });
+            if save{
+                let result=edit.updated().and_then(|draft|{
+                    let app=self.app.as_ref().ok_or("No open database")?;
+                    match &edit.original{
+                        Some(original)=>app.update_place_checked(original,draft),
+                        None=>app.add_place(&draft.name,draft.latitude,draft.longitude,draft.parent_id),
+                    }.map_err(|e|e.to_string())
+                });
+                match result{
+                    Ok(_)=>{self.status_msg="Place saved.".into();self.refresh_selected_person();}
+                    Err(e)=>{self.status_msg=e;self.place_edit=Some(edit);}
+                }
+            }else if open&&!cancel{self.place_edit=Some(edit);}
+        }
     }
 
     fn tab_evidence(&mut self,ctx:&egui::Context) {
@@ -2068,7 +2221,7 @@ mod interactive_editor_tests {
     fn frame(ctx:&egui::Context,app:&mut KinforgeApp,events:Vec<egui::Event>) {
         let input=egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),
             events,..Default::default()};
-        let _=ctx.run(input,|ctx|{app.evidence_windows(ctx);app.relationship_windows(ctx);app.claim_window(ctx);});
+        let _=ctx.run(input,|ctx|{app.evidence_windows(ctx);app.relationship_windows(ctx);app.claim_window(ctx);app.place_window(ctx);});
     }
     fn click(ctx:&egui::Context,app:&mut KinforgeApp,label:&str) {
         for _ in 0..4 {frame(ctx,app,vec![]);}
@@ -2118,5 +2271,17 @@ mod interactive_editor_tests {
         ui.edit_relationship=Some((rel,revised.clone()));
         click(&ctx,&mut ui,"Save relationship");
         assert_eq!(ui.app.as_ref().unwrap().get_relationship(&revised.id).unwrap(),revised);
+        let mut place=PlaceEdit::new(None);place.draft.name="Historic Town".into();place.lat="invalid".into();
+        ui.place_edit=Some(place);
+        click(&ctx,&mut ui,"Save place");
+        assert!(ui.place_edit.is_some());
+        assert!(ui.app.as_ref().unwrap().list_places().unwrap().is_empty());
+        ui.place_edit.as_mut().unwrap().lat="48.5".into();
+        click(&ctx,&mut ui,"Save place");
+        assert!(ui.place_edit.is_none(),"{}",ui.status_msg);
+        let place=ui.app.as_ref().unwrap().list_places().unwrap().remove(0);
+        let event=ui.app.as_ref().unwrap().add_event_at_place(p.id.clone(),EventType::Baptism,None,Some(place.id.clone()),None).unwrap();
+        assert_eq!(event.place_id,Some(place.id));
+        assert_eq!(ui.app.as_ref().unwrap().list_places().unwrap().len(),1);
     }
 }

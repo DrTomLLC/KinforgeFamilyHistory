@@ -701,6 +701,24 @@ impl Application {
         Ok(event)
     }
 
+    /// Select an existing place by identity; never create an ambiguous duplicate.
+    pub fn add_event_at_place(&self, person_id: PersonId, event_type: EventType,
+        date: Option<EventDate>, place_id: Option<PlaceId>, notes: Option<&str>) -> KinforgeResult<Event> {
+        let event=self.db.atomic(||{
+            self.db.get_person(&person_id)?;
+            if let Some(id)=&place_id {self.db.get_place(id)?;}
+            let mut event=Event::new(event_type,person_id);
+            event.date=date;
+            event.place_id=place_id;
+            event.notes=notes.map(str::to_owned);
+            self.db.insert_event(&event)?;
+            Ok(event)
+        })?;
+        let person_name=self.db.get_person(&event.person_id)?.display_name();
+        self.fire(PluginEvent::EventAdded{event_type:event.event_type.to_string(),person_name});
+        Ok(event)
+    }
+
     pub fn update_event(&self, event: Event) -> KinforgeResult<Event> {
         validation::validate_event(&event)?;
         self.db.update_event(&event)?;
@@ -761,6 +779,19 @@ impl Application {
         validation::validate_place(&place)?;
         self.db.update_place(&place)?;
         Ok(place)
+    }
+
+    pub fn update_place_checked(&self, original:&Place, updated:Place)->KinforgeResult<Place> {
+        if original.id!=updated.id {return Err(KinforgeError::Validation("Place identity cannot change".into()));}
+        validation::validate_place(&updated)?;
+        if original!=&updated {self.recovery_snapshot()?;}
+        self.db.atomic(||{
+            if self.db.get_place(&original.id)?!=*original {
+                return Err(KinforgeError::Validation("Place changed since editing began; reopen and review".into()));
+            }
+            if original!=&updated {self.db.update_place(&updated)?;}
+            Ok(updated)
+        })
     }
 
     pub fn delete_place(&self, id: &PlaceId) -> KinforgeResult<()> {
