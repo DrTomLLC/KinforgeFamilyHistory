@@ -141,6 +141,10 @@ fn main() -> Result<()> {
         return commands::config::handle(cmd, &config);
     }
 
+    if let Commands::Backup(BackupCommands::Restore { backup, output }) = &cli.command {
+        return commands::backup::restore(backup, output);
+    }
+
     let app = Application::open(config)?;
 
     match cli.command {

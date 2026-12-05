@@ -2,7 +2,6 @@ use anyhow::Result;
 use clap::Subcommand;
 use colored::Colorize;
 use kinforge_app::Application;
-use kinforge_import_export::{import_gedcom, import_json};
 use std::fs::File;
 use std::io::BufReader;
 
@@ -24,7 +23,7 @@ pub fn handle(cmd: ImportCommands, app: &Application) -> Result<()> {
     match cmd {
         ImportCommands::Gedcom { input } => {
             let content = std::fs::read_to_string(&input)?;
-            let stats = import_gedcom(&content, app.database())?;
+            let stats = app.import_gedcom(&content)?;
             println!(
                 "{} {} {} {}, {}, {}",
                 "Imported GEDCOM from".green().bold(),
@@ -34,18 +33,12 @@ pub fn handle(cmd: ImportCommands, app: &Application) -> Result<()> {
                 format!("{} sources", stats.sources).bold(),
                 "added".bright_black()
             );
-            if stats.duplicates_skipped > 0 {
-                println!(
-                    "  {} {}",
-                    format!("{} duplicate(s) skipped", stats.duplicates_skipped).yellow(),
-                    "(same name + birth year already exists)".bright_black()
-                );
-            }
+
         }
         ImportCommands::Json { input } => {
             let file = File::open(&input)?;
             let mut reader = BufReader::new(file);
-            let stats = import_json(app.database(), &mut reader)?;
+            let stats = app.import_json(&mut reader)?;
             println!(
                 "{} {} {} {}, {}, {}, {}",
                 "Imported JSON from".green().bold(),

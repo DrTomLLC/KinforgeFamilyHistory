@@ -9,6 +9,8 @@ pub enum BackupCommands {
     List,
     /// Create a manual backup of the database right now
     Create,
+    /// Restore a verified backup to a NEW file without opening the live database.
+    Restore { backup: std::path::PathBuf, output: std::path::PathBuf },
 }
 
 pub fn handle(cmd: BackupCommands, app: &Application) -> Result<()> {
@@ -57,6 +59,9 @@ pub fn handle(cmd: BackupCommands, app: &Application) -> Result<()> {
             println!();
         }
 
+        BackupCommands::Restore { backup, output } => {
+            restore(&backup, &output)?;
+        }
         BackupCommands::Create => {
             let path = app.backup_now()?;
             let name = path
@@ -71,6 +76,12 @@ pub fn handle(cmd: BackupCommands, app: &Application) -> Result<()> {
             println!("  {}", path.display().to_string().bright_black());
         }
     }
+    Ok(())
+}
+
+pub fn restore(backup: &std::path::Path, output: &std::path::Path) -> Result<()> {
+    Application::restore_backup_to(backup, output)?;
+    println!("Restored verified snapshot to {}", output.display());
     Ok(())
 }
 

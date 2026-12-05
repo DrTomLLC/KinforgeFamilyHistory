@@ -4,7 +4,7 @@ use eframe::egui;
 use kinforge_app::{Application, NotesMatch};
 use kinforge_config::Config;
 use kinforge_core::models::*;
-use kinforge_import_export::{export_gedcom, import_gedcom};
+use kinforge_import_export::export_gedcom_file;
 use kinforge_reports::{
     ancestor_report, descendant_report, family_group_sheet, individual_report, people_list_report,
 };
@@ -108,6 +108,9 @@ struct KinforgeApp {
     import_path_str: String,
     export_path_str: String,
     ie_status: String,
+    backup_status: String,
+    backup_source: String,
+    backup_destination: String,
 }
 
 impl KinforgeApp {
@@ -143,6 +146,9 @@ impl KinforgeApp {
             import_path_str: String::new(),
             export_path_str: String::new(),
             ie_status: String::new(),
+            backup_status: String::new(),
+            backup_source: String::new(),
+            backup_destination: String::new(),
         }
     }
 
@@ -1012,7 +1018,7 @@ impl KinforgeApp {
             Err(e) => self.ie_status = format!("Read error: {}", e),
             Ok(content) => {
                 if let Some(app) = &self.app {
-                    match import_gedcom(&content, app.database()) {
+                    match app.import_gedcom(&content) {
                         Ok(stats) => {
                             self.ie_status = format!(
                                 "Imported: {} people, {} events, {} sources, {} relationships, {} skipped",
@@ -1035,12 +1041,9 @@ impl KinforgeApp {
     fn do_export_gedcom(&mut self) {
         let path = self.export_path_str.trim().to_string();
         if let Some(app) = &self.app {
-            match std::fs::File::create(&path) {
-                Err(e) => self.ie_status = format!("Create file error: {}", e),
-                Ok(mut f) => match export_gedcom(app.database(), &mut f) {
-                    Ok(()) => self.ie_status = format!("Exported GEDCOM to {}", path),
-                    Err(e) => self.ie_status = format!("Export error: {}", e),
-                },
+            match export_gedcom_file(app.database(), std::path::Path::new(&path)) {
+                Ok(()) => self.ie_status = format!("Exported GEDCOM to {}", path),
+                Err(e) => self.ie_status = format!("Export error: {}", e),
             }
         }
     }
@@ -1072,20 +1075,45 @@ impl KinforgeApp {
                         ui.end_row();
                     });
 
-                let backup_dir = app
-                    .config
-                    .database_path
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join("backups");
-
                 ui.add_space(12.0);
-                if ui
-                    .button(format!("📁  Open backup folder: {}", backup_dir.display()))
-                    .clicked()
-                {
-                    open_folder(&backup_dir);
+                ui.heading("Database backup and recovery");
+                if ui.button("Create verified backup now").clicked() {
+                    match app.backup_now() {
+                        Ok(path) => {
+                            self.backup_source = path.display().to_string();
+                            self.backup_status = format!("Verified backup: {}", path.display());
+                        }
+                        Err(e) => self.backup_status = format!("Backup failed: {e}"),
+                    }
                 }
+                if let Ok(backup_dir) = app.backup_directory() {
+                    if ui.button(format!("Open backup folder: {}", backup_dir.display())).clicked() {
+                        open_folder(&backup_dir);
+                    }
+                }
+                ui.label("Backup file (for restore):");
+                ui.text_edit_singleline(&mut self.backup_source);
+                ui.label("New destination file (must not already exist):");
+                ui.text_edit_singleline(&mut self.backup_destination);
+                ui.horizontal(|ui| {
+                    if ui.button("Back up to new file").clicked() {
+                        match app.backup_to(std::path::Path::new(self.backup_destination.trim())) {
+                            Ok(()) => self.backup_status = "Verified backup written".into(),
+                            Err(e) => self.backup_status = format!("Backup failed: {e}"),
+                        }
+                    }
+                    if ui.button("Restore to new file").clicked() {
+                        match Application::restore_backup_to(
+                            std::path::Path::new(self.backup_source.trim()),
+                            std::path::Path::new(self.backup_destination.trim()),
+                        ) {
+                            Ok(()) => self.backup_status = "Verified restore written; open it separately to inspect.".into(),
+                            Err(e) => self.backup_status = format!("Restore failed: {e}"),
+                        }
+                    }
+                });
+                ui.label(&self.backup_status);
+
             }
 
             ui.add_space(16.0);

@@ -3,9 +3,8 @@ use clap::Subcommand;
 use colored::Colorize;
 use kinforge_app::Application;
 use kinforge_core::models::{EventDate, EventType, RelationshipType};
-use kinforge_import_export::{export_gedcom, export_json};
+use kinforge_import_export::{export_gedcom_file, export_json_file};
 use kinforge_reports::html_export;
-use std::fs::File;
 use std::io::{BufWriter, Write};
 
 #[derive(Subcommand)]
@@ -55,9 +54,7 @@ pub enum ExportCommands {
 pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
     match cmd {
         ExportCommands::Gedcom { output } => {
-            let file = File::create(&output)?;
-            let mut writer = BufWriter::new(file);
-            export_gedcom(app.database(), &mut writer)?;
+            export_gedcom_file(app.database(), std::path::Path::new(&output))?;
             println!(
                 "{} {}",
                 "Exported GEDCOM \u{2192}".green().bold(),
@@ -65,9 +62,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
             );
         }
         ExportCommands::Json { output } => {
-            let file = File::create(&output)?;
-            let mut writer = BufWriter::new(file);
-            export_json(app.database(), &mut writer)?;
+            export_json_file(app.database(), std::path::Path::new(&output))?;
             println!(
                 "{} {}",
                 "Exported JSON \u{2192}".green().bold(),
@@ -76,7 +71,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
         }
         ExportCommands::Csv { output } => {
             let people = app.list_people()?;
-            let file = File::create(&output)?;
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
             let mut writer = BufWriter::new(file);
 
             writeln!(writer, "id,given,surname,sex,birth_year,death_year")?;
@@ -139,6 +134,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                 )?;
             }
 
+            writer.flush()?;
             println!(
                 "{} {} {}",
                 "Exported CSV \u{2192}".green().bold(),
@@ -149,7 +145,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::EventsCsv { output } => {
             let people = app.list_people()?;
-            let file = File::create(&output)?;
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
             let mut writer = BufWriter::new(file);
             writeln!(writer, "person_id,person_name,event_type,date,place")?;
 
@@ -201,7 +197,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::SourcesCsv { output } => {
             let sources = app.list_sources()?;
-            let file = File::create(&output)?;
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
             let mut writer = BufWriter::new(file);
             writeln!(writer, "id,title,author,year,citation_count")?;
             let escape = |s: &str| -> String {
@@ -235,7 +231,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::Html { output } => {
             let html = html_export(app.database())?;
-            std::fs::write(&output, &html)?;
+            kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| { f.write_all(html.as_bytes())?; Ok(()) })?;
             let people = app.list_people()?;
             println!(
                 "{} {} {}",
@@ -248,7 +244,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
         ExportCommands::Markdown { output } => {
             let mut people = app.list_people()?;
             people.sort_by(|a, b| a.display_name().cmp(&b.display_name()));
-            let file = File::create(&output)?;
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
             let mut w = BufWriter::new(file);
 
             writeln!(w, "# Family History Register")?;
@@ -379,7 +375,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                 "{{\n  \"type\": \"FeatureCollection\",\n  \"features\": [\n{}\n  ]\n}}\n",
                 features.join(",\n")
             );
-            std::fs::write(&output, &geojson)?;
+            kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| { f.write_all(geojson.as_bytes())?; Ok(()) })?;
             println!(
                 "{} {} {}",
                 "Exported GeoJSON \u{2192}".green().bold(),
