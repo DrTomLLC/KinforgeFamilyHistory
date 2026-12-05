@@ -892,6 +892,38 @@ impl Application {
         Ok(m)
     }
 
+    /// Import an actual document, independently of its original filesystem path.
+    pub fn import_original(&self, title: &str, media_type: MediaType, path: &Path,
+        link: Option<(MediaEntityType, String)>) -> KinforgeResult<Media> {
+        if title.trim().is_empty() {
+            return Err(KinforgeError::Validation("Original title is required".into()));
+        }
+        let media = Media::new(title, media_type);
+        let original = kinforge_storage::originals::ManagedOriginal::read_file(media.id.clone(), path)?;
+        self.db.atomic(|| {
+            self.db.insert_media(&media)?;
+            self.db.insert_original(&original)?;
+            if let Some((kind, id)) = link {
+                self.db.insert_media_link(&MediaLink::new(media.id.clone(), kind, id))?;
+            }
+            Ok(media)
+        })
+    }
+
+    pub fn list_original_info(&self) -> KinforgeResult<Vec<kinforge_storage::originals::OriginalInfo>> {
+        self.db.list_original_info()
+    }
+
+    /// Extract the verified original to an explicitly selected, unused filename.
+    pub fn extract_original(&self, id: &MediaId, output: &Path) -> KinforgeResult<()> {
+        use std::io::Write;
+        let original = self.db.get_original(id)?;
+        kinforge_storage::backup::publish_new_file(output, |file| {
+            file.write_all(&original.bytes)?;
+            Ok(())
+        })
+    }
+
     pub fn update_media(&self, media: Media) -> KinforgeResult<Media> {
         self.db.update_media(&media)?;
         Ok(media)

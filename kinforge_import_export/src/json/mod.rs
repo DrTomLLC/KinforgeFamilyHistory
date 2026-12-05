@@ -22,6 +22,8 @@ struct KinforgeExport {
     media_links: Option<Vec<MediaLink>>,
     #[serde(default)]
     tasks: Option<Vec<Task>>,
+    #[serde(default)]
+    originals: Option<Vec<kinforge_storage::originals::ManagedOriginal>>,
 }
 
 pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
@@ -31,7 +33,7 @@ pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()
         media_links.extend(db.list_media_links_for_media(&item.id)?);
     }
     let export = KinforgeExport {
-        version: "1.0.0".to_string(),
+        version: "1.1.0".to_string(),
         people: db.list_people()?,
         events: db.list_all_events()?,
         places: db.list_places()?,
@@ -41,6 +43,7 @@ pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()
         media: Some(media),
         media_links: Some(media_links),
         tasks: Some(db.list_tasks()?),
+        originals: Some(db.list_portable_originals()?),
     };
 
     serde_json::to_writer_pretty(&mut *writer, &export)
@@ -68,7 +71,19 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
         "0.1.0" => {},
         "1.0.0" if export.media.is_some() && export.media_links.is_some() && export.tasks.is_some() => {},
         "1.0.0" => return Err(KinforgeError::ImportExport("Incomplete v1.0.0 archive".into())),
+        "1.1.0" if export.media.is_some() && export.media_links.is_some() && export.tasks.is_some() && export.originals.is_some() => {},
+        "1.1.0" => return Err(KinforgeError::ImportExport("Incomplete v1.1.0 archive".into())),
         other => return Err(KinforgeError::ImportExport(format!("Unsupported archive version {other}"))),
+    }
+    if let Some(originals) = &export.originals {
+        let mut size = 0u64;
+        for original in originals {
+            original.verify()?;
+            size += original.bytes.len() as u64;
+            if size > kinforge_storage::originals::MAX_PORTABLE_ORIGINAL_BYTES {
+                return Err(KinforgeError::ImportExport("Portable originals exceed 128 MiB limit".into()));
+            }
+        }
     }
     Ok(export)
 }
@@ -131,6 +146,9 @@ fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<Impor
         }
         db.insert_media_link(&link)?;
     }
+    for original in export.originals.unwrap_or_default() {
+        db.insert_original(&original)?;
+    }
     for task in export.tasks.unwrap_or_default() {
         db.insert_task(&task)?;
     }
@@ -138,7 +156,7 @@ fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<Impor
 }
 
 
-/// Counts all nine archive collections, including media metadata (not file bytes).
+/// Counts all archive collections, including managed file bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveCounts {
     pub people: usize,
@@ -150,12 +168,13 @@ pub struct ArchiveCounts {
     pub media: usize,
     pub media_links: usize,
     pub tasks: usize,
+    pub originals: usize,
 }
 
 impl ArchiveCounts {
     pub fn total(&self) -> usize {
         self.people + self.events + self.places + self.relationships + self.sources +
-        self.citations + self.media + self.media_links + self.tasks
+        self.citations + self.media + self.media_links + self.tasks + self.originals
     }
 }
 
@@ -167,6 +186,7 @@ pub fn archive_counts(content: &str) -> KinforgeResult<ArchiveCounts> {
         media: a.media.as_ref().map_or(0, Vec::len),
         media_links: a.media_links.as_ref().map_or(0, Vec::len),
         tasks: a.tasks.as_ref().map_or(0, Vec::len),
+        originals: a.originals.as_ref().map_or(0, Vec::len),
     })
 }
 
@@ -229,6 +249,10 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
             };
         }
         optional_filter!(media); optional_filter!(media_links); optional_filter!(tasks);
+        if let Some(records) = &mut remote.originals {
+            filter_new(records, local.originals.as_deref().unwrap_or_default(), "originals",
+                |r| r.media_id.to_string(), &mut stats)?;
+        }
         insert_archive(db, remote)?;
         Ok(stats)
     })
@@ -245,7 +269,7 @@ mod transaction_tests {
         let export = KinforgeExport {
             version: "0.1.0".into(), people: vec![person.clone(), person],
             events: vec![], places: vec![], relationships: vec![], sources: vec![], citations: vec![],
-            media: None, media_links: None, tasks: None,
+            media: None, media_links: None, tasks: None, originals: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         assert!(import_json(&db, &mut data.as_slice()).is_err());
@@ -300,10 +324,31 @@ mod transaction_tests {
         let export = KinforgeExport {
             version: "0.1.0".into(), people: vec![], events: vec![],
             places: vec![child.clone(), parent], relationships: vec![], sources: vec![], citations: vec![],
-            media: None, media_links: None, tasks: None,
+            media: None, media_links: None, tasks: None, originals: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         import_json(&db, &mut data.as_slice()).unwrap();
         assert_eq!(db.get_place(&child.id).unwrap().parent_id, child.parent_id);
+    }
+
+    #[test]
+    fn managed_original_round_trip_and_tampering_rolls_back() {
+        use kinforge_storage::originals::ManagedOriginal;
+        let db = Database::open_in_memory().unwrap();
+        let media = Media::new("Original register", MediaType::Document);
+        db.insert_media(&media).unwrap();
+        let original = ManagedOriginal::new(media.id.clone(), "register.pdf".into(), vec![0,255,10,13,128]).unwrap();
+        db.insert_original(&original).unwrap();
+        let mut data = Vec::new();
+        export_json(&db, &mut data).unwrap();
+        let restored = Database::open_in_memory().unwrap();
+        import_json(&restored, &mut data.as_slice()).unwrap();
+        assert_eq!(restored.get_original(&media.id).unwrap(), original);
+        let mut archive: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        archive["originals"][0]["bytes"] = serde_json::Value::String("AAAA".into());
+        let corrupt = serde_json::to_vec(&archive).unwrap();
+        let other = Database::open_in_memory().unwrap();
+        assert!(import_json(&other, &mut corrupt.as_slice()).is_err());
+        assert!(other.list_media().unwrap().is_empty());
     }
 }

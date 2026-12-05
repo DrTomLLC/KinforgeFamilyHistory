@@ -57,7 +57,7 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
             if let Some(path) = result.snapshot_path {
                 println!("  Immutable snapshot: {}", path.display());
             }
-            println!("  Metadata only: document and photo file bytes are not transferred.");
+            println!("  Managed original bytes are included; external file references are not copied.");
             println!();
         }
 

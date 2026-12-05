@@ -2160,3 +2160,33 @@ fn failed_event_add_does_not_leave_orphan_place() {
     assert!(a.list_places().unwrap().is_empty());
     assert!(a.database().list_all_events().unwrap().is_empty());
 }
+
+
+#[test]
+fn original_survives_source_file_removal_snapshot_and_restore() {
+    use kinforge_core::models::{MediaType, MediaEntityType};
+    let dir = std::env::temp_dir().join(format!("kf-original-{}", PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _cleanup = Cleanup(dir.clone());
+    let a = Application::open(kinforge_config::Config { database_path:dir.join("live.db"), backup_on_open:false, ..Default::default() }).unwrap();
+    let source = a.add_source("Church register", None, None, None, None, None).unwrap();
+    let file = dir.join("original.bin");
+    let bytes = [0,1,255,128,13,10,42];
+    std::fs::write(&file, bytes).unwrap();
+    assert!(a.import_original("Bad link", MediaType::Document, &file, Some((MediaEntityType::Source, kinforge_core::models::SourceId::new().as_str()))).is_err());
+    assert!(a.list_media().unwrap().is_empty());
+    let media = a.import_original("Scan", MediaType::Document, &file, Some((MediaEntityType::Source, source.id.as_str()))).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let backup = a.backup_now().unwrap();
+    let restored = dir.join("restored.db");
+    Application::restore_backup_to(&backup, &restored).unwrap();
+    let b = Application::open(kinforge_config::Config {database_path:restored,backup_on_open:false,..Default::default()}).unwrap();
+    let extracted = dir.join("extracted.bin");
+    b.extract_original(&media.id, &extracted).unwrap();
+    assert_eq!(std::fs::read(&extracted).unwrap(), bytes);
+    assert!(b.extract_original(&media.id, &extracted).is_err());
+    assert_eq!(b.list_media_links_for_media(&media.id).unwrap()[0].entity_id, source.id.as_str());
+    assert_eq!(b.list_original_info().unwrap()[0].size_bytes, bytes.len() as u64);
+}

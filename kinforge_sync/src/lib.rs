@@ -1,6 +1,6 @@
 //! Explicit additive snapshot transfer. This is not multi-writer replication.
 //! Each push publishes one immutable, atomically created generation containing
-//! its manifest and complete metadata archive. Existing generations are never
+//! its manifest and complete portable archive. Existing generations are never
 //! overwritten. Pull selects the newest generation in a directory, or an exact
 //! generation file; divergent UUIDs abort the entire import.
 use chrono::{DateTime, Utc};
@@ -16,7 +16,7 @@ use uuid::Uuid;
 pub const EXPORT_FILE: &str = "kinforge_export.json";
 pub const MANIFEST_FILE: &str = "kinforge_manifest.json";
 const PREFIX: &str = "kinforge_snapshot-";
-const VERSION: &str = "2.0.0";
+const VERSION: &str = "2.1.0";
 
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
@@ -32,6 +32,8 @@ pub struct ManifestCounts {
     pub media: usize,
     pub media_links: usize,
     pub tasks: usize,
+    #[serde(default)]
+    pub originals: usize,
 }
 
 /// Metadata embedded in the same immutable snapshot as the archive.
@@ -116,7 +118,7 @@ fn error(message: impl Into<String>) -> KinforgeError {
 fn counts(c: &ArchiveCounts) -> ManifestCounts {
     ManifestCounts { people:c.people, events:c.events, sources:c.sources,
         relationships:c.relationships, places:c.places, citations:c.citations,
-        media:c.media, media_links:c.media_links, tasks:c.tasks }
+        media:c.media, media_links:c.media_links, tasks:c.tasks, originals:c.originals }
 }
 
 fn generation_name(path: &Path) -> bool {
@@ -172,7 +174,7 @@ impl FileSyncBackend {
         let Some(path) = self.latest_path()? else { return Ok(None) };
         let bundle: Bundle = serde_json::from_reader(fs::File::open(&path)?)
             .map_err(|e| error(format!("Invalid snapshot {}: {e}", path.display())))?;
-        if bundle.manifest.export_version != VERSION {
+        if bundle.manifest.export_version != VERSION && bundle.manifest.export_version != "2.0.0" {
             return Err(error(format!("Unsupported sync version {}", bundle.manifest.export_version)));
         }
         let content = serde_json::to_string(&bundle.archive).map_err(|e| error(e.to_string()))?;

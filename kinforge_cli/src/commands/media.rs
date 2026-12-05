@@ -6,6 +6,21 @@ use kinforge_core::models::{MediaEntityType, MediaType};
 
 #[derive(Subcommand)]
 pub enum MediaCommands {
+    /// Preserve a local original file in the database (up to 32 MiB).
+    Preserve {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "document")]
+        media_type: String,
+        /// Optional source ID or prefix to attach the original to
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Extract a verified original to a new file; never overwrite.
+    Extract { id: String, output: std::path::PathBuf },
+    /// List the checksum and size of preserved original files.
+    Originals,
     /// Add a new media record
     Add {
         /// Title or filename
@@ -92,6 +107,22 @@ pub enum MediaCommands {
 
 pub fn handle(cmd: MediaCommands, app: &Application) -> Result<()> {
     match cmd {
+        MediaCommands::Preserve { file, title, media_type, source } => {
+            let link = source.map(|id| app.resolve_source_id(&id).map(|id| (MediaEntityType::Source, id.as_str()))).transpose()?;
+            let media = app.import_original(&title, media_type.parse()?, &file, link)?;
+            let info = app.list_original_info()?.into_iter().find(|v| v.media_id == media.id)
+                .ok_or_else(|| anyhow::anyhow!("Original not found after import"))?;
+            println!("Preserved {} ({}) — {} bytes, SHA-256 {}", media.title, media.id, info.size_bytes, info.sha256);
+        }
+        MediaCommands::Extract { id, output } => {
+            app.extract_original(&app.resolve_media_id(&id)?, &output)?;
+            println!("Verified original extracted to {}", output.display());
+        }
+        MediaCommands::Originals => {
+            for info in app.list_original_info()? {
+                println!("{} | {} | {} bytes | {}", info.media_id, info.filename, info.size_bytes, info.sha256);
+            }
+        }
         MediaCommands::Add {
             title,
             media_type,
