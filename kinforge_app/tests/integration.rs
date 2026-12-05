@@ -2473,3 +2473,30 @@ fn background_and_synchronous_backups_share_primary_retention_lock() {
     assert_eq!(a.list_backups().unwrap().len(),1);
     assert!(a.prepare_backup(false).unwrap().is_none());
 }
+
+#[test]
+fn failed_recovery_capture_blocks_destructive_and_unchecked_update_operations(){
+    let dir=std::env::temp_dir().join(format!("kf-recovery-fail-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let a=Application::open(kinforge_config::Config{database_path:dir.join("live.db"),backup_on_open:false,..Default::default()}).unwrap();
+    let p=a.add_person(Some("Preserve"),None,Sex::Unknown,None).unwrap();
+    let recovery=a.recovery_directory().unwrap();
+    std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
+    std::fs::write(&recovery,b"not a directory").unwrap();
+    let mut changed=p.clone();changed.notes=Some("Must not commit".into());
+    assert!(a.update_person(changed.clone()).is_err());
+    assert!(a.update_person_checked(&p,changed.clone()).is_err());
+    assert!(a.delete_person(&p.id).is_err());
+    assert_eq!(a.get_person(&p.id).unwrap(),p);
+    std::fs::remove_file(&recovery).unwrap();
+    a.update_person(changed.clone()).unwrap();
+    assert_eq!(a.get_person(&p.id).unwrap(),changed);
+    let usage=a.recovery_details().unwrap();
+    assert_eq!(usage.points.len(),1);
+    let restored=dir.join("restored.db");
+    Application::restore_backup_to(&usage.points[0].path,&restored).unwrap();
+    assert_eq!(kinforge_storage::Database::open(restored).unwrap().get_person(&p.id).unwrap(),p);
+}

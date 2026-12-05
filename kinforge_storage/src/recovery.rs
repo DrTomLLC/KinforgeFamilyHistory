@@ -157,3 +157,102 @@ pub fn usage(dir:&Path)->KinforgeResult<RecoveryUsage>{
     result.points.sort_by(|a,b|b.path.cmp(&a.path));
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::Database;
+    use kinforge_core::models::*;
+    struct Fixture(PathBuf);
+    impl Fixture{fn new()->Self{let d=std::env::temp_dir().join(format!("kf-recovery-{}",uuid::Uuid::new_v4()));fs::create_dir(&d).unwrap();Self(d)}}
+    impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+
+    #[test]
+    fn deduplicated_points_restore_exact_preimages_and_keep_legacy(){
+        let f=Fixture::new();let source=f.0.join("live.db");let dir=f.0.join("recovery");
+        let db=Database::open(&source).unwrap();
+        let p=Person::new(Sex::Unknown);db.insert_person(&p).unwrap();
+        // Pseudorandom, mostly incompressible original proves the savings
+        // come from reuse across snapshots, not artificial zero filling.
+        let mut x=123456789u64;
+        let bytes:Vec<u8>=(0..8*1024*1024).map(|_|{x^=x<<13;x^=x>>7;x^=x<<17;x as u8}).collect();
+        let media=Media::new("Original",MediaType::Document);
+        db.insert_media(&media).unwrap();
+        let original=crate::originals::ManagedOriginal::new(media.id.clone(),"scan.bin".into(),bytes).unwrap();
+        db.insert_original(&original).unwrap();
+        fs::create_dir(&dir).unwrap();
+        let legacy=backup::new_snapshot_path(&dir);db.snapshot(&legacy).unwrap();
+        let old=fs::read(&legacy).unwrap();
+        let mut points=Vec::new();
+        for n in 0..10{
+            let point=capture(&source,&dir).unwrap();points.push(point);
+            let mut updated=p.clone();updated.notes=Some(format!("revision {n}"));db.update_person(&updated).unwrap();
+        }
+        let u=usage(&dir).unwrap();
+        assert_eq!(u.points.len(),11);
+        assert!(u.stored_bytes*3<u.logical_bytes,"storage {:?} / {:?}",u.stored_bytes,u.logical_bytes);
+        for (n,point) in points.iter().enumerate(){
+            let restored=f.0.join(format!("restored-{n}.db"));
+            backup::restore_to_new_file(point,&restored).unwrap();
+            let copy=Database::open(&restored).unwrap();
+            assert_eq!(copy.get_person(&p.id).unwrap().notes,if n==0{None}else{Some(format!("revision {}",n-1))});
+            assert_eq!(copy.get_original(&media.id).unwrap().bytes,original.bytes);
+            drop(copy);
+            fs::remove_file(restored).unwrap();
+        }
+        assert_eq!(fs::read(&legacy).unwrap(),old);
+        let restored=f.0.join("legacy.db");backup::restore_to_new_file(&legacy,&restored).unwrap();
+        assert_eq!(Database::open(restored).unwrap().get_person(&p.id).unwrap(),p);
+    }
+
+    #[test]
+    fn corrupt_missing_and_malformed_chunks_never_publish_restored_database(){
+        let f=Fixture::new();let source=f.0.join("live.db");let dir=f.0.join("recovery");
+        let db=Database::open(&source).unwrap();
+        db.insert_person(&Person::new(Sex::Unknown)).unwrap();
+        let point=capture(&source,&dir).unwrap();
+        let m=load_manifest(&point).unwrap();
+        let chunk=dir.join("chunks").join(&m.chunks[0]);
+        let old=fs::read(&chunk).unwrap();let mut bad=old.clone();bad[0]^=1;
+        fs::write(&chunk,&bad).unwrap();
+        let out=f.0.join("restored.db");
+        assert!(backup::restore_to_new_file(&point,&out).is_err());
+        assert!(!out.exists());
+        assert!(capture(&source,&dir).is_err());
+        assert_eq!(usage(&dir).unwrap().points.len(),1);
+        fs::remove_file(&chunk).unwrap();
+        assert!(backup::restore_to_new_file(&point,&out).is_err());
+        fs::write(&chunk,&old).unwrap();
+        fs::write(&out,b"preserve").unwrap();
+        assert!(backup::restore_to_new_file(&point,&out).is_err());
+        assert_eq!(fs::read(&out).unwrap(),b"preserve");
+        fs::remove_file(&out).unwrap();
+        let original_manifest=fs::read(&point).unwrap();
+        let mut forged=m;forged.chunks[0]="../escape".into();
+        fs::write(&point,serde_json::to_vec(&forged).unwrap()).unwrap();
+        assert!(backup::restore_to_new_file(&point,&out).is_err());
+        assert!(!out.exists());
+        fs::write(&point,original_manifest).unwrap();
+        backup::restore_to_new_file(&point,&out).unwrap();
+        assert!(fs::read_dir(&f.0).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with(".restore-")));
+    }
+
+    #[test]
+    fn reserved_writer_excludes_other_connections_and_rolls_back_failure(){
+        let f=Fixture::new();let source=f.0.join("live.db");let dir=f.0.join("recovery");
+        let db=Database::open(&source).unwrap();let p=Person::new(Sex::Unknown);db.insert_person(&p).unwrap();
+        let other=rusqlite::Connection::open(&source).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let result:KinforgeResult<()> = db.write_reserved(||{
+            assert!(other.execute_batch("BEGIN IMMEDIATE").is_err());
+            capture(&source,&dir)?;
+            db.delete_person(&p.id)?;
+            Err(invalid("synthetic failed mutation"))
+        });
+        assert!(result.is_err());assert_eq!(db.get_person(&p.id).unwrap(),p);
+        other.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+        let u=usage(&dir).unwrap();assert_eq!(u.points.len(),1);
+        let restored=f.0.join("restored.db");backup::restore_to_new_file(&u.points[0].path,&restored).unwrap();
+        assert_eq!(Database::open(restored).unwrap().get_person(&p.id).unwrap(),p);
+    }
+}
