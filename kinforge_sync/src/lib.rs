@@ -469,4 +469,30 @@ mod tests {
         assert!(backend.pull(dst.database()).is_err());
         assert!(dst.list_people().unwrap().is_empty());
     }
+
+    #[test]
+    fn managed_originals_are_transferred_and_corruption_is_rejected() {
+        use kinforge_core::models::*;
+        use kinforge_storage::originals::ManagedOriginal;
+        let src = app();
+        let media = Media::new("Register image", MediaType::Photo);
+        src.database().insert_media(&media).unwrap();
+        let original = ManagedOriginal::new(media.id.clone(), "register.png".into(), vec![0,255,13,10,42]).unwrap();
+        src.database().insert_original(&original).unwrap();
+        let dir = temp_sync_dir();
+        let backend = FileSyncBackend::new(dir.to_path_buf());
+        let result = backend.push(src.database()).unwrap();
+        assert_eq!(result.records_pushed, 2);
+        let dst = app();
+        assert_eq!(backend.pull(dst.database()).unwrap().records_pulled, 2);
+        assert_eq!(dst.database().get_original(&media.id).unwrap(), original);
+        assert_eq!(backend.pull(dst.database()).unwrap().duplicates_skipped, 2);
+        let path = result.snapshot_path.unwrap();
+        let mut bundle: Bundle = serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+        bundle.archive["originals"][0]["bytes"] = serde_json::Value::String("AAAA".into());
+        fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
+        let other = app();
+        assert!(backend.pull(other.database()).is_err());
+        assert!(other.database().list_media().unwrap().is_empty());
+    }
 }

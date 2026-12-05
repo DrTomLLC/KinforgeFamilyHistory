@@ -812,6 +812,19 @@ impl Application {
         Ok(source)
     }
 
+    pub fn update_source_checked(&self, original: &Source, updated: Source) -> KinforgeResult<Source> {
+        if original.id != updated.id { return Err(KinforgeError::Validation("Source identity cannot change".into())); }
+        validation::validate_source(&updated)?;
+        if original != &updated { self.recovery_snapshot()?; }
+        self.db.atomic(|| {
+            if self.db.get_source(&original.id)? != *original {
+                return Err(KinforgeError::Validation("Source changed since editing began. Reopen and review both versions.".into()));
+            }
+            if original != &updated { self.db.update_source(&updated)?; }
+            Ok(updated)
+        })
+    }
+
     pub fn delete_source(&self, id: &SourceId) -> KinforgeResult<()> {
         self.recovery_snapshot()?;
         self.db.atomic(|| self.db.delete_source(id))
@@ -846,6 +859,20 @@ impl Application {
     pub fn update_citation(&self, citation: Citation) -> KinforgeResult<Citation> {
         self.db.update_citation(&citation)?;
         Ok(citation)
+    }
+
+    pub fn update_citation_checked(&self, original: &Citation, updated: Citation) -> KinforgeResult<Citation> {
+        if original.id != updated.id || original.event_id != updated.event_id {
+            return Err(KinforgeError::Validation("Citation or event identity cannot change".into()));
+        }
+        if original != &updated { self.recovery_snapshot()?; }
+        self.db.atomic(|| {
+            if self.db.get_citation(&original.id)? != *original {
+                return Err(KinforgeError::Validation("Citation changed since editing began. Reopen and review both versions.".into()));
+            }
+            if original != &updated { self.db.update_citation(&updated)?; }
+            Ok(updated)
+        })
     }
 
     pub fn delete_citation(&self, id: &CitationId) -> KinforgeResult<()> {
@@ -964,6 +991,10 @@ impl Application {
     pub fn list_media_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Media>> {
         self.db
             .list_media_for_entity(&MediaEntityType::Person, &person_id.as_str())
+    }
+
+    pub fn list_media_for_source(&self, source_id: &SourceId) -> KinforgeResult<Vec<Media>> {
+        self.db.list_media_for_entity(&MediaEntityType::Source, &source_id.as_str())
     }
 
     pub fn list_media_for_event(&self, event_id: &EventId) -> KinforgeResult<Vec<Media>> {
@@ -1197,9 +1228,16 @@ impl Application {
         t.person_id = person_id;
         t.priority = priority;
         t.notes = notes.map(|s| s.to_string());
-        self.db.insert_task(&t)?;
-        self.fire(PluginEvent::TaskAdded { description: t.description.clone() });
-        Ok(t)
+        self.create_task(t)
+    }
+
+    pub fn create_task(&self, task: Task) -> KinforgeResult<Task> {
+        if task.description.trim().is_empty() {
+            return Err(KinforgeError::Validation("Research task description is required".into()));
+        }
+        self.db.insert_task(&task)?;
+        self.fire(PluginEvent::TaskAdded { description: task.description.clone() });
+        Ok(task)
     }
 
     pub fn get_task(&self, id: &TaskId) -> KinforgeResult<Task> {
@@ -1207,8 +1245,31 @@ impl Application {
     }
 
     pub fn update_task(&self, task: Task) -> KinforgeResult<Task> {
+        if task.description.trim().is_empty() {
+            return Err(KinforgeError::Validation("Research task description is required".into()));
+        }
         self.db.update_task(&task)?;
         Ok(task)
+    }
+
+    pub fn update_task_checked(&self, original: &Task, mut updated: Task) -> KinforgeResult<Task> {
+        if original.id != updated.id || original.created != updated.created {
+            return Err(KinforgeError::Validation("Task identity and creation time cannot change".into()));
+        }
+        if updated.description.trim().is_empty() {
+            return Err(KinforgeError::Validation("Research task description is required".into()));
+        }
+        if original != &updated { self.recovery_snapshot()?; }
+        self.db.atomic(|| {
+            if self.db.get_task(&original.id)? != *original {
+                return Err(KinforgeError::Validation("Task changed since editing began. Reopen and review both versions.".into()));
+            }
+            if original != &updated {
+                updated.touch();
+                self.db.update_task(&updated)?;
+            }
+            Ok(updated)
+        })
     }
 
     pub fn delete_task(&self, id: &TaskId) -> KinforgeResult<()> {

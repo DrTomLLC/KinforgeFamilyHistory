@@ -2190,3 +2190,34 @@ fn original_survives_source_file_removal_snapshot_and_restore() {
     assert_eq!(b.list_media_links_for_media(&media.id).unwrap()[0].entity_id, source.id.as_str());
     assert_eq!(b.list_original_info().unwrap()[0].size_bytes, bytes.len() as u64);
 }
+
+
+#[test]
+fn checked_evidence_and_task_edits_preserve_existing_records() {
+    use kinforge_core::models::ConfidenceLevel;
+    let a = app();
+    let person = a.add_person(Some("Research"), Some("Subject"), Sex::Unknown, None).unwrap();
+    let event = a.add_event(person.id.clone(), EventType::Birth, None, None, None).unwrap();
+    let source = a.add_source("Register", None, None, None, None, None).unwrap();
+    let mut updated = source.clone();
+    updated.notes = Some("Diplomatic transcription".into());
+    a.update_source_checked(&source, updated.clone()).unwrap();
+    let mut stale = source.clone();
+    stale.notes = Some("Old interpretation".into());
+    assert!(a.update_source_checked(&source, stale).is_err());
+    assert_eq!(a.get_source(&source.id).unwrap(), updated);
+    let citation = a.add_citation(source.id.clone(), event.id.clone(), Some("folio 150"), ConfidenceLevel::Primary, None).unwrap();
+    let mut revised = citation.clone();
+    revised.notes = Some("Contradictory maternal name".into());
+    a.update_citation_checked(&citation, revised.clone()).unwrap();
+    assert!(a.update_citation_checked(&citation, citation.clone()).is_err());
+    assert_eq!(a.get_citation(&citation.id).unwrap(), revised);
+    let task = a.add_task("Compare original register", Some(person.id.clone()), TaskPriority::High, None).unwrap();
+    let mut revised = task.clone();
+    revised.notes = Some("Preserve both readings".into());
+    let saved = a.update_task_checked(&task, revised).unwrap();
+    assert!(a.update_task_checked(&task, task.clone()).is_err());
+    assert_eq!(a.get_task(&task.id).unwrap(), saved);
+    assert!(a.add_task("  ", None, TaskPriority::Low, None).is_err());
+}
+

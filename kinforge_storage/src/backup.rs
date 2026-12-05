@@ -292,3 +292,31 @@ mod destination_safety_tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+
+#[cfg(test)]
+mod managed_original_tests {
+    use super::*;
+    use kinforge_core::models::{Media, MediaType};
+    use crate::originals::ManagedOriginal;
+    #[test]
+    fn corrupt_original_prevents_snapshot_publication() {
+        let dir = std::env::temp_dir().join(format!("kf-corrupt-original-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(dir.clone());
+        let dbpath = dir.join("live.db");
+        let db = crate::Database::open(&dbpath).unwrap();
+        let media = Media::new("Test", MediaType::Document);
+        db.insert_media(&media).unwrap();
+        db.insert_original(&ManagedOriginal::new(media.id.clone(), "test.bin".into(), vec![1,2,3]).unwrap()).unwrap();
+        drop(db);
+        let raw = Connection::open(&dbpath).unwrap();
+        raw.execute("UPDATE managed_originals SET data=?1", rusqlite::params![vec![4u8,5,6]]).unwrap();
+        drop(raw);
+        let output = dir.join("backup.db");
+        assert!(snapshot_file(&dbpath, &output).is_err());
+        assert!(!output.exists());
+    }
+}
