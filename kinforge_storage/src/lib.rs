@@ -3,3 +3,4 @@ mod migrations;
 pub mod repository;
 
 pub use repository::{Database, DatabaseStats, FtsResult};
+pub mod originals;

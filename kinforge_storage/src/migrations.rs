@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -62,6 +62,10 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
         tx.execute("INSERT INTO schema_version (version) VALUES (5)", [])?;
     }
 
+    if version < 6 {
+        tx.execute_batch(MIGRATION_6)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (6)", [])?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -185,6 +189,14 @@ CREATE INDEX IF NOT EXISTS idx_tasks_person_id ON research_tasks(person_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON research_tasks(status);
 ";
 
+
+const MIGRATION_6: &str = "
+CREATE TABLE managed_originals (
+    media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    sha256 TEXT NOT NULL CHECK(length(sha256) = 64),
+    data BLOB NOT NULL CHECK(length(data) <= 33554432)
+);";
 
 #[cfg(test)]
 mod safety_tests {

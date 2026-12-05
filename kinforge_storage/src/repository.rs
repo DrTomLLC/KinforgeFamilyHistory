@@ -1270,6 +1270,45 @@ impl Database {
         })
     }
 
+    /// Store one immutable original per media record. No in-place replacement.
+    pub fn insert_original(&self, original: &crate::originals::ManagedOriginal) -> KinforgeResult<()> {
+        original.verify()?;
+        self.conn.execute("INSERT INTO managed_originals(media_id, filename, sha256, data) VALUES(?1,?2,?3,?4)",
+            params![original.media_id.as_str(), original.filename, original.sha256, original.bytes])
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn list_original_info(&self) -> KinforgeResult<Vec<crate::originals::OriginalInfo>> {
+        let mut stmt = self.conn.prepare("SELECT media_id, filename, sha256, length(data) FROM managed_originals ORDER BY media_id")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, u64>(3)?))
+        }).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        rows.map(|row| {
+            let (id, filename, sha256, size_bytes) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            let media_id = MediaId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Ok(crate::originals::OriginalInfo { media_id, filename, sha256, size_bytes })
+        }).collect()
+    }
+
+    pub fn get_original(&self, id: &MediaId) -> KinforgeResult<crate::originals::ManagedOriginal> {
+        let original = self.conn.query_row("SELECT filename, sha256, data FROM managed_originals WHERE media_id=?1",
+            params![id.as_str()], |row| Ok(crate::originals::ManagedOriginal {
+                media_id:id.clone(), filename:row.get(0)?, sha256:row.get(1)?, bytes:row.get(2)?
+            })).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        original.verify()?;
+        Ok(original)
+    }
+
+    pub fn list_portable_originals(&self) -> KinforgeResult<Vec<crate::originals::ManagedOriginal>> {
+        let info = self.list_original_info()?;
+        if info.iter().map(|i| i.size_bytes).sum::<u64>() > crate::originals::MAX_PORTABLE_ORIGINAL_BYTES {
+            return Err(KinforgeError::ImportExport("Managed originals exceed 128 MiB portable archive limit; use a verified SQLite backup instead".into()));
+        }
+        info.iter().map(|i| self.get_original(&i.media_id)).collect()
+    }
+
     // ── Media Links ──────────────────────────────────────────────────────────
 
     pub fn insert_media_link(&self, link: &MediaLink) -> KinforgeResult<()> {

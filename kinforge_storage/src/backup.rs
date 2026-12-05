@@ -62,6 +62,20 @@ fn verify_connection(conn: &Connection) -> KinforgeResult<()> {
     if stmt.exists([]).map_err(storage)? {
         return Err(KinforgeError::Storage("Snapshot has foreign key violations".into()));
     }
+    if crate::migrations::schema_version(conn).map_err(storage)? >= 6 {
+        use kinforge_core::models::MediaId;
+        let mut stmt = conn.prepare("SELECT media_id,filename,sha256,data FROM managed_originals").map_err(storage)?;
+        let mut rows = stmt.query([]).map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            let id: String = row.get(0).map_err(storage)?;
+            let original = crate::originals::ManagedOriginal {
+                media_id: MediaId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?,
+                filename: row.get(1).map_err(storage)?, sha256: row.get(2).map_err(storage)?,
+                bytes: row.get(3).map_err(storage)?,
+            };
+            original.verify()?;
+        }
+    }
     Ok(())
 }
 
