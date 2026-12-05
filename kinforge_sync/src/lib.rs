@@ -497,4 +497,27 @@ mod tests {
         assert!(backend.pull(other.database()).is_err());
         assert!(other.database().list_media().unwrap().is_empty());
     }
+
+    #[test]
+    fn independent_claims_transfer_and_divergent_assessment_is_atomic() {
+        use kinforge_core::models::*;
+        let src=app();
+        let p=src.add_person(Some("Subject"),None,Sex::Unknown,None).unwrap();
+        let source=src.add_source("Register",None,None,None,None,None).unwrap();
+        let mut c=EvidenceClaim::new(p.id.clone(),source.id.clone());
+        c.field="Mother".into();c.proposed_value="Reading A".into();
+        src.create_claim(c.clone()).unwrap();
+        let dir=temp_sync_dir();let backend=FileSyncBackend::new(dir.to_path_buf());
+        assert_eq!(backend.push(src.database()).unwrap().records_pushed,3);
+        let dst=app();
+        assert_eq!(backend.pull(dst.database()).unwrap().records_pulled,3);
+        assert_eq!(dst.list_claims().unwrap(),vec![c.clone()]);
+        let mut revised=c.clone();revised.status=ClaimStatus::Rejected;revised.rationale=Some("Conflicting original record".into());
+        src.update_claim_checked(&c,revised).unwrap();
+        src.add_person(Some("New"),None,Sex::Unknown,None).unwrap();
+        backend.push(src.database()).unwrap();
+        assert!(backend.pull(dst.database()).is_err());
+        assert_eq!(dst.list_claims().unwrap(),vec![c]);
+        assert_eq!(dst.list_people().unwrap().len(),1);
+    }
 }

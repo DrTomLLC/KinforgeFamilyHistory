@@ -63,6 +63,10 @@ enum Commands {
     #[command(subcommand)]
     Source(SourceCommands),
 
+    /// Manage independent source-backed evidence claims
+    #[command(subcommand)]
+    Claim(commands::claim::ClaimCommands),
+
     /// Manage citations (links between events and sources)
     #[command(subcommand)]
     Citation(CitationCommands),
@@ -138,7 +142,7 @@ fn main() -> Result<()> {
 
     // Handle the Config meta-command before opening DB (does not require DB access)
     if let Commands::Config(cmd) = cli.command {
-        return commands::config::handle(cmd, &config);
+        return commands::config::handle(cmd, &config, cli.config.as_deref());
     }
 
     if let Commands::Backup(BackupCommands::Restore { backup, output }) = &cli.command {
@@ -154,6 +158,7 @@ fn main() -> Result<()> {
         Commands::Place(cmd) => commands::place::handle(cmd, &app)?,
         Commands::Source(cmd) => commands::source::handle(cmd, &app)?,
         Commands::Citation(cmd) => commands::citation::handle(cmd, &app)?,
+        Commands::Claim(cmd) => commands::claim::handle(cmd,&app)?,
         Commands::Report(cmd) => commands::report::handle(cmd, &app)?,
         Commands::Export(cmd) => commands::export::handle(cmd, &app)?,
         Commands::Import(cmd) => commands::import::handle(cmd, &app)?,
