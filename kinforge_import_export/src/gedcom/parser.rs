@@ -51,10 +51,12 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
 
     // Resolve explicit reciprocal links and pedigree before creating any family edges.
     let pedigrees = resolve_pedigrees(&records, &person_map)?;
+    let (adoptions, adoption_events) = resolve_adoptions(&records, &person_map, &pedigrees)?;
+    insert_pending_events(db, adoption_events, &source_map, &mut stats)?;
     // Pass 3: family records → relationships
     for rec in &records {
         if rec.tag == "FAM" {
-            let rels = parse_family_record(rec, &person_map, &pedigrees)?;
+            let rels = parse_family_record(rec, &person_map, &pedigrees, &adoptions)?;
             let partners = rels.iter().find(|r| r.rel_type == RelationshipType::Spouse)
                 .map(|r| (r.person1_id.clone(), r.person2_id.clone()));
             for rel in rels {
@@ -106,6 +108,9 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
     let mut saw_head = false;
     let mut saw_trailer = false;
     let mut previous_level = 0u8;
+    let mut header_section = String::new();
+    let mut header_version = None;
+    let mut header_charset = None;
 
     for raw in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
         let line_str = raw.trim_start();
@@ -147,6 +152,21 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
                 tag,
                 lines: Vec::new(),
             });
+        } else if current.is_none() && records.is_empty() {
+            // HEAD.SOUR.VERS is the producing application version, not GEDCOM's.
+            if gl.level == 1 { header_section = gl.tag.clone(); }
+            if gl.level == 2 && header_section == "GEDC" && gl.tag == "VERS" {
+                let version = gl.value.as_deref().unwrap_or_default().trim();
+                if !matches!(version,"5.5"|"5.5.1") || header_version.replace(version.to_owned()).is_some() {
+                    return Err(KinforgeError::ImportExport(format!("Unsupported or repeated GEDCOM version {version:?}; expected 5.5 or 5.5.1")));
+                }
+            }
+            if gl.level == 1 && gl.tag == "CHAR" {
+                let charset = gl.value.as_deref().unwrap_or_default().trim().to_ascii_uppercase();
+                if !matches!(charset.as_str(),"UTF-8"|"ASCII") || header_charset.replace(charset.clone()).is_some() {
+                    return Err(KinforgeError::ImportExport(format!("Unsupported or repeated GEDCOM character encoding {charset:?}; convert to UTF-8 first")));
+                }
+            }
         } else if let Some(ref mut rec) = current {
             rec.lines.push(GedcomLine {
                 level: gl.level,
@@ -612,18 +632,71 @@ fn resolve_pedigrees(records: &[GedcomRecord], people: &HashMap<String, PersonId
                 if kind.replace(next).is_some() { return Err(KinforgeError::ImportExport("Repeated PEDI classification".into())); }
             }
             let key = (xref, person.clone());
-            let kind = kind.unwrap_or(RelationshipType::ParentChild);
-            if let Some(previous) = result.insert(key, kind.clone()) {
-                if previous != kind { return Err(KinforgeError::ImportExport("Conflicting child pedigree classifications".into())); }
+            if let Some(kind) = kind {
+                if let Some(previous) = result.insert(key, kind.clone()) {
+                    if previous != kind { return Err(KinforgeError::ImportExport("Conflicting child pedigree classifications".into())); }
+                }
             }
         }
-        // Parent-specific adoption has a distinct meaning and cannot be inferred
-        // from a family-wide classification. Fail closed until modeled explicitly.
-        if rec.lines.iter().any(|l| l.level == 1 && l.tag == "ADOP") {
-            return Err(KinforgeError::ImportExport("Adoption event requires parent-specific import support; original file not imported".into()));
-        }
+
     }
     Ok(result)
+}
+
+type AdoptionParents = HashMap<(String, PersonId), Vec<PersonId>>;
+
+fn resolve_adoptions(records: &[GedcomRecord], people: &HashMap<String, PersonId>, pedigrees: &Pedigrees) -> KinforgeResult<(AdoptionParents, Vec<PendingEvent>)> {
+    let families: HashMap<_,_> = records.iter().filter(|r| r.tag == "FAM").map(|r| (r.xref_id.as_str(), r)).collect();
+    let mut adoptions = HashMap::<(String, PersonId), Vec<PersonId>>::new();
+    let mut events = Vec::new();
+    for rec in records.iter().filter(|r| r.tag == "INDI") {
+        let child = people.get(&rec.xref_id).ok_or_else(|| KinforgeError::ImportExport("Missing individual mapping".into()))?;
+        for (i, _) in rec.lines.iter().enumerate().filter(|(_, l)| l.level == 1 && l.tag == "ADOP") {
+            let end = rec.lines.iter().enumerate().skip(i+1).find(|(_,l)| l.level <= 1).map(|(j,_)| j).unwrap_or(rec.lines.len());
+            let sub = &rec.lines[i+1..end];
+            let mut pending = parse_event_sublines(EventType::Adoption, child.clone(), sub)?;
+            let links: Vec<_> = sub.iter().enumerate().filter(|(_,l)| l.level == 2 && l.tag == "FAMC").collect();
+            if links.len() > 1 { return Err(KinforgeError::ImportExport("Adoption contains multiple family pointers".into())); }
+            if let Some((j, link)) = links.first() {
+                let xref = extract_xref(link.value.as_deref()).ok_or_else(|| KinforgeError::ImportExport("Invalid adoption family pointer".into()))?;
+                let family = families.get(xref.as_str()).ok_or_else(|| KinforgeError::ImportExport(format!("Unresolved adoption family {xref}")))?;
+                if !family.lines.iter().any(|l| l.level == 1 && l.tag == "CHIL" && extract_xref(l.value.as_deref()).as_deref() == Some(rec.xref_id.as_str())) {
+                    return Err(KinforgeError::ImportExport("Adoption family does not list the child".into()));
+                }
+                let selectors: Vec<_> = sub.iter().skip(*j+1).take_while(|l| l.level > 2).filter(|l| l.level == 3 && l.tag == "ADOP").collect();
+                if selectors.len() > 1 { return Err(KinforgeError::ImportExport("Multiple adoption parent selectors".into())); }
+                let roles: Vec<&str> = match selectors.first().and_then(|l| l.value.as_deref()).map(str::trim) {
+                    Some("HUSB") => vec!["HUSB"],
+                    Some("WIFE") => vec!["WIFE"],
+                    Some("BOTH") => vec!["HUSB","WIFE"],
+                    None if selectors.is_empty() => {
+                        let slots: Vec<_> = family.lines.iter().filter(|l| l.level == 1 && matches!(l.tag.as_str(),"HUSB"|"WIFE")).map(|l|l.tag.as_str()).collect();
+                        if slots.len() != 1 { return Err(KinforgeError::ImportExport("Ambiguous adoption parent; explicit selector required".into())); }
+                        slots
+                    }
+                    _ => return Err(KinforgeError::ImportExport("Unsupported adoption parent selector".into())),
+                };
+                let mut selected = Vec::new();
+                for role in roles {
+                    let slots: Vec<_> = family.lines.iter().filter(|l| l.level == 1 && l.tag == role).collect();
+                    if slots.len() != 1 { return Err(KinforgeError::ImportExport(format!("Adoption requires one {role} pointer"))); }
+                    let parent = resolve_family_person(slots[0], people)?;
+                    if parent == *child || selected.contains(&parent) { return Err(KinforgeError::ImportExport("Repeated adoption participant".into())); }
+                    selected.push(parent);
+                }
+                let key = (xref, child.clone());
+                if pedigrees.get(&key).is_some_and(|kind| *kind != RelationshipType::AdoptiveParent) {
+                    return Err(KinforgeError::ImportExport("Adoption contradicts explicit family pedigree".into()));
+                }
+                pending.event.partner_id = selected.first().cloned();
+                pending.event.additional_parent_id = selected.get(1).cloned();
+                let known = adoptions.entry(key).or_default();
+                for parent in selected { if !known.contains(&parent) { known.push(parent); } }
+            }
+            events.push(pending);
+        }
+    }
+    Ok((adoptions, events))
 }
 
 fn insert_pending_events(db: &Database, events: Vec<PendingEvent>, source_map: &HashMap<String, SourceId>, stats: &mut ImportStats) -> KinforgeResult<()> {
@@ -661,6 +734,7 @@ fn parse_family_record(
     rec: &GedcomRecord,
     person_map: &HashMap<String, PersonId>,
     pedigrees: &Pedigrees,
+    adoptions: &AdoptionParents,
 ) -> KinforgeResult<Vec<Relationship>> {
     let mut husb: Option<PersonId> = None;
     let mut wife: Option<PersonId> = None;
@@ -709,8 +783,13 @@ fn parse_family_record(
         .collect();
     for child_id in &children {
         for parent_id in &parents {
+            let key = (rec.xref_id.clone(), child_id.clone());
+            let kind = if let Some(selected) = adoptions.get(&key) {
+                if !selected.contains(parent_id) { continue; }
+                RelationshipType::AdoptiveParent
+            } else { pedigrees.get(&key).cloned().unwrap_or(RelationshipType::ParentChild) };
             rels.push(Relationship::new(
-                pedigrees.get(&(rec.xref_id.clone(), child_id.clone())).cloned().unwrap_or(RelationshipType::ParentChild),
+                kind,
                 (*parent_id).clone(),
                 child_id.clone(),
             ));
@@ -982,6 +1061,85 @@ mod safety_tests {
         assert!(std::str::from_utf8(&archive).unwrap().contains("1.3.0"));
         let archived = Database::open_in_memory().unwrap();
         crate::import_json(&archived, &mut archive.as_slice()).unwrap(); check(&archived);
+    }
+
+    #[test]
+    fn explicit_adoption_preserves_selected_parents_and_one_event() {
+        for (selector, expected) in [("HUSB", vec!["Adoptive Father"]), ("WIFE", vec!["Adoptive Mother"]), ("BOTH", vec!["Adoptive Father","Adoptive Mother"])] {
+            let data = format!(concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Adoptive /Father/\n1 SEX M\n",
+                "0 @I2@ INDI\n1 NAME Adoptive /Mother/\n1 SEX F\n0 @I3@ INDI\n1 NAME Adopted /Child/\n1 FAMC @F1@\n",
+                "1 ADOP\n2 DATE 10 DEC 1837\n2 PLAC Kork\n2 NOTE Adoption decree\n2 SOUR @S1@\n3 PAGE 42\n2 FAMC @F1@\n3 ADOP {}\n",
+                "0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 CHIL @I3@\n0 @S1@ SOUR\n1 TITL Court record\n0 TRLR\n"),selector);
+            let db = Database::open_in_memory().unwrap();
+            import_gedcom(&data,&db).unwrap();
+            let verify = |db: &Database| {
+                let people = db.list_people().unwrap();
+                let id = |name: &str| people.iter().find(|p|p.display_name()==name).unwrap().id.clone();
+                let child=id("Adopted Child");
+                let relationships=db.list_all_relationships().unwrap();
+                assert!(!relationships.iter().any(|r| r.rel_type==RelationshipType::ParentChild));
+                let mut parents:Vec<_>=relationships.iter().filter(|r|r.rel_type==RelationshipType::AdoptiveParent && r.person2_id==child).map(|r|db.get_person(&r.person1_id).unwrap().display_name()).collect();
+                parents.sort();
+                assert_eq!(parents,expected);
+                let events=db.list_all_events().unwrap();
+                assert_eq!(events.len(),1);
+                let event=&events[0];
+                assert_eq!(event.event_type,EventType::Adoption);
+                assert_eq!(event.person_id,child);
+                assert_eq!(event.date,Some(EventDate::Exact(NaiveDate::from_ymd_opt(1837,12,10).unwrap())));
+                assert_eq!(event.notes.as_deref(),Some("Adoption decree"));
+                assert_eq!(db.get_place(event.place_id.as_ref().unwrap()).unwrap().name,"Kork");
+                let citations=db.list_citations_for_event(&event.id).unwrap();
+                assert_eq!(citations.len(),1);
+                assert_eq!(citations[0].page.as_deref(),Some("42"));
+                assert_eq!(db.get_source(&citations[0].source_id).unwrap().title,"Court record");
+                for name in &expected {
+                    let parent=id(name);
+                    assert_eq!(db.list_events_for_person(&parent).unwrap()[0].id,event.id);
+                    assert!(db.delete_person(&parent).is_err());
+                }
+                assert!(db.delete_person(&child).is_err());
+            };
+            verify(&db);
+            let mut gedcom=Vec::new();
+            super::super::export_gedcom(&db,&mut gedcom).unwrap();
+            let text=std::str::from_utf8(&gedcom).unwrap();
+            assert_eq!(text.lines().filter(|l| *l=="1 ADOP").count(),1);
+            let restored=Database::open_in_memory().unwrap();
+            import_gedcom(text,&restored).unwrap();
+            verify(&restored);
+            let mut archive=Vec::new();
+            crate::export_json(&db,&mut archive).unwrap();
+            let restored=Database::open_in_memory().unwrap();
+            crate::import_json(&restored,&mut archive.as_slice()).unwrap();
+            verify(&restored);
+        }
+    }
+
+    #[test]
+    fn version_and_character_encoding_are_checked_in_the_correct_header_scope() {
+        for (version,charset) in [("5.5","ASCII"),("5.5.1","UTF-8")] {
+            let data=format!("0 HEAD\n1 SOUR OtherApp\n2 VERS 9.8.7\n1 GEDC\n2 VERS {}\n1 CHAR {}\n0 @I1@ INDI\n1 NAME Test /Person/\n0 TRLR\n",version,charset);
+            let db=Database::open_in_memory().unwrap();
+            import_gedcom(&data,&db).unwrap();
+            assert_eq!(db.list_people().unwrap().len(),1);
+        }
+        for (version,charset) in [("7.0","UTF-8"),("5.5.1","ANSEL"),("5.5.1","UNICODE"),("4.0","ASCII")] {
+            let data=format!("0 HEAD\n1 GEDC\n2 VERS {}\n1 CHAR {}\n0 @I1@ INDI\n1 NAME Test /Person/\n0 TRLR\n",version,charset);
+            let db=Database::open_in_memory().unwrap();
+            assert!(import_gedcom(&data,&db).is_err());
+            assert!(db.list_people().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn adoption_conflicts_and_missing_parent_references_roll_back() {
+        for (pedigree,selector) in [("birth","HUSB"),("foster","HUSB"),("adopted","BOTH"),("adopted","INVALID")] {
+            let data=format!("0 HEAD\n0 @I1@ INDI\n0 @I2@ INDI\n1 FAMC @F1@\n2 PEDI {}\n1 ADOP\n2 FAMC @F1@\n3 ADOP {}\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @I2@\n0 TRLR\n",pedigree,selector);
+            let db=Database::open_in_memory().unwrap();
+            assert!(import_gedcom(&data,&db).is_err());
+            assert!(db.list_people().unwrap().is_empty());
+        }
     }
 
     #[test]

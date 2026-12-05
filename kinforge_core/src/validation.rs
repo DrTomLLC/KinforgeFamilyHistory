@@ -16,8 +16,13 @@ pub fn validate_person(person: &Person) -> KinforgeResult<()> {
 /// Validate an `Event` before storage.
 pub fn validate_event(event: &Event) -> KinforgeResult<()> {
     if let Some(partner) = &event.partner_id {
-        if partner == &event.person_id || !matches!(event.event_type, EventType::Marriage | EventType::Divorce) {
-            return Err(KinforgeError::Validation("Joint events require distinct participants and a marriage or divorce type".into()));
+        if partner == &event.person_id || !matches!(event.event_type, EventType::Marriage | EventType::Divorce | EventType::Adoption) {
+            return Err(KinforgeError::Validation("Joint events require distinct participants and a marriage, divorce or adoption type".into()));
+        }
+    }
+    if let Some(parent) = &event.additional_parent_id {
+        if event.event_type != EventType::Adoption || event.partner_id.is_none() || event.partner_id.as_ref() == Some(parent) || parent == &event.person_id {
+            return Err(KinforgeError::Validation("Second adoptive parent requires an adoption with three distinct participants".into()));
         }
     }
     if let Some(EventDate::Verbatim(value)) = &event.date {

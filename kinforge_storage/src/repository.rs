@@ -421,8 +421,8 @@ impl Database {
         let (date_kind, date_val, date_val2) = decompose_date(&event.date);
         self.conn
             .execute(
-                "INSERT INTO events (id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO events (id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     event.id.as_str(),
                     event.person_id.as_str(),
@@ -433,6 +433,7 @@ impl Database {
                     event.place_id.as_ref().map(|p| p.as_str()),
                     event.notes,
                     event.partner_id.as_ref().map(|p| p.as_str()),
+                    event.additional_parent_id.as_ref().map(|p| p.as_str()),
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -446,7 +447,7 @@ impl Database {
             .conn
             .execute(
                 "UPDATE events SET event_type = ?2, date_kind = ?3, date_value = ?4,
-                 date_value2 = ?5, place_id = ?6, notes = ?7, partner_id = ?8 WHERE id = ?1",
+                 date_value2 = ?5, place_id = ?6, notes = ?7, partner_id = ?8, additional_parent_id = ?9 WHERE id = ?1",
                 params![
                     event.id.as_str(),
                     event.event_type.to_string(),
@@ -456,6 +457,7 @@ impl Database {
                     event.place_id.as_ref().map(|p| p.as_str()),
                     event.notes,
                     event.partner_id.as_ref().map(|p| p.as_str()),
+                    event.additional_parent_id.as_ref().map(|p| p.as_str()),
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -471,7 +473,7 @@ impl Database {
     pub fn get_event(&self, id: &EventId) -> KinforgeResult<Event> {
         self.conn
             .query_row(
-                "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id
+                "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id
                  FROM events WHERE id = ?1",
                 params![id.as_str()],
                 row_to_event,
@@ -489,8 +491,8 @@ impl Database {
     pub fn list_events_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Event>> {
         fetch_event_rows(
             &self.conn,
-            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id
-             FROM events WHERE person_id = ?1 OR partner_id = ?1 ORDER BY rowid",
+            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id
+             FROM events WHERE person_id = ?1 OR partner_id = ?1 OR additional_parent_id = ?1 ORDER BY rowid",
             Some(&person_id.as_str()),
         )
         .map_err(|e| KinforgeError::Storage(e.to_string()))?
@@ -502,7 +504,7 @@ impl Database {
     pub fn list_all_events(&self) -> KinforgeResult<Vec<Event>> {
         fetch_event_rows(
             &self.conn,
-            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id
+            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id
              FROM events ORDER BY rowid",
             None,
         )
@@ -1082,8 +1084,9 @@ impl Database {
         self.conn
             .execute(
                 "UPDATE events SET person_id = CASE WHEN person_id = ?1 THEN ?2 ELSE person_id END,
-                 partner_id = CASE WHEN partner_id = ?1 THEN ?2 ELSE partner_id END
-                 WHERE person_id = ?1 OR partner_id = ?1",
+                 partner_id = CASE WHEN partner_id = ?1 THEN ?2 ELSE partner_id END,
+                 additional_parent_id = CASE WHEN additional_parent_id = ?1 THEN ?2 ELSE additional_parent_id END
+                 WHERE person_id = ?1 OR partner_id = ?1 OR additional_parent_id = ?1",
                 params![from.as_str(), to.as_str()],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))
@@ -1617,6 +1620,7 @@ type EventRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 // ── Standalone query helpers (stmt fully scoped inside each fn) ───────────────
@@ -1710,11 +1714,12 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
         row.get(6)?,
         row.get(7)?,
         row.get(8)?,
+        row.get(9)?,
     ))
 }
 
 fn assemble_event(
-    (id_str, pid_str, et_str, dk, dv, dv2, place_str, notes, partner_str): EventRow,
+    (id_str, pid_str, et_str, dk, dv, dv2, place_str, notes, partner_str, additional_parent_str): EventRow,
 ) -> KinforgeResult<Event> {
     let eid = EventId::from_str(&id_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let pid = PersonId::from_str(&pid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -1731,6 +1736,8 @@ fn assemble_event(
         id: eid,
         person_id: pid,
         partner_id: partner_str.as_deref().map(PersonId::from_str).transpose()
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?,
+        additional_parent_id: additional_parent_str.as_deref().map(PersonId::from_str).transpose()
             .map_err(|e| KinforgeError::Storage(e.to_string()))?,
         event_type,
         date,

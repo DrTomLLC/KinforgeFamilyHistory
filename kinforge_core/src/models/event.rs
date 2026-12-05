@@ -14,6 +14,9 @@ pub struct Event {
     /// Second participant in a documented joint marriage or divorce event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner_id: Option<PersonId>,
+    /// Second identified adoptive parent when the adoption involves both parents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_parent_id: Option<PersonId>,
     pub date: Option<EventDate>,
     pub place_id: Option<PlaceId>,
     pub notes: Option<String>,
@@ -26,6 +29,7 @@ impl Event {
             event_type,
             person_id,
             partner_id: None,
+            additional_parent_id: None,
             date: None,
             place_id: None,
             notes: None,
@@ -39,6 +43,7 @@ pub enum EventType {
     Death,
     Marriage,
     Divorce,
+    Adoption,
     Burial,
     Baptism,
     Residence,
@@ -59,6 +64,7 @@ impl fmt::Display for EventType {
             EventType::Death => write!(f, "Death"),
             EventType::Marriage => write!(f, "Marriage"),
             EventType::Divorce => write!(f, "Divorce"),
+            EventType::Adoption => write!(f, "Adoption"),
             EventType::Burial => write!(f, "Burial"),
             EventType::Baptism => write!(f, "Baptism"),
             EventType::Residence => write!(f, "Residence"),
@@ -83,6 +89,7 @@ impl std::str::FromStr for EventType {
             "death" | "deat" => EventType::Death,
             "marriage" | "marr" => EventType::Marriage,
             "divorce" | "div" => EventType::Divorce,
+            "adoption" | "adop" => EventType::Adoption,
             "burial" | "buri" => EventType::Burial,
             "baptism" | "bapt" | "chr" => EventType::Baptism,
             "residence" | "resi" => EventType::Residence,

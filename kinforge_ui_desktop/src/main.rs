@@ -1023,10 +1023,10 @@ impl KinforgeApp {
                             for ev in &self.person_events.clone() {
                                 let type_col = event_type_color(&ev.event_type);
                                 ui.label(
-                                    egui::RichText::new(if let Some(partner) = &ev.partner_id {
-                                        let other = if ev.person_id == *pid { partner } else { &ev.person_id };
-                                        format!("{} with {}", ev.event_type, self.person_label(other))
-                                    } else { ev.event_type.to_string() })
+                                    egui::RichText::new({
+                                        let others = std::iter::once(&ev.person_id).chain(ev.partner_id.iter()).chain(ev.additional_parent_id.iter()).filter(|id| *id != pid).map(|id| self.person_label(id)).collect::<Vec<_>>();
+                                        if others.is_empty() { ev.event_type.to_string() } else { format!("{} with {}",ev.event_type,others.join(" and ")) }
+                                    })
                                         .color(type_col),
                                 );
                                 let date_str = ev
@@ -1427,6 +1427,7 @@ impl KinforgeApp {
                                             Some(partner) => format!("{} and {}", name, self.people.iter().find(|p| &p.id == partner).map(|p| p.display_name()).unwrap_or_else(|| partner.to_string())),
                                             None => name,
                                         };
+                                        let name = if let Some(parent) = &event.additional_parent_id { format!("{} and {}",name,self.people.iter().find(|p| &p.id == parent).map(|p|p.display_name()).unwrap_or_else(||parent.to_string())) } else { name };
                                         ui.label(format!("{} — {}", name, event.event_type));
                                     }
                                     Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
@@ -1693,7 +1694,7 @@ impl KinforgeApp {
                 match app.get_event(&event_id) {
                     Ok(event) => {
                         let mut names = self.person_label(&event.person_id);
-                        if let Some(partner) = &event.partner_id { names.push_str(&format!(" and {}", self.person_label(partner))); }
+                        for participant in event.partner_id.iter().chain(event.additional_parent_id.iter()) { names.push_str(&format!(" and {}", self.person_label(participant))); }
                         ui.label(format!("{} — {}", names, event.event_type));
                     }
                     Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); return; }

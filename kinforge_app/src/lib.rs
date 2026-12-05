@@ -682,7 +682,7 @@ impl Application {
     }
 
     pub fn update_event_checked(&self, original: &Event, updated: Event) -> KinforgeResult<Event> {
-        if original.id != updated.id || original.person_id != updated.person_id || original.partner_id != updated.partner_id {
+        if original.id != updated.id || original.person_id != updated.person_id || original.partner_id != updated.partner_id || original.additional_parent_id != updated.additional_parent_id {
             return Err(KinforgeError::Validation("Event editor cannot change event or person identity".into()));
         }
         validation::validate_event(&updated)?;

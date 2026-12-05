@@ -34,6 +34,8 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     // Build family records and reciprocal INDI pointers from the same plan.
     let mut family_bytes = Vec::new();
     let joint_events: Vec<_> = db.list_all_events()?.into_iter().filter(|e| e.partner_id.is_some()).collect();
+    let mut adoption_links: HashMap<EventId, (usize, &'static str)> = HashMap::new();
+    let mut adoptive_family: HashMap<(PersonId,PersonId), (usize, &'static str)> = HashMap::new();
     let mut emitted_joint = HashSet::new();
     let mut family_links: HashMap<PersonId, Vec<(usize, Option<&'static str>)>> = HashMap::new();
     {
@@ -64,16 +66,38 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         family_links.entry(husb.clone()).or_default().push((fam_counter, None));
         family_links.entry(wife.clone()).or_default().push((fam_counter, None));
         for event in &joint_events {
-            if (event.person_id == *husb && event.partner_id.as_ref() == Some(wife)) || (event.person_id == *wife && event.partner_id.as_ref() == Some(husb)) {
+            if event.event_type != EventType::Adoption && ((event.person_id == *husb && event.partner_id.as_ref() == Some(wife)) || (event.person_id == *wife && event.partner_id.as_ref() == Some(husb))) {
                 write_event(writer, db, &source_gid, event)?;
                 emitted_joint.insert(event.id.clone());
             }
+        }
+        // A two-parent adoption is one event with two explicit parent edges.
+        let mut adopted_children = HashSet::new();
+        for event in joint_events.iter().filter(|e| e.event_type == EventType::Adoption && e.additional_parent_id.is_some()) {
+            let matches_pair = (event.partner_id.as_ref() == Some(husb) && event.additional_parent_id.as_ref() == Some(wife))
+                || (event.partner_id.as_ref() == Some(wife) && event.additional_parent_id.as_ref() == Some(husb));
+            if !matches_pair { continue; }
+            for parent in [husb,wife] {
+                if !all_rels.iter().any(|r| r.rel_type == RelationshipType::AdoptiveParent && r.person1_id == *parent && r.person2_id == event.person_id) {
+                    return Err(KinforgeError::ImportExport("Adoption event is missing an explicit adoptive relationship".into()));
+                }
+                if adoptive_family.get(&(parent.clone(),event.person_id.clone())).is_some_and(|(family,_)| *family != fam_counter) {
+                    return Err(KinforgeError::ImportExport("Overlapping adoptive families cannot be represented unambiguously".into()));
+                }
+            }
+            if adopted_children.insert(event.person_id.clone()) {
+                writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &event.person_id)?)?;
+                family_links.entry(event.person_id.clone()).or_default().push((fam_counter, Some("adopted")));
+                adoptive_family.insert((husb.clone(),event.person_id.clone()),(fam_counter,"HUSB"));
+                adoptive_family.insert((wife.clone(),event.person_id.clone()),(fam_counter,"WIFE"));
+            }
+            adoption_links.insert(event.id.clone(),(fam_counter,"BOTH"));
         }
         let mut children = HashSet::new();
         for child in all_rels.iter().filter(|r| {
             r.rel_type == RelationshipType::ParentChild && r.person1_id == rel.person1_id
         }) {
-            if all_rels.iter().any(|r| {
+            if !adopted_children.contains(&child.person2_id) && all_rels.iter().any(|r| {
                 r.rel_type == RelationshipType::ParentChild
                     && r.person1_id == rel.person2_id && r.person2_id == child.person2_id
             }) && !covered.contains(&(rel.person1_id.clone(), child.person2_id.clone()))
@@ -106,6 +130,7 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     for rel in all_rels.iter().filter(|r| matches!(r.rel_type, RelationshipType::AdoptiveParent | RelationshipType::Foster)) {
         let pedigree = if rel.rel_type == RelationshipType::AdoptiveParent { "adopted" } else { "foster" };
         if !covered_nonbiological.insert((rel.person1_id.clone(), rel.person2_id.clone(), pedigree)) { continue; }
+        if rel.rel_type == RelationshipType::AdoptiveParent && adoptive_family.contains_key(&(rel.person1_id.clone(),rel.person2_id.clone())) { continue; }
         fam_counter += 1;
         writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
         let parent = db.get_person(&rel.person1_id)?;
@@ -114,7 +139,14 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &rel.person2_id)?)?;
         family_links.entry(rel.person1_id.clone()).or_default().push((fam_counter, None));
         family_links.entry(rel.person2_id.clone()).or_default().push((fam_counter, Some(pedigree)));
+        if rel.rel_type == RelationshipType::AdoptiveParent { adoptive_family.insert((rel.person1_id.clone(),rel.person2_id.clone()),(fam_counter,slot)); }
     }
+    }
+
+    for event in joint_events.iter().filter(|e| e.event_type == EventType::Adoption && e.additional_parent_id.is_none()) {
+        let parent = event.partner_id.as_ref().unwrap();
+        let link = adoptive_family.get(&(parent.clone(),event.person_id.clone())).ok_or_else(|| KinforgeError::ImportExport("Adoption event has no matching adoptive relationship".into()))?;
+        adoption_links.insert(event.id.clone(),*link);
     }
 
     // ── INDI records ──────────────────────────────────────────────────────────
@@ -150,6 +182,12 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         let events = db.list_events_for_person(&person.id)?;
         for event in &events {
             if event.partner_id.is_none() { write_event(writer, db, &source_gid, event)?; }
+            else if event.event_type == EventType::Adoption && event.person_id == person.id {
+                let (family,role) = adoption_links.get(&event.id).ok_or_else(|| KinforgeError::ImportExport("Adoption lacks a matching family".into()))?;
+                write_event(writer, db, &source_gid, event)?;
+                writeln!(writer, "2 FAMC @F{}@",family)?;
+                writeln!(writer, "3 ADOP {}",role)?;
+            }
         }
 
         if let Some(ref notes) = person.notes {
@@ -168,7 +206,7 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     }
 
     // ── SOUR records ──────────────────────────────────────────────────────────
-    if emitted_joint.len() != joint_events.len() {
+    if emitted_joint.len() + adoption_links.len() != joint_events.len() {
         return Err(KinforgeError::ImportExport("Joint event has no matching spouse relationship; refusing to omit or invent family".into()));
     }
     writer.write_all(&family_bytes)?;
@@ -269,6 +307,7 @@ fn event_type_to_gedcom_tag(et: &EventType) -> &'static str {
         EventType::Death => "DEAT",
         EventType::Marriage => "MARR",
         EventType::Divorce => "DIV",
+        EventType::Adoption => "ADOP",
         EventType::Burial => "BURI",
         EventType::Baptism => "BAPT",
         EventType::Residence => "RESI",
