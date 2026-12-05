@@ -15,6 +15,11 @@ pub fn validate_person(person: &Person) -> KinforgeResult<()> {
 
 /// Validate an `Event` before storage.
 pub fn validate_event(event: &Event) -> KinforgeResult<()> {
+    if let Some(EventDate::Verbatim(value)) = &event.date {
+        if value.trim().is_empty() || value.contains(['\r', '\n']) {
+            return Err(KinforgeError::Validation("Original date wording must be non-empty and single-line".into()));
+        }
+    }
     // EventDate::Between must have d1 ≤ d2
     if let Some(EventDate::Between(d1, d2)) = &event.date {
         if d1 > d2 {

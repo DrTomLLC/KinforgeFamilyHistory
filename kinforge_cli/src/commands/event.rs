@@ -12,10 +12,10 @@ pub enum EventCommands {
         person: String,
         #[arg(long)]
         event_type: String,
-        /// Date in YYYY-MM-DD format
+        /// Date: YYYY, YYYY-MM, YYYY-MM-DD, or an original expression with --qualifier verbatim
         #[arg(long)]
         date: Option<String>,
-        /// Date qualifier: exact (default), approximate, before, after, between
+        /// Date qualifier: exact (default), approximate, before, after, between, verbatim
         #[arg(long, default_value = "exact")]
         qualifier: String,
         /// Second date for 'between' qualifier (YYYY-MM-DD)
@@ -37,10 +37,10 @@ pub enum EventCommands {
         /// Change the event type (birth, death, marriage, etc.)
         #[arg(long)]
         event_type: Option<String>,
-        /// Date in YYYY-MM-DD format
+        /// Date: YYYY, YYYY-MM, YYYY-MM-DD, or an original expression with --qualifier verbatim
         #[arg(long)]
         date: Option<String>,
-        /// Date qualifier: exact (default), approximate, before, after, between
+        /// Date qualifier: exact (default), approximate, before, after, between, verbatim
         #[arg(long, default_value = "exact")]
         qualifier: String,
         /// Second date for 'between' qualifier (YYYY-MM-DD)
@@ -59,45 +59,60 @@ pub enum EventCommands {
     Delete { id: String },
 }
 
-/// Parse a date string and qualifier into an EventDate.
-/// Accepts YYYY-MM-DD or YYYY (year only, interpreted as Jan 1).
+/// Parse dates without inventing missing calendar precision.
 fn parse_event_date(date_str: &str, qualifier: &str, date2_str: Option<&str>) -> Result<EventDate> {
-    let normalise = |s: &str| -> String {
-        if s.len() == 4 && s.chars().all(|c| c.is_ascii_digit()) {
-            format!("{}-01-01", s)
-        } else if s.len() == 7 && s.chars().nth(4) == Some('-') {
-            format!("{}-01", s)
-        } else {
-            s.to_string()
+    let qualifier = qualifier.to_lowercase();
+    if qualifier == "verbatim" {
+        let value = date_str.trim();
+        if value.is_empty() || value.contains(['\r', '\n']) {
+            bail!("Verbatim date must be a non-empty single-line expression");
         }
+        return Ok(EventDate::Verbatim(value.to_owned()));
+    }
+    let parse = |value: &str| EventDate::parse_calendar_input(value).ok_or_else(|| {
+        anyhow::anyhow!("Invalid date '{}'. Use YYYY, YYYY-MM or YYYY-MM-DD, or --qualifier verbatim.", value)
+    });
+    let format = |date: &EventDate| match date {
+        EventDate::Exact(d) => d.format("%d %b %Y").to_string().to_uppercase(),
+        other => other.to_string(),
     };
-
-    let d1 = normalise(date_str);
-    let event_date = match qualifier.to_lowercase().as_str() {
-        "exact" | "e" => EventDate::from_parts("exact", Some(&d1), None),
-        "approximate" | "abt" | "about" | "approx" => {
-            EventDate::from_parts("approximate", Some(&d1), None)
-        }
-        "before" | "bef" | "b" => EventDate::from_parts("before", Some(&d1), None),
-        "after" | "aft" | "a" => EventDate::from_parts("after", Some(&d1), None),
-        "between" | "bet" => {
-            let d2 = date2_str
-                .map(normalise)
-                .ok_or_else(|| anyhow::anyhow!("--date2 is required for 'between' qualifier"))?;
-            EventDate::from_parts("between", Some(&d1), Some(&d2))
-        }
-        other => bail!(
-            "Unknown date qualifier '{}'. Use: exact, approximate, before, after, between",
-            other
-        ),
+    let first = parse(date_str)?;
+    if matches!(qualifier.as_str(), "between" | "bet") {
+        let second = parse(date2_str.ok_or_else(|| anyhow::anyhow!("--date2 is required for between"))?)?;
+        return match (&first, &second) {
+            (EventDate::Exact(a), EventDate::Exact(b)) if a <= b => Ok(EventDate::Between(*a, *b)),
+            (EventDate::Exact(_), EventDate::Exact(_)) => bail!("Between start date must precede end date"),
+            _ => Ok(EventDate::Verbatim(format!("BET {} AND {}", format(&first), format(&second)))),
+        };
+    }
+    let (kind, prefix) = match qualifier.as_str() {
+        "exact" | "e" => return Ok(first),
+        "approximate" | "abt" | "about" | "approx" => ("approximate", "ABT"),
+        "before" | "bef" | "b" => ("before", "BEF"),
+        "after" | "aft" | "a" => ("after", "AFT"),
+        other => bail!("Unknown date qualifier '{}'", other),
     };
+    match first {
+        EventDate::Exact(date) => EventDate::from_parts(kind, Some(&date.format("%Y-%m-%d").to_string()), None)
+            .ok_or_else(|| anyhow::anyhow!("Could not represent date")),
+        EventDate::Verbatim(value) => Ok(EventDate::Verbatim(format!("{prefix} {value}"))),
+        _ => unreachable!("Calendar input returns only exact or partial dates"),
+    }
+}
 
-    event_date.ok_or_else(|| {
-        anyhow::anyhow!(
-            "Could not parse date '{}'. Use YYYY, YYYY-MM, or YYYY-MM-DD format.",
-            date_str
-        )
-    })
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+
+    #[test]
+    fn cli_partial_and_original_dates_are_not_fabricated() {
+        assert_eq!(parse_event_date("1837", "exact", None).unwrap(), EventDate::Verbatim("1837".into()));
+        assert_eq!(parse_event_date("1837-12", "approximate", None).unwrap(), EventDate::Verbatim("ABT DEC 1837".into()));
+        assert_eq!(parse_event_date("1836", "between", Some("1838")).unwrap(), EventDate::Verbatim("BET 1836 AND 1838".into()));
+        assert_eq!(parse_event_date("@#DJULIAN@ 10 DEC 1837", "verbatim", None).unwrap(), EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into()));
+        assert!(parse_event_date("1837-02-30", "exact", None).is_err());
+        assert!(parse_event_date("1837-12-11", "between", Some("1837-12-10")).is_err());
+    }
 }
 
 pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {

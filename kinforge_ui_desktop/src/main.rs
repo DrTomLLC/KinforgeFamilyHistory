@@ -563,7 +563,7 @@ impl KinforgeApp {
                         ui.label(
                             egui::RichText::new(
                                 "Type: Birth / Death / Marriage / Census / Residence / …\n\
-                                 Date: YYYY or YYYY-MM-DD",
+                                 Date: YYYY, YYYY-MM, YYYY-MM-DD, or original date wording",
                             )
                             .small()
                             .color(egui::Color32::GRAY),
@@ -1179,16 +1179,20 @@ fn parse_date(s: &str) -> Option<EventDate> {
     if s.is_empty() {
         return None;
     }
-    // YYYY-MM-DD exact date
-    if chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok() {
-        return EventDate::from_parts("exact", Some(s), None);
+    EventDate::parse_calendar_input(s).or_else(|| Some(EventDate::Verbatim(s.to_owned())))
+}
+
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_preserves_partial_and_original_dates() {
+        assert_eq!(parse_date("1837"), Some(EventDate::Verbatim("1837".into())));
+        assert_eq!(parse_date("1837-12"), Some(EventDate::Verbatim("DEC 1837".into())));
+        assert_eq!(parse_date("before Christmas 1837"), Some(EventDate::Verbatim("before Christmas 1837".into())));
+        assert_eq!(parse_date(""), None);
     }
-    // YYYY — store as Jan 1 of that year
-    if s.len() == 4 && s.chars().all(|c| c.is_ascii_digit()) {
-        let date_str = format!("{}-01-01", s);
-        return EventDate::from_parts("exact", Some(&date_str), None);
-    }
-    None
 }
 
 fn sex_label(sex: &Sex) -> &'static str {
