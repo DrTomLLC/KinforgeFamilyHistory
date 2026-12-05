@@ -941,7 +941,11 @@ impl KinforgeApp {
                         for c in citations {
                             ui.group(|ui| {
                                 match app.get_event(&c.event_id) {
-                                    Ok(event) => { ui.label(format!("{} — {}", self.person_label(&event.person_id), event.event_type)); }
+                                    Ok(event) => {
+                                        let name = self.people.iter().find(|p| p.id == event.person_id)
+                                            .map(|p| p.display_name()).unwrap_or_else(|| event.person_id.to_string());
+                                        ui.label(format!("{} — {}", name, event.event_type));
+                                    }
                                     Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
                                 }
                                 ui.label(format!("Location: {} | {}", c.page.as_deref().unwrap_or("not recorded"), c.confidence));
