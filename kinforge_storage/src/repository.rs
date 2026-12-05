@@ -1275,9 +1275,9 @@ impl Database {
     pub fn insert_media_link(&self, link: &MediaLink) -> KinforgeResult<()> {
         self.atomic(|| {
         match link.entity_type {
-            MediaEntityType::Person => { self.get_person(&PersonId::from_str(&link.entity_id)?)?; },
-            MediaEntityType::Event => { self.get_event(&EventId::from_str(&link.entity_id)?)?; },
-            MediaEntityType::Source => { self.get_source(&SourceId::from_str(&link.entity_id)?)?; },
+            MediaEntityType::Person => { self.get_person(&PersonId::from_str(&link.entity_id).map_err(|e| KinforgeError::Validation(format!("Invalid media entity ID: {e}")))?)?; },
+            MediaEntityType::Event => { self.get_event(&EventId::from_str(&link.entity_id).map_err(|e| KinforgeError::Validation(format!("Invalid media entity ID: {e}")))?)?; },
+            MediaEntityType::Source => { self.get_source(&SourceId::from_str(&link.entity_id).map_err(|e| KinforgeError::Validation(format!("Invalid media entity ID: {e}")))?)?; },
         }
         self.conn
             .execute(
