@@ -2158,5 +2158,5 @@ fn failed_event_add_does_not_leave_orphan_place() {
     assert!(a.add_event(p.id.clone(), EventType::Birth, Some(invalid), Some("Orphan Place"), None).is_err());
     assert!(a.add_event(PersonId::new(), EventType::Birth, None, Some("Missing Person Place"), None).is_err());
     assert!(a.list_places().unwrap().is_empty());
-    assert!(a.list_all_events().unwrap().is_empty());
+    assert!(a.database().list_all_events().unwrap().is_empty());
 }
