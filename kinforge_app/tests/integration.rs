@@ -2554,3 +2554,103 @@ fn reference_upgrade_does_not_replace_original_or_permit_stale_delete(){
     assert!(a.preserve_existing_media(&m,&path).is_err());
     assert_eq!(a.database().get_original(&m.id).unwrap().bytes,b"first");
 }
+
+#[test]
+fn reviewed_merge_preserves_all_evidence_and_restores_both_identities(){
+    let dir=std::env::temp_dir().join(format!("kf-reviewed-merge-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=kinforge_config::Config{database_path:dir.join("tree.db"),backup_on_open:false,..Default::default()};
+    let a=Application::open(cfg.clone()).unwrap();
+    let from=a.add_person(Some("Johannes"),Some("Example"),Sex::Male,Some("First reading")).unwrap();
+    let to=a.add_person(Some("Johannes"),Some("Example"),Sex::Unknown,Some("Second reading")).unwrap();
+    let child=a.add_person(Some("Child"),None,Sex::Unknown,None).unwrap();
+    let source=a.add_source("Synthetic register",None,None,None,None,None).unwrap();
+    let e1=a.add_event(from.id.clone(),EventType::Birth,Some(EventDate::Verbatim("1837".into())),None,Some("First")).unwrap();
+    let e2=a.add_event(to.id.clone(),EventType::Birth,Some(EventDate::Verbatim("1838".into())),None,Some("Second")).unwrap();
+    let c1=a.add_citation(source.id.clone(),e1.id.clone(),Some("folio 1"),ConfidenceLevel::Primary,Some("First evidence")).unwrap();
+    let c2=a.add_citation(source.id.clone(),e2.id.clone(),Some("folio 2"),ConfidenceLevel::Primary,Some("Second evidence")).unwrap();
+    let r1=a.add_relationship(RelationshipType::ParentChild,from.id.clone(),child.id.clone(),Some("First link")).unwrap();
+    let r2=a.add_relationship(RelationshipType::ParentChild,to.id.clone(),child.id.clone(),Some("Second link")).unwrap();
+    let task=a.add_task("Review",Some(from.id.clone()),TaskPriority::High,None).unwrap();
+    let mut claim=EvidenceClaim::new(from.id.clone(),source.id.clone());claim.field="Mother".into();claim.proposed_value="Reading A".into();
+    a.create_claim(claim.clone()).unwrap();
+    let mut other_claim=EvidenceClaim::new(to.id.clone(),source.id.clone());other_claim.field="Mother".into();other_claim.proposed_value="Reading B".into();
+    a.create_claim(other_claim.clone()).unwrap();
+    let scan=dir.join("original.bin");std::fs::write(&scan,b"preserved research evidence").unwrap();
+    let m=a.import_original("Scan",MediaType::Document,&scan,Some((MediaEntityType::Person,from.id.as_str()))).unwrap();
+    let shared=a.attach_media(&m.id,MediaEntityType::Person,&to.id.as_str()).unwrap();
+    let before_links=a.list_media_links_for_media(&m.id).unwrap();
+    let event_link=a.attach_media(&m.id,MediaEntityType::Event,&e1.id.as_str()).unwrap();
+    assert_eq!(a.duplicate_person_candidates(&to.id).unwrap(),vec![from.clone()]);
+    let review=a.review_person_merge(&from.id,&to.id).unwrap();
+    assert!(review.blockers.is_empty());assert!(review.warnings.len()>=4);
+    assert_eq!(review.source.events[0].1,vec![c1.clone()]);
+    let result=a.commit_person_merge(&review).unwrap();
+    assert_eq!(result.person.id,to.id);assert_eq!(result.person.sex,Sex::Male);
+    assert!(result.person.notes.as_ref().unwrap().contains("First reading"));
+    assert!(result.person.notes.as_ref().unwrap().contains("Second reading"));
+    assert!(a.get_person(&from.id).is_err());
+    assert_eq!(a.list_events_for_person(&to.id).unwrap().len(),2);
+    assert_eq!(a.list_citations_for_event(&e1.id).unwrap(),vec![c1]);
+    assert_eq!(a.list_citations_for_event(&e2.id).unwrap(),vec![c2]);
+    let mut expected=r1;expected.person1_id=to.id.clone();
+    assert_eq!(a.get_relationship(&expected.id).unwrap(),expected);
+    assert_eq!(a.get_relationship(&r2.id).unwrap(),r2);
+    assert_eq!(a.get_task(&task.id).unwrap().person_id,Some(to.id.clone()));
+    claim.person_id=to.id.clone();let claims=a.list_claims().unwrap();
+    assert!(claims.contains(&claim));assert!(claims.contains(&other_claim));
+    let links=a.list_media_links_for_media(&m.id).unwrap();
+    assert_eq!(links.len(),3);assert!(links.contains(&shared));assert!(links.contains(&event_link));
+    for mut l in before_links{l.entity_id=to.id.as_str();assert!(links.contains(&l));}
+    assert_eq!(a.list_media_for_person(&to.id).unwrap(),vec![m.clone()]);
+    assert_eq!(a.database().get_original(&m.id).unwrap().bytes,b"preserved research evidence");
+    let restored=dir.join("recovered.db");Application::restore_backup_to(&result.recovery.unwrap(),&restored).unwrap();
+    let db=kinforge_storage::Database::open(restored).unwrap();
+    assert_eq!(db.get_person(&from.id).unwrap(),from);assert_eq!(db.get_person(&to.id).unwrap(),to);
+    assert_eq!(db.get_event(&e1.id).unwrap(),e1);assert_eq!(db.get_event(&e2.id).unwrap(),e2);
+    assert_eq!(db.get_original(&m.id).unwrap().bytes,b"preserved research evidence");
+}
+
+#[test]
+fn reviewed_merge_rejects_local_external_and_cross_session_staleness(){
+    let dir=std::env::temp_dir().join(format!("kf-merge-stale-{}",PersonId::new()));std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=kinforge_config::Config{database_path:dir.join("tree.db"),backup_on_open:false,..Default::default()};
+    let a=Application::open(cfg.clone()).unwrap();
+    let p=a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();let q=a.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
+    let review=a.review_person_merge(&p.id,&q.id).unwrap();
+    a.add_event(p.id.clone(),EventType::Birth,None,None,None).unwrap();
+    assert!(a.commit_person_merge(&review).is_err());
+    let review=a.review_person_merge(&p.id,&q.id).unwrap();
+    let b=Application::open(cfg).unwrap();
+    assert!(b.commit_person_merge(&review).is_err());
+    b.add_event(q.id.clone(),EventType::Death,None,None,None).unwrap();
+    assert!(a.commit_person_merge(&review).is_err());
+    assert_eq!(a.recovery_details().unwrap().points.len(),0);
+    assert_eq!(a.list_people().unwrap().len(),2);
+    let review=a.review_person_merge(&p.id,&q.id).unwrap();
+    let recovery=a.recovery_directory().unwrap();std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();std::fs::write(&recovery,b"not a directory").unwrap();
+    assert!(a.commit_person_merge(&review).is_err());assert_eq!(a.list_people().unwrap().len(),2);
+    std::fs::remove_file(recovery).unwrap();
+    a.commit_person_merge(&review).unwrap();
+    assert_eq!(a.list_people().unwrap().len(),1);
+}
+
+#[test]
+fn reviewed_merge_blockers_prevent_relationship_cycles_and_conflicting_sex(){
+    let a=app();
+    let p=a.add_person(Some("First"),None,Sex::Male,None).unwrap();
+    let q=a.add_person(Some("Second"),None,Sex::Female,None).unwrap();
+    let r=a.add_person(Some("Third"),None,Sex::Unknown,None).unwrap();
+    let s=a.add_person(Some("Fourth"),None,Sex::Unknown,None).unwrap();
+    a.add_relationship(RelationshipType::ParentChild,p.id.clone(),r.id.clone(),None).unwrap();
+    a.add_relationship(RelationshipType::ParentChild,r.id.clone(),s.id.clone(),None).unwrap();
+    for target in [&q.id,&r.id,&s.id]{
+        let review=a.review_person_merge(&p.id,target).unwrap();assert!(!review.blockers.is_empty());
+        assert!(a.commit_person_merge(&review).is_err());assert_eq!(a.list_people().unwrap().len(),4);
+    }
+}

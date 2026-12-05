@@ -62,6 +62,10 @@ The desktop Media tab manages preserved originals and external references. Open 
 
 Use `kinforge media preserve --help` and `kinforge media extract --help` for verified byte preservation and retrieval.
 
+### Review duplicate people
+
+In People, select the identity to retain and choose Review duplicate merge. Exact normalized complete-name matches are suggestions only; turn off the suggestion filter to choose any other person. Compare both records, including dated events, citations, relationships, independent claims, tasks and attachments. Reverse keep/remove if needed. Confirm only after establishing that the records represent the same individual. An intervening database change invalidates the review. Conflicting known sex, direct relationships and biological ancestor/descendant merges are blocked. Conflicting events and independent claims are retained rather than resolved automatically. Overlapping relationship and attachment identities are preserved; shared media bytes are not copied. A file-backed merge requires a verified protected recovery point before any mutation and reports its location. Restore into a separate database to inspect or recover the pre-merge identities.
+
 ## Data interchange
 
 Native SQLite snapshots are the primary complete recovery format. JSON archives include managed originals and independent claims. Sync is explicit, additive, immutable snapshot exchange, not automatic multi-writer replication. Divergent records are rejected atomically. GEDCOM is an interchange format, not a complete backup: do not rely on it to preserve every Kinforge-specific evidence, media, task or relationship attribute.

@@ -104,3 +104,45 @@ impl KinforgeApp{
         self.merge_dialog=Some(d);
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn frame(ctx:&egui::Context,ui:&mut KinforgeApp,events:Vec<egui::Event>){
+        let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),events,..Default::default()};
+        let _=ctx.run(input,|ctx|ui.merge_window(ctx));
+    }
+    fn click(ctx:&egui::Context,ui:&mut KinforgeApp,label:&str){
+        for _ in 0..4{frame(ctx,ui,vec![]);}
+        let pos=ACTION_RECTS.with(|r|r.borrow().get(label).expect("visible action").center());
+        frame(ctx,ui,vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true,false]{frame(ctx,ui,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+    }
+    #[test]
+    fn merge_dialog_review_cancel_reverse_stale_and_confirm(){
+        let mut ui=KinforgeApp::new();let a=Application::open_in_memory().unwrap();
+        let p=a.add_person(Some("Synthetic"),Some("Same"),Sex::Unknown,None).unwrap();
+        let q=a.add_person(Some("Synthetic"),Some("Same"),Sex::Unknown,None).unwrap();
+        ui.app=Some(a);ui.refresh_people();
+        let ctx=egui::Context::default();
+        ui.merge_dialog=Some(Dialog::new(p.id.clone()));
+        click(&ctx,&mut ui,"Review selected merge");assert!(ui.merge_dialog.as_ref().unwrap().error.is_some());
+        ui.merge_dialog.as_mut().unwrap().source=Some(q.id.clone());
+        click(&ctx,&mut ui,"Review selected merge");assert!(ui.merge_dialog.as_ref().unwrap().review.is_some());
+        click(&ctx,&mut ui,"Confirm merge");assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(),2);
+        click(&ctx,&mut ui,"Cancel merge");assert!(ui.merge_dialog.is_none());
+        let mut d=Dialog::new(p.id.clone());d.source=Some(q.id.clone());ui.merge_dialog=Some(d);
+        click(&ctx,&mut ui,"Review selected merge");click(&ctx,&mut ui,"Reverse keep/remove");
+        assert_eq!(ui.merge_dialog.as_ref().unwrap().target,q.id);
+        ui.app.as_ref().unwrap().add_event(p.id.clone(),EventType::Birth,None,None,None).unwrap();
+        ui.merge_dialog.as_mut().unwrap().confirmed=true;
+        click(&ctx,&mut ui,"Confirm merge");
+        assert!(ui.merge_dialog.as_ref().unwrap().error.is_some());
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(),2);
+        click(&ctx,&mut ui,"Review again");ui.merge_dialog.as_mut().unwrap().confirmed=true;
+        click(&ctx,&mut ui,"Confirm merge");assert!(ui.merge_dialog.is_none(),"{}",ui.status_msg);
+        assert_eq!(ui.selected_person_id,Some(q.id.clone()));
+        assert_eq!(ui.app.as_ref().unwrap().list_events_for_person(&q.id).unwrap().len(),1);
+        assert!(ui.app.as_ref().unwrap().get_person(&p.id).is_err());
+    }
+}
