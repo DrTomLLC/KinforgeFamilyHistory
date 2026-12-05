@@ -40,6 +40,7 @@ enum Tab {
     People,
     Sources,
     Tasks,
+    Evidence,
     Reports,
     ImportExport,
     Settings,
@@ -67,7 +68,7 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
             "--tab" if !tab_seen => {
                 let name = args.next().ok_or("--tab requires a view name")?;
                 startup.tab = match name.as_str() {
-                    "people" => Tab::People, "sources" => Tab::Sources, "tasks" => Tab::Tasks,
+                    "people" => Tab::People, "sources" => Tab::Sources, "tasks" => Tab::Tasks, "evidence" => Tab::Evidence,
                     "reports" => Tab::Reports, "import-export" => Tab::ImportExport, "settings" => Tab::Settings,
                     _ => return Err(format!("Unknown view {name}")),
                 };
@@ -227,6 +228,8 @@ struct KinforgeApp {
     original_import: Option<OriginalImport>,
     original_export: Option<(MediaId, String)>,
     task_edit: Option<(Option<Task>, Task)>,
+    claim_edit: Option<(Option<EvidenceClaim>, EvidenceClaim)>,
+    claim_filter: String,
 
     // Reports
     report_output: String,
@@ -283,6 +286,8 @@ impl KinforgeApp {
             original_import: None,
             original_export: None,
             task_edit: None,
+            claim_edit: None,
+            claim_filter: String::new(),
             report_output: String::new(),
             report_person_id_str: String::new(),
             report_generations_str: "4".to_string(),
@@ -401,6 +406,7 @@ impl eframe::App for KinforgeApp {
                 ui.selectable_value(&mut self.current_tab, Tab::People, "👥  People");
                 ui.selectable_value(&mut self.current_tab, Tab::Sources, "📚  Sources");
                 ui.selectable_value(&mut self.current_tab, Tab::Tasks, "Research tasks");
+                ui.selectable_value(&mut self.current_tab, Tab::Evidence, "Evidence");
                 ui.selectable_value(&mut self.current_tab, Tab::Reports, "📊  Reports");
                 ui.selectable_value(&mut self.current_tab, Tab::ImportExport, "📂  Import / Export");
                 ui.selectable_value(&mut self.current_tab, Tab::Settings, "⚙  Settings");
@@ -420,12 +426,14 @@ impl eframe::App for KinforgeApp {
             Tab::People => self.tab_people(ctx),
             Tab::Sources => self.tab_sources(ctx),
             Tab::Tasks => self.tab_tasks(ctx),
+            Tab::Evidence => self.tab_evidence(ctx),
             Tab::Reports => self.tab_reports(ctx),
             Tab::ImportExport => self.tab_import_export(ctx),
             Tab::Settings => self.tab_settings(ctx),
         }
         self.evidence_windows(ctx);
         self.relationship_windows(ctx);
+        self.claim_window(ctx);
     }
 }
 
@@ -1125,6 +1133,97 @@ impl KinforgeApp {
                 }
             });
         });
+    }
+
+    fn tab_evidence(&mut self,ctx:&egui::Context) {
+        egui::CentralPanel::default().show(ctx,|ui|{
+            ui.heading("Competing evidence and claims");
+            ui.label("Keep each source's assertion separate. An assessment never changes the family tree automatically.");
+            ui.horizontal(|ui|{
+                ui.label("Filter by field or proposed value");
+                ui.text_edit_singleline(&mut self.claim_filter);
+                if ui.button("New claim").clicked() && self.claim_edit.is_none() {
+                    match (self.people.first(),self.sources.first()) {
+                        (Some(p),Some(s))=>{
+                            let person=self.selected_person_id.clone().unwrap_or_else(||p.id.clone());
+                            let source=self.selected_source.clone().unwrap_or_else(||s.id.clone());
+                            self.claim_edit=Some((None,EvidenceClaim::new(person,source)));
+                        }
+                        _=>self.status_msg="Create at least one person and source before entering a claim.".into(),
+                    }
+                }
+            });
+            let Some(app)=&self.app else{return};
+            let claims=match app.list_claims() {Ok(v)=>v,Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());return}};
+            let query=self.claim_filter.to_lowercase();
+            egui::ScrollArea::vertical().show(ui,|ui|{
+                for c in &claims {
+                    if !c.field.to_lowercase().contains(&query) && !c.proposed_value.to_lowercase().contains(&query) {continue;}
+                    ui.group(|ui|{
+                        let person=self.people.iter().find(|p|p.id==c.person_id).map(|p|p.display_name()).unwrap_or_else(||c.person_id.to_string());
+                        let source=self.sources.iter().find(|s|s.id==c.source_id).map(|s|s.title.clone()).unwrap_or_else(||c.source_id.to_string());
+                        ui.strong(format!("{} — {}: {}",person,c.field,c.proposed_value));
+                        ui.label(format!("Source: {} | {}",source,c.locator.as_deref().unwrap_or("No locator")));
+                        ui.label(format!("Source: {} · Information: {} · Evidence: {} · Assessment: {}",c.source_kind,c.information_kind,c.evidence_kind,c.status));
+                        if let Some(text)=&c.transcription {ui.label(format!("Original wording: {text}"));}
+                        if let Some(text)=&c.rationale {ui.label(format!("Reasoning: {text}"));}
+                        let conflict=claims.iter().any(|other|other.id!=c.id && other.person_id==c.person_id
+                            && other.field.trim().eq_ignore_ascii_case(c.field.trim())
+                            && !other.proposed_value.trim().eq_ignore_ascii_case(c.proposed_value.trim()));
+                        if conflict {ui.colored_label(egui::Color32::YELLOW,"Competing recorded value — compare sources");}
+                        if ui.button("Review / edit claim").clicked() && self.claim_edit.is_none() {
+                            self.claim_edit=Some((Some(c.clone()),c.clone()));
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn claim_window(&mut self,ctx:&egui::Context) {
+        if let Some((original,mut draft))=self.claim_edit.take() {
+            let mut open=true;let mut save=false;let mut cancel=false;
+            egui::Window::new("Evidence claim").open(&mut open).resizable(true).show(ctx,|ui|{
+                egui::ScrollArea::vertical().max_height(500.0).show(ui,|ui|{
+                    ui.add_enabled_ui(original.is_none(),|ui|{
+                        egui::ComboBox::from_id_salt("claim_person").selected_text(self.person_label(&draft.person_id)).show_ui(ui,|ui|{
+                            for p in &self.people {ui.selectable_value(&mut draft.person_id,p.id.clone(),p.display_name());}
+                        });
+                        let label=self.sources.iter().find(|s|s.id==draft.source_id).map(|s|s.title.clone()).unwrap_or_else(||draft.source_id.to_string());
+                        egui::ComboBox::from_id_salt("claim_source").selected_text(label).show_ui(ui,|ui|{
+                            for s in &self.sources {ui.selectable_value(&mut draft.source_id,s.id.clone(),&s.title);}
+                        });
+                    });
+                    ui.label("Field (e.g. Mother, Birth date)");ui.text_edit_singleline(&mut draft.field);
+                    ui.label("Proposed value");ui.text_edit_singleline(&mut draft.proposed_value);
+                    edit_optional(ui,"Page / entry / image locator",&mut draft.locator,false);
+                    edit_optional(ui,"Diplomatic transcription",&mut draft.transcription,true);
+                    macro_rules! chooser {($id:literal,$label:literal,$field:ident,$($v:expr),+) => {{
+                        ui.label($label);
+                        egui::ComboBox::from_id_salt($id).selected_text(draft.$field.to_string()).show_ui(ui,|ui|{
+                            $(ui.selectable_value(&mut draft.$field,$v,$v.to_string());)+
+                        });
+                    }}}
+                    chooser!("claim_source_kind","Source classification",source_kind,SourceKind::Unknown,SourceKind::Original,SourceKind::Derivative,SourceKind::Authored);
+                    chooser!("claim_info_kind","Information classification",information_kind,InformationKind::Unknown,InformationKind::Primary,InformationKind::Secondary);
+                    chooser!("claim_evidence_kind","Evidence classification",evidence_kind,EvidenceKind::Unknown,EvidenceKind::Direct,EvidenceKind::Indirect,EvidenceKind::Negative);
+                    chooser!("claim_status","Assessment",status,ClaimStatus::Unresolved,ClaimStatus::Supported,ClaimStatus::Rejected);
+                    edit_optional(ui,"Reasoning / comparison of evidence",&mut draft.rationale,true);
+                    ui.horizontal(|ui|{save=ui.button("Save claim").clicked();cancel=ui.button("Cancel").clicked();});
+                });
+            });
+            if save {
+                let result=self.app.as_ref().map(|a|match &original {
+                    Some(before)=>a.update_claim_checked(before,draft.clone()),
+                    None=>a.create_claim(draft.clone()),
+                });
+                match result {
+                    Some(Ok(_))=>self.status_msg="Evidence claim saved; tree unchanged.".into(),
+                    Some(Err(e))=>{self.status_msg=e.to_string();self.claim_edit=Some((original,draft));}
+                    None=>{}
+                }
+            } else if open&&!cancel {self.claim_edit=Some((original,draft));}
+        }
     }
 
     fn tab_tasks(&mut self, ctx: &egui::Context) {
