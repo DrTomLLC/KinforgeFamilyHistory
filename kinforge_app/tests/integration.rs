@@ -2444,3 +2444,32 @@ fn background_backup_failure_never_marks_changes_backed_up() {
     assert_eq!(b.list_people().unwrap().len(),1);
     assert!(b.prepare_backup(false).unwrap().is_some());
 }
+
+#[test]
+fn background_and_synchronous_backups_share_primary_retention_lock() {
+    let dir=std::env::temp_dir().join(format!("kf-worker-lock-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:false,
+        secondary_backup_dir:Some(dir.join("secondary")),max_backups:1,..Default::default()};
+    let a=Application::open_desktop(cfg).unwrap();
+    let original=a.backup_now().unwrap();
+    let original_bytes=std::fs::read(&original).unwrap();
+    a.add_person(Some("New"),None,Sex::Unknown,None).unwrap();
+    let lock=std::fs::OpenOptions::new().read(true).write(true).open(a.backup_directory().unwrap().join(".backup.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let request=a.prepare_backup(false).unwrap().unwrap();
+    assert!(std::thread::spawn(move||request.execute()).join().unwrap().is_err());
+    assert!(a.backup_now().is_err());
+    assert_eq!(a.list_backups().unwrap().len(),1);
+    assert_eq!(std::fs::read(&original).unwrap(),original_bytes);
+    assert!(a.prepare_backup(false).unwrap().is_some());
+    drop(lock);
+    let receipt=a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
+    let new=a.accept_backup(receipt).unwrap();
+    assert!(new.is_file());
+    assert_eq!(a.list_backups().unwrap().len(),1);
+    assert!(a.prepare_backup(false).unwrap().is_none());
+}

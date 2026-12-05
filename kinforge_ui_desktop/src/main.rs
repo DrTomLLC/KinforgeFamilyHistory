@@ -527,7 +527,7 @@ impl eframe::App for KinforgeApp {
         if let Some(error)=&self.backup_error {
             egui::TopBottomPanel::bottom("backup_warning").show(ctx,|ui|{
                 ui.colored_label(egui::Color32::RED,error);
-                ui.label("Database changes remain saved locally. Repair the backup destination and retry.");
+                ui.label("Database changes remain saved locally. Check the reported backup or restore error and retry.");
             });
         }
 

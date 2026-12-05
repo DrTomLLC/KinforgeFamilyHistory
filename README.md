@@ -44,6 +44,12 @@ log_level = "warn"
 # secondary_backup_dir = "/path/to/independent/backup/location"
 ```
 
+### Desktop backup behavior
+
+Startup backups of an existing compatible database, scheduled changed-data backups, manual ordinary backups, and manual backup/restore copies run on a dedicated worker with a separate SQLite connection. The desktop remains usable while the copy and checksum verification run. Only one desktop backup or restore job is allowed at a time. A successful worker result acknowledges the database change token captured before the copy; later edits remain eligible for another backup. A required close-time backup holds the window open without accepting more edits until the active copy finishes and the change token is checked again. On failure, retry, keep working, or explicitly close without a new backup. A normal backup is not acknowledged until any configured independent copy succeeds.
+
+Pre-migration and pre-destructive-operation recovery snapshots remain mandatory synchronous barriers. They are not waived by background backup success. Network filesystem operations may take longer than SQLite's copy-step deadline; the UI remains responsive while the worker runs. Ordinary retention excludes the protected recovery directory.
+
 ## Evidence and originals
 
 Use the Evidence view or `kinforge claim --help` to record competing claims without fabricating relationships. Original media is preserved in the database; older external path references remain external unless explicitly imported. Managed files currently have a 32 MiB per-file limit; portable JSON/sync has a 128 MiB aggregate original-file limit. Native SQLite snapshots preserve larger total collections.
