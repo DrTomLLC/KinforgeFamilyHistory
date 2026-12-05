@@ -2280,7 +2280,8 @@ fn changed_only_backup_detects_external_writes_and_secondary_failure() {
     assert!(a.backup_if_changed().unwrap().is_none());
     a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
     let path=a.backup_if_changed().unwrap().unwrap();
-    assert!(dir.join("secondary").join("family.db").join(path.file_name().unwrap()).is_file());
+    let key=kinforge_storage::backup::database_path_key(&std::fs::canonicalize(&cfg.database_path).unwrap());
+    assert!(dir.join("secondary").join("family.db").join(key).join(path.file_name().unwrap()).is_file());
     assert!(a.backup_if_changed().unwrap().is_none());
     let mut other_cfg=cfg.clone();other_cfg.secondary_backup_dir=None;
     let b=Application::open(other_cfg).unwrap();
@@ -2292,4 +2293,29 @@ fn changed_only_backup_detects_external_writes_and_secondary_failure() {
     let c=Application::open(broken).unwrap();
     assert!(c.backup_if_changed().is_err());
     assert!(c.backup_if_changed().is_err());
+}
+
+#[test]
+fn independent_backups_of_same_named_databases_do_not_prune_each_other() {
+    let dir=std::env::temp_dir().join(format!("kf-backup-isolation-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=|name:&str| kinforge_config::Config {database_path:dir.join(name).join("family.db"),
+        backup_on_open:false,secondary_backup_dir:Some(dir.join("secondary")),max_backups:1,..Default::default()};
+    let a=Application::open(cfg("a")).unwrap();
+    let b=Application::open(cfg("b")).unwrap();
+    a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
+    b.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
+    let first=a.backup_now().unwrap();
+    let key=kinforge_storage::backup::database_path_key(&std::fs::canonicalize(&a.config.database_path).unwrap());
+    let copy=dir.join("secondary").join("family.db").join(key).join(first.file_name().unwrap());
+    b.backup_now().unwrap();
+    b.backup_now().unwrap();
+    assert!(copy.is_file());
+    let restored=dir.join("restored.db");
+    Application::restore_backup_to(&copy,&restored).unwrap();
+    let result=kinforge_storage::Database::open(&restored).unwrap();
+    assert_eq!(result.list_people().unwrap()[0].display_name(),"First");
 }

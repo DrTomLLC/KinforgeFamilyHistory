@@ -75,6 +75,7 @@ impl Application {
 
 impl Application {
     pub fn open(config: Config) -> KinforgeResult<Self> {
+        config.validate()?;
         // Ensure the database parent directory exists.
         if let Some(parent) = config.database_path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -1482,7 +1483,11 @@ impl Application {
             // Copy the *same* verified snapshot to the independent location.
             // Use database-scoped subdirectory and ordinary retention there too.
             let name=self.config.database_path.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
-            let secondary=dir.join(name);
+            // Separate same-named databases by canonical source path. Old
+            // unscoped directories are deliberately left untouched.
+            let identity=std::fs::canonicalize(&self.config.database_path)?;
+            let key=kinforge_storage::backup::database_path_key(&identity);
+            let secondary=dir.join(name).join(key);
             std::fs::create_dir_all(&secondary)?;
             if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir()
                 || std::fs::canonicalize(&secondary)? == std::fs::canonicalize(self.backup_directory()?)? {
@@ -1533,6 +1538,7 @@ impl Application {
     /// Import GEDCOM only after obtaining a recovery snapshot for a file-backed DB.
     pub fn import_gedcom(&self, content: &str) -> KinforgeResult<kinforge_import_export::ImportStats> {
         if self.db.is_file_backed() {
+            self.recovery_snapshot()?;
             self.backup_now()?;
         }
         kinforge_import_export::import_gedcom(content, &self.db)
@@ -1541,6 +1547,7 @@ impl Application {
     /// Import JSON only after obtaining a recovery snapshot for a file-backed DB.
     pub fn import_json<R: std::io::Read>(&self, reader: &mut R) -> KinforgeResult<kinforge_import_export::ImportStats> {
         if self.db.is_file_backed() {
+            self.recovery_snapshot()?;
             self.backup_now()?;
         }
         kinforge_import_export::import_json(&self.db, reader)

@@ -21,6 +21,25 @@ pub fn needs_migration(path: &Path) -> KinforgeResult<bool> {
     Ok(version < crate::migrations::CURRENT_SCHEMA_VERSION)
 }
 
+/// Stable path-derived namespace; no family data is exposed in its name.
+pub fn database_path_key(path: &Path) -> String {
+    use sha2::{Digest,Sha256};
+    let mut hash=Sha256::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        for unit in path.as_os_str().encode_wide() { hash.update(unit.to_le_bytes()); }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        hash.update(path.as_os_str().as_bytes());
+    }
+    #[cfg(not(any(unix,windows)))]
+    hash.update(path.to_string_lossy().as_bytes());
+    format!("{:x}",hash.finalize())
+}
+
 pub fn new_snapshot_path(dir: &Path) -> PathBuf {
     dir.join(format!("kf-{}-{}.db", chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S_%9f"), Uuid::new_v4()))
 }
@@ -62,7 +81,11 @@ fn verify_connection(conn: &Connection) -> KinforgeResult<()> {
     if stmt.exists([]).map_err(storage)? {
         return Err(KinforgeError::Storage("Snapshot has foreign key violations".into()));
     }
-    if crate::migrations::schema_version(conn).map_err(storage)? >= 6 {
+    let version=crate::migrations::schema_version(conn).map_err(storage)?;
+    if !(1..=crate::migrations::CURRENT_SCHEMA_VERSION).contains(&version) {
+        return Err(KinforgeError::Storage(format!("Unsupported snapshot schema {version}")));
+    }
+    if version >= 6 {
         use kinforge_core::models::MediaId;
         let mut stmt = conn.prepare("SELECT media_id,filename,sha256,data FROM managed_originals").map_err(storage)?;
         let mut rows = stmt.query([]).map_err(storage)?;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 /// The application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     /// Path to the SQLite database file.
     pub database_path: PathBuf,
@@ -15,13 +15,18 @@ pub struct Config {
     /// Maximum number of backup files to keep.
     pub max_backups: u32,
     /// Desktop automatic backups of changed data; zero disables periodic backup.
+    #[serde(default = "default_backup_minutes")]
     pub automatic_backup_minutes: u32,
+    #[serde(default = "default_backup_on_close")]
     pub backup_on_close: bool,
     /// Optional independent backup directory. Live SQLite must remain on local storage.
     pub secondary_backup_dir: Option<PathBuf>,
     /// Log level: "error", "warn", "info", "debug", "trace"
     pub log_level: String,
 }
+
+fn default_backup_minutes() -> u32 { 15 }
+fn default_backup_on_close() -> bool { true }
 
 impl Default for Config {
     fn default() -> Self {
@@ -42,17 +47,60 @@ impl Config {
     /// Load configuration from a TOML file.
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, KinforgeError> {
         let text = std::fs::read_to_string(path)?;
-        toml::from_str(&text).map_err(|e| KinforgeError::Config(e.to_string()))
+        let config: Self = toml::from_str(&text).map_err(|e| KinforgeError::Config(e.to_string()))?;
+        config.validate()?;
+        Ok(config)
     }
 
-    /// Save configuration to a TOML file, creating parent directories as needed.
-    pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<(), KinforgeError> {
-        if let Some(parent) = path.as_ref().parent() {
-            std::fs::create_dir_all(parent)?;
+    pub fn validate(&self) -> Result<(), KinforgeError> {
+        if self.database_path.as_os_str().is_empty() || self.database_path.file_name().is_none() {
+            return Err(KinforgeError::Config("A database filename is required".into()));
         }
-        let text =
-            toml::to_string_pretty(self).map_err(|e| KinforgeError::Config(e.to_string()))?;
-        std::fs::write(path, text)?;
+        if self.max_backups == 0 {
+            return Err(KinforgeError::Config("Retain at least one ordinary backup".into()));
+        }
+        if self.secondary_backup_dir.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+            return Err(KinforgeError::Config("Secondary backup directory cannot be empty".into()));
+        }
+        Ok(())
+    }
+
+    /// Write a complete configuration beside the destination, flush it, and
+    /// replace atomically. Failure never truncates the previous configuration.
+    pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<(), KinforgeError> {
+        use std::{fs, io::Write, sync::atomic::{AtomicU64, Ordering}};
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        self.validate()?;
+        let text = toml::to_string_pretty(self).map_err(|e| KinforgeError::Config(e.to_string()))?;
+        let path = path.as_ref();
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let lock_name = {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(".lock");
+            PathBuf::from(name)
+        };
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_name)?;
+        lock.try_lock().map_err(|e| KinforgeError::Config(format!("Configuration is busy: {e}")))?;
+        match fs::symlink_metadata(path) {
+            Ok(m) if !m.is_file() || m.file_type().is_symlink() => return Err(KinforgeError::Config("Configuration destination must be a regular file".into())),
+            Ok(_) => {},
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e.into()),
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| KinforgeError::Config(e.to_string()))?.as_nanos();
+        let stage = parent.join(format!(".kinforge-config-{}-{nonce}-{}.part",std::process::id(), SEQUENCE.fetch_add(1,Ordering::Relaxed)));
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&stage)?;
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _=std::fs::remove_file(&self.0); } }
+        let staged=Cleanup(stage);
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&staged.0,path)?;
+        #[cfg(unix)]
+        fs::File::open(parent)?.sync_all()?;
         Ok(())
     }
 
@@ -157,8 +205,7 @@ mod tests {
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.database_path, cfg.database_path);
         assert_eq!(loaded.max_backups, cfg.max_backups);
-        std::fs::remove_file(path).ok();
-        std::fs::remove_dir(dir).ok();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -170,5 +217,29 @@ mod tests {
         assert_eq!(cfg.automatic_backup_minutes,15);
         assert!(cfg.backup_on_close);
         assert!(cfg.secondary_backup_dir.is_none());
+    }
+
+    #[test]
+    fn invalid_config_and_locked_save_preserve_previous_bytes() {
+        let dir=std::env::temp_dir().join(format!("kf-config-atomic-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path=dir.join("config.toml");
+        let mut cfg=Config::default();
+        cfg.save(&path).unwrap();
+        let original=std::fs::read(&path).unwrap();
+        cfg.max_backups=0;
+        assert!(cfg.save(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),original);
+        cfg.max_backups=3;
+        let lock=std::fs::OpenOptions::new().write(true).read(true).open(dir.join("config.toml.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(cfg.save(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),original);
+        drop(lock);
+        cfg.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap().max_backups,3);
+        std::fs::write(&path,"").unwrap();
+        assert!(Config::load(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
