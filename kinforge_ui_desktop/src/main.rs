@@ -201,6 +201,8 @@ struct KinforgeApp {
     confirm_delete_person: Option<PersonId>,
     edit_person: Option<(Person, Person)>,
     edit_event: Option<EventEdit>,
+    edit_relationship: Option<(Relationship, Relationship)>,
+    delete_relationship: Option<Relationship>,
     event_owner: Option<PersonId>,
     relationship_owner: Option<PersonId>,
     person_events: Vec<Event>,
@@ -257,6 +259,8 @@ impl KinforgeApp {
             confirm_delete_person: None,
             edit_person: None,
             edit_event: None,
+            edit_relationship: None,
+            delete_relationship: None,
             event_owner: None,
             relationship_owner: None,
             person_events: Vec::new(),
@@ -421,6 +425,7 @@ impl eframe::App for KinforgeApp {
             Tab::Settings => self.tab_settings(ctx),
         }
         self.evidence_windows(ctx);
+        self.relationship_windows(ctx);
     }
 }
 
@@ -430,6 +435,60 @@ impl KinforgeApp {
     fn person_label(&self, id: &PersonId) -> String {
         self.people.iter().find(|p| &p.id == id).map(|p| p.display_name())
             .unwrap_or_else(|| id.to_string())
+    }
+
+    fn relationship_windows(&mut self,ctx:&egui::Context) {
+        if let Some((original,mut draft))=self.edit_relationship.take() {
+            let mut open=true;
+            let mut save=false;
+            let mut cancel=false;
+            egui::Window::new("Edit relationship").open(&mut open).show(ctx,|ui|{
+                egui::ComboBox::from_id_salt("edit_rel_type").selected_text(draft.rel_type.to_string()).show_ui(ui,|ui|{
+                    for kind in [RelationshipType::ParentChild,RelationshipType::Spouse,RelationshipType::Sibling,
+                        RelationshipType::AdoptiveParent,RelationshipType::Godparent,RelationshipType::HalfSibling,
+                        RelationshipType::StepParent,RelationshipType::Foster] {
+                        ui.selectable_value(&mut draft.rel_type,kind.clone(),kind.to_string());
+                    }
+                });
+                ui.label("First person (parent for parent-type relationships)");
+                egui::ComboBox::from_id_salt("rel_first").selected_text(self.person_label(&draft.person1_id)).show_ui(ui,|ui|{
+                    for p in &self.people { ui.selectable_value(&mut draft.person1_id,p.id.clone(),p.display_name()); }
+                });
+                ui.label("Second person (child for parent-type relationships)");
+                egui::ComboBox::from_id_salt("rel_second").selected_text(self.person_label(&draft.person2_id)).show_ui(ui,|ui|{
+                    for p in &self.people { ui.selectable_value(&mut draft.person2_id,p.id.clone(),p.display_name()); }
+                });
+                edit_optional(ui,"Relationship evidence notes",&mut draft.notes,true);
+                ui.horizontal(|ui|{save=ui.button("Save relationship").clicked();cancel=ui.button("Cancel").clicked();});
+            });
+            if save {
+                match self.app.as_ref().map(|a|a.update_relationship_checked(&original,draft.clone())) {
+                    Some(Ok(_))=>{self.refresh_selected_person();self.status_msg="Relationship saved.".into();}
+                    Some(Err(e))=>{self.status_msg=e.to_string();self.edit_relationship=Some((original,draft));}
+                    None=>{}
+                }
+            } else if open&&!cancel {self.edit_relationship=Some((original,draft));}
+        }
+        if let Some(rel)=self.delete_relationship.take() {
+            let mut open=true;
+            let mut delete=false;
+            let mut cancel=false;
+            egui::Window::new("Remove relationship?").open(&mut open).show(ctx,|ui|{
+                ui.label(format!("{} — {} — {}",self.person_label(&rel.person1_id),rel.rel_type,self.person_label(&rel.person2_id)));
+                ui.label("A verified recovery snapshot is required. People and their other records are retained.");
+                ui.horizontal(|ui|{delete=ui.button("Confirm removal").clicked();cancel=ui.button("Cancel").clicked();});
+            });
+            if delete {
+                match self.app.as_ref().map(|a|a.get_relationship(&rel.id).and_then(|current|{
+                    if current != rel {return Err(kinforge_core::KinforgeError::Validation("Relationship changed; review before removal".into()));}
+                    a.delete_relationship(&rel.id)
+                })) {
+                    Some(Ok(()))=>{self.refresh_selected_person();self.status_msg="Relationship removed.".into();}
+                    Some(Err(e))=>{self.status_msg=e.to_string();}
+                    None=>{}
+                }
+            } else if open&&!cancel {self.delete_relationship=Some(rel);}
+        }
     }
 
     fn edit_windows(&mut self, ctx: &egui::Context) {
@@ -706,13 +765,13 @@ impl KinforgeApp {
                         }
                     });
                     egui::Grid::new("rels_grid")
-                        .num_columns(2)
+                        .num_columns(3)
                         .striped(true)
                         .spacing([12.0, 4.0])
                         .show(ui, |ui| {
                             for rel in &self.person_relationships.clone() {
                                 ui.label(
-                                    egui::RichText::new(rel.rel_type.to_string())
+                                    egui::RichText::new(relationship_label(rel,pid))
                                         .color(egui::Color32::from_rgb(180, 140, 220)),
                                 );
                                 let other_id = if rel.person1_id == *pid {
@@ -727,6 +786,14 @@ impl KinforgeApp {
                                     .map(|p| p.display_name())
                                     .unwrap_or_else(|| other_id.to_string());
                                 ui.label(&other_name);
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Edit").clicked() && self.edit_relationship.is_none() {
+                                        self.edit_relationship=Some((rel.clone(),rel.clone()));
+                                    }
+                                    if ui.small_button("Remove").clicked() && self.delete_relationship.is_none() {
+                                        self.delete_relationship=Some(rel.clone());
+                                    }
+                                });
                                 ui.end_row();
                             }
                         });
@@ -1608,6 +1675,20 @@ impl KinforgeApp {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+fn relationship_label(rel:&Relationship,person:&PersonId)->String {
+    let first=&rel.person1_id==person;
+    match rel.rel_type {
+        RelationshipType::ParentChild => if first {"Child"} else {"Parent"},
+        RelationshipType::AdoptiveParent => if first {"Adopted child"} else {"Adoptive parent"},
+        RelationshipType::StepParent => if first {"Stepchild"} else {"Stepparent"},
+        RelationshipType::Godparent => if first {"Godchild"} else {"Godparent"},
+        RelationshipType::Foster => if first {"Foster child"} else {"Foster parent"},
+        RelationshipType::Spouse => "Spouse",
+        RelationshipType::Sibling => "Sibling",
+        RelationshipType::HalfSibling => "Half sibling",
+    }.into()
+}
 
 fn edit_optional(ui: &mut egui::Ui, label: &str, value: &mut Option<String>, multiline: bool) {
     ui.label(label);

@@ -1005,49 +1005,26 @@ impl Database {
 
     /// Reassign all relationships involving `from` to use `to` instead.
     ///
-    /// Handles both sides of each relationship.  After reassigning, self-loops
-    /// (target ↔ target) and any rels that still point to `from` (duplicate
+    /// Reassigns both ends atomically. Conflicting links are rejected.
     /// check prevented the move) are deleted.
     pub fn reassign_relationships_to_person(
         &self,
         from: &PersonId,
         to: &PersonId,
     ) -> KinforgeResult<()> {
-        // Remove any existing rels between from and to — they'd become self-loops.
-        self.conn
-            .execute(
-                "DELETE FROM relationships
-                 WHERE (person1_id = ?1 AND person2_id = ?2)
-                    OR (person1_id = ?2 AND person2_id = ?1)",
-                params![from.as_str(), to.as_str()],
-            )
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        // Reassign person1_id references.
-        self.conn
-            .execute(
-                "UPDATE relationships SET person1_id = ?2 WHERE person1_id = ?1",
-                params![from.as_str(), to.as_str()],
-            )
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        // Reassign person2_id references.
-        self.conn
-            .execute(
-                "UPDATE relationships SET person2_id = ?2 WHERE person2_id = ?1",
-                params![from.as_str(), to.as_str()],
-            )
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        // Delete any accidental self-loops.
-        self.conn
-            .execute(
-                "DELETE FROM relationships WHERE person1_id = person2_id",
-                [],
-            )
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        Ok(())
+        // Never erase recorded links as a side effect of reassignment.
+        self.atomic(|| {
+            if from == to {
+                return Err(KinforgeError::Validation("Cannot reassign relationships to the same person".into()));
+            }
+            self.get_person(to)?;
+            for mut rel in self.list_relationships_for_person(from)? {
+                if rel.person1_id == *from { rel.person1_id = to.clone(); }
+                if rel.person2_id == *from { rel.person2_id = to.clone(); }
+                self.update_relationship(&rel)?;
+            }
+            Ok(())
+        })
     }
 
     // ── Statistics ────────────────────────────────────────────────────────────

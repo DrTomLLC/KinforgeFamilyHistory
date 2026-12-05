@@ -89,7 +89,7 @@ impl std::str::FromStr for EventType {
             "census" | "cens" => EventType::Census,
             "emigration" | "emig" => EventType::Emigration,
             "immigration" | "immi" => EventType::Immigration,
-            other => EventType::Other(other.to_string()),
+            _ => EventType::Other(s.to_string()),
         })
     }
 }

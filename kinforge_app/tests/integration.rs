@@ -2220,3 +2220,24 @@ fn checked_evidence_and_task_edits_preserve_existing_records() {
     assert_eq!(a.get_task(&task.id).unwrap(), saved);
     assert!(a.add_task("  ", None, TaskPriority::Low, None).is_err());
 }
+
+#[test]
+fn relationship_edit_and_merge_cannot_create_ancestry_cycle() {
+    let a=app();
+    let p=a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
+    let q=a.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
+    let r=a.add_person(Some("Third"),None,Sex::Unknown,None).unwrap();
+    let pq=a.add_relationship(RelationshipType::ParentChild,p.id.clone(),q.id.clone(),None).unwrap();
+    let qr=a.add_relationship(RelationshipType::ParentChild,q.id.clone(),r.id.clone(),None).unwrap();
+    let mut edited=pq.clone();
+    edited.person1_id=r.id.clone();
+    assert!(a.update_relationship_checked(&pq,edited).is_err());
+    assert_eq!(a.get_relationship(&pq.id).unwrap(),pq);
+    assert!(a.merge_person(&p.id,&r.id).is_err());
+    assert_eq!(a.list_people().unwrap().len(),3);
+    assert_eq!(a.get_relationship(&qr.id).unwrap(),qr);
+    let mut revised=pq.clone(); revised.notes=Some("Supported by register".into());
+    a.update_relationship_checked(&pq,revised.clone()).unwrap();
+    assert!(a.update_relationship_checked(&pq,pq.clone()).is_err());
+    assert_eq!(a.get_relationship(&pq.id).unwrap(),revised);
+}

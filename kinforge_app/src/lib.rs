@@ -440,6 +440,29 @@ impl Application {
     /// Run a sweep of the database looking for common data quality problems.
     pub fn check_integrity(&self) -> KinforgeResult<Vec<IntegrityIssue>> {
         let mut issues: Vec<IntegrityIssue> = Vec::new();
+        // Detect old biological cycles without deleting or rewriting evidence.
+        let relationships = self.db.list_all_relationships()?;
+        let mut children = std::collections::HashMap::<PersonId, Vec<PersonId>>::new();
+        for r in &relationships {
+            if r.rel_type == RelationshipType::ParentChild {
+                children.entry(r.person1_id.clone()).or_default().push(r.person2_id.clone());
+            }
+        }
+        for r in &relationships {
+            let mut cyclic = r.person1_id == r.person2_id;
+            if !cyclic && r.rel_type == RelationshipType::ParentChild {
+                let mut todo = vec![r.person2_id.clone()];
+                let mut visited = std::collections::HashSet::new();
+                while let Some(id) = todo.pop() {
+                    if id == r.person1_id { cyclic = true; break; }
+                    if visited.insert(id.clone()) {
+                        if let Some(next) = children.get(&id) { todo.extend(next.iter().cloned()); }
+                    }
+                }
+            }
+            if cyclic { issues.push(IntegrityIssue { severity:"error",entity_type:"Relationship".into(),
+                id:r.id.to_string(),message:"Self relationship or biological ancestry cycle; review supporting evidence".into() }); }
+        }
 
         // People with no names
         for person in self.db.list_people()? {
@@ -775,6 +798,19 @@ impl Application {
         validation::validate_relationship(&rel)?;
         self.db.update_relationship(&rel)?;
         Ok(rel)
+    }
+
+    pub fn update_relationship_checked(&self, original: &Relationship, updated: Relationship) -> KinforgeResult<Relationship> {
+        if original.id != updated.id { return Err(KinforgeError::Validation("Relationship identity cannot change".into())); }
+        validation::validate_relationship(&updated)?;
+        if original != &updated { self.recovery_snapshot()?; }
+        self.db.atomic(|| {
+            if self.db.get_relationship(&original.id)? != *original {
+                return Err(KinforgeError::Validation("Relationship changed since editing began. Reopen and review both versions.".into()));
+            }
+            if original != &updated { self.db.update_relationship(&updated)?; }
+            Ok(updated)
+        })
     }
 
     pub fn list_relationships_for_person(
