@@ -2083,8 +2083,8 @@ impl KinforgeApp {
                         work=Some(BackupWork::Restore{source:PathBuf::from(self.backup_source.trim()),destination:PathBuf::from(self.backup_destination.trim())});
                     }
                 });
-                if ordinary {if let Err(e)=self.queue_ordinary_backup(true){self.backup_status=e;}}
-                if let Some(work)=work {if let Err(e)=self.start_backup_job(work){self.backup_status=e;}}
+                if ordinary {if let Err(e)=self.queue_ordinary_backup(true){self.backup_status=e;}ctx.request_repaint();}
+                if let Some(work)=work {if let Err(e)=self.start_backup_job(work){self.backup_status=e;}ctx.request_repaint();}
                 ui.label(&self.backup_status);
 
             }
@@ -2370,5 +2370,94 @@ mod interactive_editor_tests {
         let event=ui.app.as_ref().unwrap().add_event_at_place(p.id.clone(),EventType::Baptism,None,Some(place.id.clone()),None).unwrap();
         assert_eq!(event.place_id,Some(place.id));
         assert_eq!(ui.app.as_ref().unwrap().list_places().unwrap().len(),1);
+    }
+}
+
+#[cfg(test)]
+mod background_backup_tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    fn fixture()->(Fixture,KinforgeApp){
+        let path=std::env::temp_dir().join(format!("kf-ui-worker-{}",PersonId::new()));
+        std::fs::create_dir(&path).unwrap();
+        let cfg=Config{database_path:path.join("family.db"),backup_on_open:false,backup_on_close:true,
+            automatic_backup_minutes:0,secondary_backup_dir:Some(path.join("secondary")),..Default::default()};
+        let mut ui=KinforgeApp::new();ui.app=Some(Application::open_desktop(cfg).unwrap());
+        (Fixture(path),ui)
+    }
+    fn complete(ui:&mut KinforgeApp)->Result<(),String>{
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        loop{
+            if let Some(result)=ui.finish_backup_job(){return result;}
+            assert!(std::time::Instant::now()<deadline,"Worker timed out");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn background_job_is_single_flight_and_keeps_editor_available(){
+        let (_fixture,mut ui)=fixture();
+        let app=ui.app.as_ref().unwrap();
+        let request=app.prepare_backup(true).unwrap().unwrap();
+        let (release,wait)=std::sync::mpsc::channel();
+        ui.backup_job=Some(std::thread::spawn(move||{
+            wait.recv().unwrap();BackupWork::Ordinary(request).execute()
+        }));
+        assert!(ui.finish_backup_job().is_none());
+        assert!(ui.queue_ordinary_backup(true).is_err());
+        ui.app.as_ref().unwrap().add_person(Some("While backup pending"),None,Sex::Unknown,None).unwrap();
+        let ctx=egui::Context::default();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(!ui.automatic_backup(ctx));});
+        release.send(()).unwrap();
+        complete(&mut ui).unwrap();
+        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_some());
+        assert!(ui.queue_ordinary_backup(false).unwrap());
+        complete(&mut ui).unwrap();
+        assert!(!ui.queue_ordinary_backup(false).unwrap());
+    }
+
+    #[test]
+    fn close_barrier_waits_for_worker_and_rechecks_dirty_state(){
+        let (_fixture,mut ui)=fixture();
+        ui.queue_ordinary_backup(true).unwrap();
+        ui.app.as_ref().unwrap().add_person(Some("Late edit"),None,Sex::Unknown,None).unwrap();
+        ui.closing_for_backup=true;
+        let ctx=egui::Context::default();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while !ui.close_without_backup {
+            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
+            assert!(std::time::Instant::now()<deadline,"Close did not complete");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ui.backup_job.is_none());
+        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_none());
+        assert!(ui.backup_error.is_none());
+    }
+
+    #[test]
+    fn close_failure_requires_explicit_decision_and_worker_panic_is_reported(){
+        let (fixture,mut ui)=fixture();
+        std::fs::write(fixture.0.join("secondary"),b"invalid directory").unwrap();
+        ui.queue_ordinary_backup(true).unwrap();
+        ui.closing_for_backup=true;
+        let ctx=egui::Context::default();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while !ui.backup_close_prompt {
+            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!ui.close_without_backup);
+        assert!(ui.backup_error.is_some());
+        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_some());
+        ui.closing_for_backup=false;ui.backup_close_prompt=false;
+        ui.backup_job=Some(std::thread::spawn(||panic!("synthetic worker failure")));
+        assert!(complete(&mut ui).is_err());
+        assert!(ui.backup_error.as_ref().unwrap().contains("terminated unexpectedly"));
+        std::fs::remove_file(fixture.0.join("secondary")).unwrap();
+        ui.queue_ordinary_backup(true).unwrap();
+        complete(&mut ui).unwrap();
+        assert!(ui.backup_error.is_none());
     }
 }

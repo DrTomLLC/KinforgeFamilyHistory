@@ -2386,3 +2386,61 @@ fn event_place_selection_and_checked_edits_preserve_distinct_same_named_places()
     assert_eq!(a.get_place(&one.id).unwrap(),revised);
     assert_eq!(a.get_place(&two.id).unwrap(),two);
 }
+
+#[test]
+fn background_backup_receipt_does_not_acknowledge_later_edits_or_other_sessions() {
+    let dir=std::env::temp_dir().join(format!("kf-worker-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:true,
+        secondary_backup_dir:Some(dir.join("secondary")),..Default::default()};
+    let a=Application::open_desktop(cfg.clone()).unwrap();
+    a.add_person(Some("Before"),None,Sex::Unknown,None).unwrap();
+    let request=a.prepare_backup(false).unwrap().unwrap();
+    let (send,recv)=std::sync::mpsc::channel();
+    let (ready,started)=std::sync::mpsc::channel();
+    let worker=std::thread::spawn(move||{ready.send(()).unwrap();recv.recv().unwrap();request.execute().unwrap()});
+    started.recv().unwrap();
+    a.add_person(Some("During"),None,Sex::Unknown,None).unwrap();
+    send.send(()).unwrap();
+    let receipt=worker.join().unwrap();
+    let path=a.accept_backup(receipt).unwrap();
+    assert!(path.is_file());
+    assert!(a.prepare_backup(false).unwrap().is_some());
+    let receipt=a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
+    let b=Application::open_desktop(cfg).unwrap();
+    assert!(b.accept_backup(receipt).is_err());
+    let receipt=a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
+    a.accept_backup(receipt).unwrap();
+    assert!(a.prepare_backup(false).unwrap().is_none());
+    b.add_person(Some("External"),None,Sex::Unknown,None).unwrap();
+    assert!(a.prepare_backup(false).unwrap().is_some());
+}
+
+#[test]
+fn background_backup_failure_never_marks_changes_backed_up() {
+    let dir=std::env::temp_dir().join(format!("kf-worker-failure-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:true,
+        secondary_backup_dir:Some(dir.join("secondary")),..Default::default()};
+    let a=Application::open_desktop(cfg.clone()).unwrap();
+    a.add_person(Some("Research"),None,Sex::Unknown,None).unwrap();
+    std::fs::write(dir.join("secondary"),b"not a directory").unwrap();
+    let req=a.prepare_backup(false).unwrap().unwrap();
+    assert!(std::thread::spawn(move||req.execute()).join().unwrap().is_err());
+    assert!(a.prepare_backup(false).unwrap().is_some());
+    assert!(!a.list_backups().unwrap().is_empty());
+    std::fs::remove_file(dir.join("secondary")).unwrap();
+    let req=a.prepare_backup(false).unwrap().unwrap();
+    let receipt=std::thread::spawn(move||req.execute()).join().unwrap().unwrap();
+    a.accept_backup(receipt).unwrap();
+    assert!(a.prepare_backup(false).unwrap().is_none());
+    let b=Application::open_desktop(cfg).unwrap();
+    assert_eq!(b.list_people().unwrap().len(),1);
+    assert!(b.prepare_backup(false).unwrap().is_some());
+}

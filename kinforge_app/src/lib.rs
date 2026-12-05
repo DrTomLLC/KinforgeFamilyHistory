@@ -41,6 +41,7 @@ pub struct Application {
     pub config: Config,
     plugins: Mutex<PluginRegistry>,
     last_backup_token: Mutex<Option<(u64,i64)>>,
+    backup_session: std::sync::Arc<()>,
 }
 
 impl Application {
@@ -118,7 +119,7 @@ impl Application {
         }
 
         let db = Database::open(&config.database_path)?;
-        Ok(Self { db, config, plugins: Mutex::new(PluginRegistry::new()), last_backup_token:Mutex::new(None) })
+        Ok(Self { db, config, plugins: Mutex::new(PluginRegistry::new()), last_backup_token:Mutex::new(None), backup_session:std::sync::Arc::new(()) })
     }
 
     pub fn open_in_memory() -> KinforgeResult<Self> {
@@ -128,6 +129,7 @@ impl Application {
             config: Config::default(),
             plugins: Mutex::new(PluginRegistry::new()),
             last_backup_token: Mutex::new(None),
+            backup_session:std::sync::Arc::new(()),
         })
     }
 
@@ -1542,10 +1544,12 @@ fn scan_backup_dir(dir: &Path) -> KinforgeResult<Vec<BackupInfo>> {
 
 /// Immutable worker request. Contains no live SQLite connection or UI state.
 pub struct BackupRequest {
+    session:std::sync::Arc<()>,
     config:Config,
     token:(u64,i64),
 }
 pub struct BackupReceipt {
+    session:std::sync::Arc<()>,
     config:Config,
     token:(u64,i64),
     pub path:std::path::PathBuf,
@@ -1553,7 +1557,7 @@ pub struct BackupReceipt {
 impl BackupRequest {
     pub fn execute(self)->KinforgeResult<BackupReceipt> {
         let path=create_backup(&self.config,None,true)?;
-        Ok(BackupReceipt{config:self.config,token:self.token,path})
+        Ok(BackupReceipt{session:self.session,config:self.config,token:self.token,path})
     }
 }
 
@@ -1565,13 +1569,14 @@ impl Application {
         let token=self.db.change_token()?;
         let previous=*self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?;
         if !force && previous==Some(token){return Ok(None);}
-        Ok(Some(BackupRequest{config:self.config.clone(),token}))
+        Ok(Some(BackupRequest{session:self.backup_session.clone(),config:self.config.clone(),token}))
     }
 
     /// Only a successful receipt for the same database and backup policy can
     /// acknowledge the captured token. Never acknowledge post-snapshot edits.
     pub fn accept_backup(&self,receipt:BackupReceipt)->KinforgeResult<std::path::PathBuf> {
-        if self.config.database_path!=receipt.config.database_path ||
+        if !std::sync::Arc::ptr_eq(&self.backup_session,&receipt.session) ||
+            self.config.database_path!=receipt.config.database_path ||
             self.config.secondary_backup_dir!=receipt.config.secondary_backup_dir ||
             self.config.max_backups!=receipt.config.max_backups {
             return Err(KinforgeError::Validation("Backup policy changed during copy; retry".into()));
