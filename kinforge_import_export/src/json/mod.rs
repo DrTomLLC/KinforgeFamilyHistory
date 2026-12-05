@@ -110,8 +110,8 @@ mod transaction_tests {
     #[test]
     fn child_before_parent_round_trips() {
         let db = Database::open_in_memory().unwrap();
-        let parent = Place::new("Z parent".into());
-        let mut child = Place::new("A child".into());
+        let parent = Place::new("Z parent");
+        let mut child = Place::new("A child");
         child.parent_id = Some(parent.id.clone());
         let export = KinforgeExport {
             version: "0.1.0".into(), people: vec![], events: vec![],

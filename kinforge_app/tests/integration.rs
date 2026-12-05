@@ -1114,16 +1114,68 @@ fn task_priority_ordering() {
 
 #[test]
 fn backup_creates_file() {
-    let a = app();
-    // In-memory DB can't be backed up to a file path, so we just verify the
-    // error path doesn't panic and returns an Err (expected for in-memory DBs).
-    // For file-backed DBs this would return Ok(path).
-    let result = a.backup_now();
-    // Either succeeds (file-backed) or fails gracefully (in-memory)
-    match result {
-        Ok(path) => assert!(path.exists() || !path.exists()), // just check it's a path
-        Err(_) => {} // acceptable for in-memory
+    assert!(app().backup_now().is_err());
+}
+
+#[test]
+fn backup_retention_is_isolated_and_restore_is_non_destructive() {
+    use kinforge_config::Config;
+    use std::fs;
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
+    let dir = Temp(std::env::temp_dir().join(format!("kf-app-test-{}", PersonId::new())));
+    fs::create_dir(&dir.0).unwrap();
+    let config = |name: &str| Config {
+        database_path: dir.0.join(name), backup_on_open: false, max_backups: 1,
+        ..Config::default()
+    };
+    let first = Application::open(config("family.db")).unwrap();
+    let second = Application::open(config("other.db")).unwrap();
+    let p = first.add_person(Some("Test"), Some("Family"), Sex::Unknown, None).unwrap();
+    let old = first.backup_now().unwrap();
+    let other = second.backup_now().unwrap();
+    let legacy = dir.0.join("backups").join("legacy.db");
+    fs::write(&legacy, b"do not touch").unwrap();
+    let latest = first.backup_now().unwrap();
+    assert_ne!(old, latest);
+    assert!(!old.exists());
+    assert!(latest.exists());
+    assert!(other.exists());
+    assert_eq!(fs::read(&legacy).unwrap(), b"do not touch");
+    assert_eq!(first.list_backups().unwrap().len(), 1);
+    assert_eq!(second.list_backups().unwrap().len(), 1);
+    let restored = dir.0.join("restored.db");
+    Application::restore_backup_to(&latest, &restored).unwrap();
+    let copy = Application::open(config("restored.db")).unwrap();
+    assert_eq!(copy.get_person(&p.id).unwrap(), p);
+    assert!(Application::restore_backup_to(&latest, &restored).is_err());
+    assert_eq!(first.get_person(&p.id).unwrap(), p);
+}
+
+#[test]
+fn failed_startup_backup_prevents_open() {
+    use kinforge_config::Config;
+    use std::fs;
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let dir = Temp(std::env::temp_dir().join(format!("kf-app-fail-{}", PersonId::new())));
+    fs::create_dir(&dir.0).unwrap();
+    let mut config = Config {
+        database_path: dir.0.join("family.db"), backup_on_open: false, ..Config::default()
+    };
+    let app = Application::open(config.clone()).unwrap();
+    let p = app.add_person(Some("Preserve"), None, Sex::Unknown, None).unwrap();
+    drop(app);
+    fs::write(dir.0.join("backups"), b"not a directory").unwrap();
+    config.backup_on_open = true;
+    assert!(Application::open(config.clone()).is_err());
+    config.backup_on_open = false;
+    let app = Application::open(config).unwrap();
+    assert_eq!(app.get_person(&p.id).unwrap(), p);
 }
 
 #[test]

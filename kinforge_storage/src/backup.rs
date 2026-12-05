@@ -32,13 +32,11 @@ pub fn is_snapshot_name(path: &Path) -> bool {
         return false;
     }
     let Some(rest) = stem.strip_prefix("kf-") else { return false };
-    let Some((stamp, uuid)) = rest.split_once('_').and_then(|_| {
-        let split = rest.len().checked_sub(37)?;
-        if !rest.is_char_boundary(split) || rest.as_bytes().get(split) != Some(&b'-') {
-            return None;
-        }
-        Some((&rest[..split], &rest[split+1..]))
-    }) else { return false };
+    let Some(split) = rest.len().checked_sub(37) else { return false };
+    if !rest.is_char_boundary(split) || rest.as_bytes().get(split) != Some(&b'-') {
+        return false;
+    }
+    let (stamp, uuid) = (&rest[..split], &rest[split + 1..]);
     chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H-%M-%S_%9f").is_ok()
         && Uuid::parse_str(uuid).is_ok()
 }
@@ -111,10 +109,34 @@ pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> Ki
     Ok(())
 }
 
+/// Publish a new complete file without overwriting any existing destination.
+pub fn publish_new_file(
+    destination: &Path,
+    write: impl FnOnce(&mut fs::File) -> KinforgeResult<()>,
+) -> KinforgeResult<()> {
+    let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let path = parent.join(format!(".kf-export-{}.part", Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    struct Staging(PathBuf);
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let staged = Staging(path);
+    let result = write(&mut file).and_then(|_| file.sync_all().map_err(KinforgeError::Io));
+    drop(file);
+    result?;
+    fs::hard_link(&staged.0, destination)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
 /// Restore into a new path; never overwrite a live database or its WAL.
 pub fn restore_to_new_file(backup: &Path, destination: &Path) -> KinforgeResult<()> {
-    verify_snapshot(backup)?;
     let conn = read_only(backup)?;
+    verify_connection(&conn)?;
     let version = crate::migrations::schema_version(&conn).map_err(storage)?;
     if !(1..=crate::migrations::CURRENT_SCHEMA_VERSION).contains(&version) {
         return Err(KinforgeError::Storage("Backup schema is not supported".into()));
@@ -162,6 +184,29 @@ mod tests {
         assert_eq!(copy.get_person(&person.id).unwrap(), person);
         assert!(db.snapshot(&first).is_err());
         assert!(fs::read_dir(&dir.0).unwrap().all(|e| !e.unwrap().path().to_string_lossy().ends_with(".part")));
+    }
+
+    #[test]
+    fn incomplete_export_is_not_published_and_old_file_is_untouched() {
+        use std::io::Write;
+        let dir = Temp::new();
+        let output = dir.0.join("family.ged");
+        let failed = publish_new_file(&output, |file| {
+            file.write_all(b"partial")?;
+            Err(KinforgeError::Validation("injected failure".into()))
+        });
+        assert!(failed.is_err());
+        assert!(!output.exists());
+        publish_new_file(&output, |file| {
+            file.write_all(b"complete")?;
+            Ok(())
+        }).unwrap();
+        assert!(publish_new_file(&output, |file| {
+            file.write_all(b"replacement")?;
+            Ok(())
+        }).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"complete");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
     #[test]

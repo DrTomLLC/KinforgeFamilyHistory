@@ -1180,6 +1180,10 @@ fn create_backup(config: &Config, db: Option<&Database>) -> KinforgeResult<std::
     if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
         return Err(KinforgeError::Validation("Backup path must be a real directory".into()));
     }
+    // Coordinate retention across concurrent processes using this database.
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true)
+        .truncate(false).open(dir.join(".backup.lock"))?;
+    lock.try_lock().map_err(|e| KinforgeError::Storage(format!("Backup already active or locking unavailable: {e}")))?;
     let path = kinforge_storage::backup::new_snapshot_path(&dir);
     match db {
         Some(db) => db.snapshot(&path)?,
@@ -1235,6 +1239,32 @@ impl Application {
             return Err(KinforgeError::Validation("In-memory database has no configured backup location".into()));
         }
         create_backup(&self.config, Some(&self.db))
+    }
+
+    /// Directory containing this database's snapshots (legacy backups remain untouched).
+    pub fn backup_directory(&self) -> KinforgeResult<std::path::PathBuf> {
+        backup_dir_for(&self.config)
+    }
+
+    /// Write a verified standalone database snapshot to a user-selected new path.
+    pub fn backup_to(&self, destination: &Path) -> KinforgeResult<()> {
+        self.db.snapshot(destination)
+    }
+
+    /// Import GEDCOM only after obtaining a recovery snapshot for a file-backed DB.
+    pub fn import_gedcom(&self, content: &str) -> KinforgeResult<kinforge_import_export::ImportStats> {
+        if self.db.is_file_backed() {
+            self.backup_now()?;
+        }
+        kinforge_import_export::import_gedcom(content, &self.db)
+    }
+
+    /// Import JSON only after obtaining a recovery snapshot for a file-backed DB.
+    pub fn import_json<R: std::io::Read>(&self, reader: &mut R) -> KinforgeResult<kinforge_import_export::ImportStats> {
+        if self.db.is_file_backed() {
+            self.backup_now()?;
+        }
+        kinforge_import_export::import_json(&self.db, reader)
     }
 
     /// List verified-format snapshots scoped to this database filename.
