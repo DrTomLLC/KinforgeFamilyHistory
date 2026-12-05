@@ -41,10 +41,16 @@ pub fn is_snapshot_name(path: &Path) -> bool {
         && Uuid::parse_str(uuid).is_ok()
 }
 
-/// Check physical consistency and foreign-key integrity, without migrations.
+/// Check an existing standalone snapshot without committing modifications.
+/// FTS5's integrity check requires a writable SQLite handle even when the
+/// index is valid. Roll back the verification transaction unconditionally.
+/// Read-only media can still be restored through a writable staged copy.
 pub fn verify_snapshot(path: &Path) -> KinforgeResult<()> {
-    let conn = read_only(path)?;
-    verify_connection(&conn)
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(storage)?;
+    let tx = conn.unchecked_transaction().map_err(storage)?;
+    let result = verify_connection(&tx);
+    tx.rollback().map_err(storage)?;
+    result
 }
 
 fn verify_connection(conn: &Connection) -> KinforgeResult<()> {
@@ -136,7 +142,7 @@ pub fn publish_new_file(
 /// Restore into a new path; never overwrite a live database or its WAL.
 pub fn restore_to_new_file(backup: &Path, destination: &Path) -> KinforgeResult<()> {
     let conn = read_only(backup)?;
-    verify_connection(&conn)?;
+    // Full integrity validation happens on the writable staged destination.
     let version = crate::migrations::schema_version(&conn).map_err(storage)?;
     if !(1..=crate::migrations::CURRENT_SCHEMA_VERSION).contains(&version) {
         return Err(KinforgeError::Storage("Backup schema is not supported".into()));
@@ -176,8 +182,11 @@ mod tests {
         let first = new_snapshot_path(&dir.0);
         assert!(is_snapshot_name(&first));
         db.snapshot(&first).unwrap();
+        verify_snapshot(&first).unwrap();
+        let original = fs::read(&first).unwrap();
         let restored = dir.0.join("restored.db");
         restore_to_new_file(&first, &restored).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), original);
         let copy = Database::open(&restored).unwrap();
         assert_eq!(copy.get_person(&person.id).unwrap(), person);
         assert!(restore_to_new_file(&first, &restored).is_err());
