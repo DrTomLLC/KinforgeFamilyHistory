@@ -267,6 +267,9 @@ impl Database {
     }
 
     pub fn delete_person(&self, id: &PersonId) -> KinforgeResult<()> {
+        self.atomic(|| {
+            self.conn.execute("DELETE FROM media_links WHERE entity_type='Event' AND entity_id IN (SELECT id FROM events WHERE person_id=?1)", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            self.conn.execute("DELETE FROM media_links WHERE entity_type='Person' AND entity_id=?1", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let affected = self
             .conn
             .execute("DELETE FROM people WHERE id = ?1", params![id.as_str()])
@@ -277,7 +280,7 @@ impl Database {
                 id: id.as_str(),
             });
         }
-        Ok(())
+        Ok(())        })
     }
 
     /// Resolve a UUID prefix to a full Person.  Accepts any unambiguous leading
@@ -478,6 +481,8 @@ impl Database {
     }
 
     pub fn delete_event(&self, id: &EventId) -> KinforgeResult<()> {
+        self.atomic(|| {
+            self.conn.execute("DELETE FROM media_links WHERE entity_type='Event' AND entity_id=?1", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let affected = self
             .conn
             .execute("DELETE FROM events WHERE id = ?1", params![id.as_str()])
@@ -488,7 +493,7 @@ impl Database {
                 id: id.as_str(),
             });
         }
-        Ok(())
+        Ok(())        })
     }
 
     // ── Places ───────────────────────────────────────────────────────────────
@@ -820,6 +825,8 @@ impl Database {
     }
 
     pub fn delete_source(&self, id: &SourceId) -> KinforgeResult<()> {
+        self.atomic(|| {
+            self.conn.execute("DELETE FROM media_links WHERE entity_type='Source' AND entity_id=?1", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let affected = self
             .conn
             .execute("DELETE FROM sources WHERE id = ?1", params![id.as_str()])
@@ -830,7 +837,7 @@ impl Database {
                 id: id.as_str(),
             });
         }
-        Ok(())
+        Ok(())        })
     }
 
     // ── Citations ─────────────────────────────────────────────────────────────
@@ -959,6 +966,17 @@ impl Database {
         .into_iter()
         .map(assemble_citation)
         .collect()
+    }
+
+    /// Keep task and media link identities during a transactional person merge.
+    pub fn reassign_person_attachments(&self, from: &PersonId, to: &PersonId) -> KinforgeResult<()> {
+        self.atomic(|| {
+            self.conn.execute("UPDATE research_tasks SET person_id=?2 WHERE person_id=?1",
+                params![from.as_str(), to.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            self.conn.execute("UPDATE media_links SET entity_id=?2 WHERE entity_type='Person' AND entity_id=?1",
+                params![from.as_str(), to.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Ok(())
+        })
     }
 
     /// Reassign all events from `from` to `to` (for person merge).
@@ -1255,6 +1273,12 @@ impl Database {
     // ── Media Links ──────────────────────────────────────────────────────────
 
     pub fn insert_media_link(&self, link: &MediaLink) -> KinforgeResult<()> {
+        self.atomic(|| {
+        match link.entity_type {
+            MediaEntityType::Person => { self.get_person(&PersonId::from_str(&link.entity_id)?)?; },
+            MediaEntityType::Event => { self.get_event(&EventId::from_str(&link.entity_id)?)?; },
+            MediaEntityType::Source => { self.get_source(&SourceId::from_str(&link.entity_id)?)?; },
+        }
         self.conn
             .execute(
                 "INSERT INTO media_links (id, media_id, entity_type, entity_id)
@@ -1267,7 +1291,7 @@ impl Database {
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        Ok(())
+        Ok(())        })
     }
 
     pub fn delete_media_link(&self, id: &MediaLinkId) -> KinforgeResult<()> {

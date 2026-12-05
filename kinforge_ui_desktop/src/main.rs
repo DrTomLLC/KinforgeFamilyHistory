@@ -77,6 +77,7 @@ struct KinforgeApp {
     people: Vec<Person>,
     people_search: String,
     selected_person_id: Option<PersonId>,
+    confirm_delete_person: Option<PersonId>,
     person_events: Vec<Event>,
     person_relationships: Vec<Relationship>,
     show_add_person: bool,
@@ -123,6 +124,7 @@ impl KinforgeApp {
             people: Vec::new(),
             people_search: String::new(),
             selected_person_id: None,
+            confirm_delete_person: None,
             person_events: Vec::new(),
             person_relationships: Vec::new(),
             show_add_person: false,
@@ -453,16 +455,30 @@ impl KinforgeApp {
                         .button(egui::RichText::new("🗑  Delete Person").color(egui::Color32::RED))
                         .clicked()
                     {
-                        if let Some(app) = &self.app {
-                            match app.delete_person(pid) {
-                                Ok(_) => self.status_msg = "Person deleted.".to_string(),
-                                Err(e) => self.status_msg = e.to_string(),
+                        self.confirm_delete_person = Some(pid.clone());
+                    }
+                    if self.confirm_delete_person.as_ref() == Some(pid) {
+                        ui.label("Delete this person, their events, citations and relationships? A recovery snapshot is required.");
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                self.confirm_delete_person = None;
                             }
-                        }
-                        self.selected_person_id = None;
-                        self.person_events.clear();
-                        self.person_relationships.clear();
-                        self.refresh_people();
+                            if ui.button("Confirm deletion").clicked() {
+                                self.confirm_delete_person = None;
+                                if let Some(app) = &self.app {
+                                    match app.delete_person(pid) {
+                                        Ok(_) => {
+                                            self.status_msg = format!("Person deleted. Recovery snapshot: {}", app.recovery_directory().map(|p| p.display().to_string()).unwrap_or_default());
+                                            self.selected_person_id = None;
+                                            self.person_events.clear();
+                                            self.person_relationships.clear();
+                                            self.refresh_people();
+                                        }
+                                        Err(e) => self.status_msg = e.to_string(),
+                                    }
+                                }
+                            }
+                        });
                     }
                 } else {
                     self.selected_person_id = None;

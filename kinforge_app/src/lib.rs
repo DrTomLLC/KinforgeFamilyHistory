@@ -197,6 +197,7 @@ impl Application {
         person_id: &PersonId,
         index: usize,
     ) -> KinforgeResult<Person> {
+        self.recovery_snapshot()?;
         let mut person = self.db.get_person(person_id)?;
         if person.names.len() <= 1 && index == 0 {
             return Err(KinforgeError::InvalidField {
@@ -266,7 +267,8 @@ impl Application {
     }
 
     pub fn delete_person(&self, id: &PersonId) -> KinforgeResult<()> {
-        self.db.delete_person(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_person(id))
     }
 
     // ── ID resolution (full UUID or unambiguous prefix) ────────────────────
@@ -369,16 +371,26 @@ impl Application {
             ));
         }
 
+        self.recovery_snapshot()?;
+        self.db.atomic(|| {
         let source = self.db.get_person(source_id)?;
         let mut target = self.db.get_person(target_id)?;
+        if source.sex != Sex::Unknown && target.sex != Sex::Unknown && source.sex != target.sex {
+            return Err(KinforgeError::Validation("Conflicting recorded sex: review both people before merging".into()));
+        }
+        if self.db.list_relationships_for_person(source_id)?.iter().any(|r| {
+            (r.person1_id == *source_id && r.person2_id == *target_id) ||
+            (r.person2_id == *source_id && r.person1_id == *target_id)
+        }) {
+            return Err(KinforgeError::Validation("People have a recorded relationship; review before merging".into()));
+        }
+        if target.sex == Sex::Unknown {
+            target.sex = source.sex.clone();
+        }
 
-        // Copy unique names (match on given + surname).
+        // Preserve complete distinct name variants, including name types and suffixes.
         for name in &source.names {
-            let already = target.names.iter().any(|n| {
-                n.given.as_deref() == name.given.as_deref()
-                    && n.surname.as_deref() == name.surname.as_deref()
-            });
-            if !already {
+            if !target.names.contains(name) {
                 target.names.push(name.clone());
             }
         }
@@ -399,10 +411,12 @@ impl Application {
         self.db
             .reassign_relationships_to_person(source_id, target_id)?;
 
-        // Delete source person (cascade removes their person_names only; events/rels moved).
+        // Move person-linked tasks and media without discarding their identities.
+        self.db.reassign_person_attachments(source_id, target_id)?;
         self.db.delete_person(source_id)?;
 
         self.db.get_person(target_id)
+        })
     }
 
     // ── Data integrity check ───────────────────────────────────────────────
@@ -635,7 +649,8 @@ impl Application {
     }
 
     pub fn delete_event(&self, id: &EventId) -> KinforgeResult<()> {
-        self.db.delete_event(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_event(id))
     }
 
     pub fn list_events_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Event>> {
@@ -675,7 +690,8 @@ impl Application {
     }
 
     pub fn delete_place(&self, id: &PlaceId) -> KinforgeResult<()> {
-        self.db.delete_place(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_place(id))
     }
 
     pub fn list_places(&self) -> KinforgeResult<Vec<Place>> {
@@ -716,7 +732,8 @@ impl Application {
     }
 
     pub fn delete_relationship(&self, id: &RelationshipId) -> KinforgeResult<()> {
-        self.db.delete_relationship(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_relationship(id))
     }
 
     pub fn get_relationship(&self, id: &RelationshipId) -> KinforgeResult<Relationship> {
@@ -765,7 +782,8 @@ impl Application {
     }
 
     pub fn delete_source(&self, id: &SourceId) -> KinforgeResult<()> {
-        self.db.delete_source(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_source(id))
     }
 
     pub fn get_source(&self, id: &SourceId) -> KinforgeResult<Source> {
@@ -800,7 +818,8 @@ impl Application {
     }
 
     pub fn delete_citation(&self, id: &CitationId) -> KinforgeResult<()> {
-        self.db.delete_citation(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_citation(id))
     }
 
     pub fn get_citation(&self, id: &CitationId) -> KinforgeResult<Citation> {
@@ -848,7 +867,8 @@ impl Application {
     }
 
     pub fn delete_media(&self, id: &MediaId) -> KinforgeResult<()> {
-        self.db.delete_media(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_media(id))
     }
 
     pub fn get_media(&self, id: &MediaId) -> KinforgeResult<Media> {
@@ -874,7 +894,8 @@ impl Application {
     }
 
     pub fn detach_media(&self, link_id: &MediaLinkId) -> KinforgeResult<()> {
-        self.db.delete_media_link(link_id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_media_link(link_id))
     }
 
     pub fn list_media_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Media>> {
@@ -1128,7 +1149,8 @@ impl Application {
     }
 
     pub fn delete_task(&self, id: &TaskId) -> KinforgeResult<()> {
-        self.db.delete_task(id)
+        self.recovery_snapshot()?;
+        self.db.atomic(|| self.db.delete_task(id))
     }
 
     pub fn list_tasks(&self) -> KinforgeResult<Vec<Task>> {
@@ -1196,10 +1218,13 @@ fn create_backup(config: &Config, db: Option<&Database>) -> KinforgeResult<std::
         if entry.path == path {
             continue;
         }
-        if retained < max {
-            retained += 1;
-        } else if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
-            std::fs::remove_file(entry.path)?;
+        // Invalid backups are never counted toward the retained verified set or removed.
+        if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
+            if retained < max {
+                retained += 1;
+            } else {
+                std::fs::remove_file(entry.path)?;
+            }
         }
     }
     Ok(path)
@@ -1233,6 +1258,23 @@ fn scan_backup_dir(dir: &Path) -> KinforgeResult<Vec<BackupInfo>> {
 }
 
 impl Application {
+    /// Durable pre-destructive snapshots are not subject to ordinary backup rotation.
+    pub fn recovery_directory(&self) -> KinforgeResult<std::path::PathBuf> {
+        Ok(backup_dir_for(&self.config)?.join("recovery"))
+    }
+
+    fn recovery_snapshot(&self) -> KinforgeResult<()> {
+        if self.db.is_file_backed() {
+            let dir = self.recovery_directory()?;
+            std::fs::create_dir_all(&dir)?;
+            if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
+                return Err(KinforgeError::Validation("Recovery directory must be a real directory".into()));
+            }
+            self.db.snapshot(&kinforge_storage::backup::new_snapshot_path(&dir))?;
+        }
+        Ok(())
+    }
+
     /// Create a manual snapshot and return its exact path.
     pub fn backup_now(&self) -> KinforgeResult<std::path::PathBuf> {
         if !self.db.is_file_backed() {

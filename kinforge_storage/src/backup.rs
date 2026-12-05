@@ -71,12 +71,28 @@ pub fn snapshot_file(source: &Path, destination: &Path) -> KinforgeResult<()> {
     snapshot_connection(&source, destination)
 }
 
-pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> KinforgeResult<()> {
-    if destination.try_exists()? {
-        return Err(KinforgeError::Io(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists, "Snapshot destination already exists",
-        )));
+fn ensure_unused_snapshot_destination(destination: &Path) -> KinforgeResult<()> {
+    let mut paths = vec![destination.to_path_buf()];
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = destination.as_os_str().to_os_string();
+        name.push(suffix);
+        paths.push(PathBuf::from(name));
     }
+    for path in paths {
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Err(KinforgeError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("Snapshot destination or SQLite sidecar already exists: {}", path.display()),
+            ))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> KinforgeResult<()> {
+    ensure_unused_snapshot_destination(destination)?;
     let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let staged = parent.join(format!(".kf-{}.part", Uuid::new_v4()));
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
@@ -114,6 +130,7 @@ pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> Ki
     fs::OpenOptions::new().write(true).open(&staged.0)?.sync_all()?;
     // No-overwrite atomic publication, even if another process creates the destination.
     // Unsupported filesystems fail safely without replacing existing data.
+    ensure_unused_snapshot_destination(destination)?;
     fs::hard_link(&staged.0, destination)?;
     #[cfg(unix)]
     fs::File::open(parent)?.sync_all()?;
@@ -240,5 +257,24 @@ mod tests {
         assert!(snapshot_file(&bad, &absent).is_err());
         assert!(!absent.exists());
         assert_eq!(fs::read(&existing).unwrap(), b"keep me");
+    }
+}
+
+
+#[cfg(test)]
+mod destination_safety_tests {
+    use super::*;
+    #[test]
+    fn refuses_existing_sqlite_sidecars() {
+        let dir = std::env::temp_dir().join(format!("kf-sidecar-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let destination = dir.join("restored.db");
+        let sidecar = dir.join("restored.db-wal");
+        fs::write(&sidecar, b"existing recovery data").unwrap();
+        let db = crate::Database::open_in_memory().unwrap();
+        assert!(db.snapshot(&destination).is_err());
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&sidecar).unwrap(), b"existing recovery data");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

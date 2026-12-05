@@ -2077,3 +2077,50 @@ fn plugin_fires_relationship_added_event() {
     a.add_relationship(RelationshipType::ParentChild, p1.id, p2.id, None).unwrap();
     assert!(!fired.lock().unwrap().is_empty());
 }
+
+
+#[test]
+fn destructive_person_delete_has_independent_recovery_snapshot() {
+    let dir = std::env::temp_dir().join(format!("kf-recovery-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = kinforge_config::Config { database_path: dir.join("live.db"), max_backups: 1, ..Default::default() };
+    let a = Application::open(config).unwrap();
+    let p = a.add_person(Some("Recovery"), Some("Test"), Sex::Unknown, None).unwrap();
+    let event = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
+    a.delete_person(&p.id).unwrap();
+    assert!(a.get_person(&p.id).is_err());
+    let snapshots: Vec<_> = std::fs::read_dir(a.recovery_directory().unwrap()).unwrap().map(|x| x.unwrap().path()).collect();
+    assert_eq!(snapshots.len(), 1);
+    a.backup_now().unwrap();
+    a.backup_now().unwrap();
+    let restored = dir.join("restored.db");
+    Application::restore_backup_to(&snapshots[0], &restored).unwrap();
+    let db = kinforge_storage::Database::open(&restored).unwrap();
+    assert_eq!(db.get_person(&p.id).unwrap().id, p.id);
+    assert_eq!(db.get_event(&event.id).unwrap().id, event.id);
+    drop(db);
+    drop(a);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn merge_keeps_task_and_media_link_and_rejects_conflict() {
+    use kinforge_core::models::{Media, MediaType, MediaEntityType, MediaLink};
+    let a = app();
+    let from = a.add_person(Some("Same"), Some("Person"), Sex::Male, None).unwrap();
+    let to = a.add_person(Some("Same"), Some("Person"), Sex::Unknown, None).unwrap();
+    let task = a.add_task("Research", Some(from.id.clone()), TaskPriority::High, None).unwrap();
+    let media = Media::new("Record", MediaType::Document);
+    a.database().insert_media(&media).unwrap();
+    let link = MediaLink::new(media.id.clone(), MediaEntityType::Person, from.id.as_str());
+    a.database().insert_media_link(&link).unwrap();
+    a.merge_person(&from.id, &to.id).unwrap();
+    assert_eq!(a.get_person(&to.id).unwrap().sex, Sex::Male);
+    assert_eq!(a.get_task(&task.id).unwrap().person_id.as_ref(), Some(&to.id));
+    let links = a.list_media_links_for_media(&media.id).unwrap();
+    assert_eq!(links[0].id, link.id);
+    assert_eq!(links[0].entity_id, to.id.as_str());
+    let conflict = a.add_person(Some("Other"), Some("Person"), Sex::Female, None).unwrap();
+    assert!(a.merge_person(&conflict.id, &to.id).is_err());
+    assert!(a.get_person(&conflict.id).is_ok());
+}
