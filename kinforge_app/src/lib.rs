@@ -40,6 +40,7 @@ pub struct Application {
     db: Database,
     pub config: Config,
     plugins: Mutex<PluginRegistry>,
+    last_backup_token: Mutex<Option<(u64,i64)>>,
 }
 
 impl Application {
@@ -90,7 +91,7 @@ impl Application {
         }
 
         let db = Database::open(&config.database_path)?;
-        Ok(Self { db, config, plugins: Mutex::new(PluginRegistry::new()) })
+        Ok(Self { db, config, plugins: Mutex::new(PluginRegistry::new()), last_backup_token:Mutex::new(None) })
     }
 
     pub fn open_in_memory() -> KinforgeResult<Self> {
@@ -99,6 +100,7 @@ impl Application {
             db,
             config: Config::default(),
             plugins: Mutex::new(PluginRegistry::new()),
+            last_backup_token: Mutex::new(None),
         })
     }
 
@@ -1465,7 +1467,57 @@ impl Application {
         if !self.db.is_file_backed() {
             return Err(KinforgeError::Validation("In-memory database has no configured backup location".into()));
         }
-        create_backup(&self.config, Some(&self.db))
+        // Capture the token before the copy. Concurrent changes during the
+        // snapshot remain eligible for another automatic backup.
+        let token=self.db.change_token()?;
+        let primary=create_backup(&self.config, Some(&self.db))?;
+        if let Some(dir)=&self.config.secondary_backup_dir {
+            std::fs::create_dir_all(dir)?;
+            if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+                return Err(KinforgeError::Validation("Secondary backup must be a real directory".into()));
+            }
+            if std::fs::canonicalize(dir)? == std::fs::canonicalize(self.backup_directory()?)? {
+                return Err(KinforgeError::Validation("Secondary backup must use a separate directory".into()));
+            }
+            // Copy the *same* verified snapshot to the independent location.
+            // Use database-scoped subdirectory and ordinary retention there too.
+            let name=self.config.database_path.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
+            let secondary=dir.join(name);
+            std::fs::create_dir_all(&secondary)?;
+            if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir()
+                || std::fs::canonicalize(&secondary)? == std::fs::canonicalize(self.backup_directory()?)? {
+                return Err(KinforgeError::Validation("Secondary backup must use a separate database directory".into()));
+            }
+            let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(secondary.join(".backup.lock"))?;
+            lock.try_lock().map_err(|e|KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
+            let destination=secondary.join(primary.file_name().ok_or_else(||KinforgeError::Storage("Snapshot filename missing".into()))?);
+            kinforge_storage::backup::restore_to_new_file(&primary,&destination)?;
+            let mut retained=1usize;
+            for entry in scan_backup_dir(&secondary)? {
+                if entry.path==destination {continue;}
+                if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
+                    if retained < self.config.max_backups.max(1) as usize {retained+=1;} else {std::fs::remove_file(entry.path)?;}
+                }
+            }
+        }
+        *self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?=Some(token);
+        Ok(primary)
+    }
+
+    /// No duplicate snapshots on idle timer ticks. A failed backup leaves the
+    /// previous token unchanged, so the next check retries it.
+    pub fn backup_if_changed(&self)->KinforgeResult<Option<std::path::PathBuf>> {
+        if !self.db.is_file_backed() {return Ok(None);}
+        let token=self.db.change_token()?;
+        let previous=*self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?;
+        if previous==Some(token) {return Ok(None);}
+        self.backup_now().map(Some)
+    }
+
+    /// Recovery snapshots are never silently pruned. Display their real size.
+    pub fn recovery_usage(&self)->KinforgeResult<(usize,u64)> {
+        let snapshots=scan_backup_dir(&self.recovery_directory()?)?;
+        Ok((snapshots.len(),snapshots.iter().map(|b|b.size_bytes).sum()))
     }
 
     /// Directory containing this database's snapshots (legacy backups remain untouched).

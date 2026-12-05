@@ -2265,3 +2265,31 @@ fn independent_claim_assessment_and_merge_preserve_evidence() {
     assert_eq!(a.list_claims().unwrap(),vec![revised]);
     assert!(a.list_relationships_for_person(&p.id).unwrap().is_empty());
 }
+
+#[test]
+fn changed_only_backup_detects_external_writes_and_secondary_failure() {
+    let dir=std::env::temp_dir().join(format!("kf-auto-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=kinforge_config::Config {database_path:dir.join("family.db"),backup_on_open:false,
+        secondary_backup_dir:Some(dir.join("secondary")),max_backups:2,..Default::default()};
+    let a=Application::open(cfg.clone()).unwrap();
+    assert!(a.backup_if_changed().unwrap().is_some());
+    assert!(a.backup_if_changed().unwrap().is_none());
+    a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
+    let path=a.backup_if_changed().unwrap().unwrap();
+    assert!(dir.join("secondary").join("family.db").join(path.file_name().unwrap()).is_file());
+    assert!(a.backup_if_changed().unwrap().is_none());
+    let mut other_cfg=cfg.clone();other_cfg.secondary_backup_dir=None;
+    let b=Application::open(other_cfg).unwrap();
+    b.add_person(Some("External"),None,Sex::Unknown,None).unwrap();
+    assert!(a.backup_if_changed().unwrap().is_some());
+    assert!(a.backup_if_changed().unwrap().is_none());
+    let mut broken=cfg;broken.secondary_backup_dir=Some(dir.join("broken"));
+    std::fs::write(dir.join("broken"),b"not a directory").unwrap();
+    let c=Application::open(broken).unwrap();
+    assert!(c.backup_if_changed().is_err());
+    assert!(c.backup_if_changed().is_err());
+}

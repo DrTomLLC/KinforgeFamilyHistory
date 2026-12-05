@@ -72,6 +72,14 @@ impl Database {
         self.conn.path().is_some_and(|p| !p.is_empty() && p != ":memory:")
     }
 
+    /// Connection-local change counter plus changes made by other connections.
+    /// Never persist or compare across distinct connections.
+    pub fn change_token(&self) -> KinforgeResult<(u64,i64)> {
+        let external=self.conn.query_row("PRAGMA data_version",[],|r|r.get::<_,i64>(0))
+            .map_err(|e|KinforgeError::Storage(e.to_string()))?;
+        Ok((self.conn.total_changes(),external))
+    }
+
     /// Create a verified standalone snapshot without replacing an existing file.
     pub fn snapshot(&self, destination: &Path) -> KinforgeResult<()> {
         crate::backup::snapshot_connection(&self.conn, destination)
