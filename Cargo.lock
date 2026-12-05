@@ -1539,6 +1539,7 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
+ "image",
  "kinforge_app",
  "kinforge_config",
  "kinforge_core",

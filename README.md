@@ -58,6 +58,8 @@ Before a destructive or overwriting application operation, Kinforge reserves the
 
 Use the Evidence view or `kinforge claim --help` to record competing claims without fabricating relationships. Original media is preserved in the database; older external path references remain external unless explicitly imported. Managed files currently have a 32 MiB per-file limit; portable JSON/sync has a 128 MiB aggregate original-file limit. Native SQLite snapshots preserve larger total collections.
 
+The desktop Media tab manages preserved originals and external references. Open it directly, or use Manage person/source media or an event's Media action for a scoped library. Create records with historical dates and descriptions, paste or drop an original path, and explicitly save. Attach one original to multiple people, events or sources without duplicating its bytes. Verify the original checksum, inspect bounded PNG/text previews, or extract any supported original to a new file for an external viewer. Metadata edits reject stale records; attachment removal keeps the original, and confirmed deletion requires protected recovery. No external file is modified or deleted. Other image formats, PDFs, audio and video are preserved as exact bytes and can be extracted, not rendered in-app.
+
 Use `kinforge media preserve --help` and `kinforge media extract --help` for verified byte preservation and retrieval.
 
 ## Data interchange

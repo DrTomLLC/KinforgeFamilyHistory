@@ -18,3 +18,4 @@ eframe = { workspace = true }
 egui = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
+image = { version = "0.25.10", default-features = false, features = ["png"] }

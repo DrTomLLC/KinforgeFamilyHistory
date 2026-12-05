@@ -14,8 +14,25 @@ pub(super) struct Library{
     detach:Option<MediaLink>,
     preserve:Option<(Media,String)>,
     extract:Option<(MediaId,String)>,
-    preview:Option<(MediaId,Option<Result<String,String>>)>,
+    preview:Option<(MediaId,Option<Result<Preview,String>>)>,
 }
+struct Preview{
+    text:String,
+    image:Option<egui::TextureHandle>,
+}
+fn decode_png(bytes:&[u8])->Result<egui::ColorImage,String>{
+    // Explicit dimension and allocation limits before decoding untrusted scans.
+    let mut reader=image::ImageReader::with_format(std::io::Cursor::new(bytes),image::ImageFormat::Png);
+    let mut limits=image::Limits::default();
+    limits.max_image_width=Some(4096);
+    limits.max_image_height=Some(4096);
+    limits.max_alloc=Some(96*1024*1024);
+    reader.limits(limits);
+    let decoded=reader.decode().map_err(|e|e.to_string())?.thumbnail(1400,1400).to_rgba8();
+    let size=[decoded.width() as usize,decoded.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(size,decoded.as_raw()))
+}
+
 struct Editor{original:Option<Media>,draft:Media,copy_original:bool,file:String,target:Option<Target>}
 struct Attachment{media:MediaId,kind:MediaEntityType,id:String,search:String}
 struct Deletion{media:Media,links:Vec<MediaLink>,original:bool,confirmed:bool}
@@ -147,16 +164,29 @@ impl Library{
                 let original=app.database().get_original(&id).map_err(|e|e.to_string())?;
                 // Bounded text-only inspection, no executable rendering.
                 let header=format!("{}\n{} bytes\nSHA-256: {}\n",original.filename,original.bytes.len(),original.sha256);
-                let n=original.bytes.len().min(65536);
-                match std::str::from_utf8(&original.bytes[..n]){
-                    Ok(t) if !t.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))=>{
-                        Ok(format!("{header}\n{t}{}",if n<original.bytes.len(){"\n[Preview truncated; extract full original.]"}else{""}))
-                    }
-                    _=>Ok(format!("{header}\nBinary original verified. Extract to a new file to inspect with your preferred viewer.")),
+                if original.bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
+                    return match decode_png(&original.bytes){
+                        Ok(image)=>Ok(Preview{text:header,image:Some(ctx.load_texture("managed_original",image,egui::TextureOptions::LINEAR))}),
+                        Err(e)=>Ok(Preview{text:format!("{header}\nPreview unavailable: {e}. Verified original is intact; extract to inspect."),image:None}),
+                    };
                 }
+                let n=original.bytes.len().min(65536);
+                let text=match std::str::from_utf8(&original.bytes[..n]){
+                    Ok(t) if !t.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))=>{
+                        format!("{header}\n{t}{}",if n<original.bytes.len(){"\n[Preview truncated; extract full original.]"}else{""})
+                    }
+                    _=>format!("{header}\nBinary original verified. Extract to a new file to inspect with your preferred viewer."),
+                };
+                Ok(Preview{text,image:None})
             });
             egui::Window::new("Original inspection").open(&mut open).default_width(550.0).show(ctx,|ui|{
-                match contents{Ok(t)=>{egui::ScrollArea::vertical().max_height(460.0).show(ui,|ui|{ui.label(t.as_str());});},Err(e)=>error(ui,e.as_str())}
+                match contents{
+                    Ok(preview)=>{egui::ScrollArea::both().max_height(460.0).show(ui,|ui|{
+                        ui.label(&preview.text);
+                        if let Some(texture)=&preview.image{ui.add(egui::Image::new(texture).max_width(520.0).max_height(420.0));}
+                    });}
+                    Err(e)=>error(ui,e.as_str())
+                }
             });
             if open{self.preview=Some((id,result));}
         }
@@ -341,5 +371,20 @@ mod tests{
         lib.preserve=Some((m,input.display().to_string()));
         click(&ctx,&mut lib,&app,&mut status,"Preserve file");
         assert!(lib.preserve.is_some());assert_eq!(app.list_original_info().unwrap().len(),1);
+    }
+
+    #[test]
+    fn bounded_png_preview_decodes_valid_image_and_rejects_invalid_data(){
+        use image::ImageEncoder;
+        let mut png=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(&[255,0,0,255],1,1,image::ExtendedColorType::Rgba8).unwrap();
+        let preview=decode_png(&png).unwrap();
+        assert_eq!(preview.size,[1,1]);assert_eq!(preview.pixels[0],egui::Color32::RED);
+        assert!(decode_png(b"not an image").is_err());
+        // Modify the IHDR dimensions and CRC using a real encoded oversized
+        // image with minimal pixel data, so dimension validation is exercised.
+        let mut wide=Vec::new();
+        image::codecs::png::PngEncoder::new(&mut wide).write_image(&vec![0;4097*4],4097,1,image::ExtendedColorType::Rgba8).unwrap();
+        assert!(decode_png(&wide).is_err());
     }
 }
