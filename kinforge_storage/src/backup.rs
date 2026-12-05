@@ -72,6 +72,11 @@ pub fn snapshot_file(source: &Path, destination: &Path) -> KinforgeResult<()> {
 }
 
 pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> KinforgeResult<()> {
+    if destination.try_exists()? {
+        return Err(KinforgeError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists, "Snapshot destination already exists",
+        )));
+    }
     let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let staged = parent.join(format!(".kf-{}.part", Uuid::new_v4()));
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
@@ -120,6 +125,11 @@ pub fn publish_new_file(
     destination: &Path,
     write: impl FnOnce(&mut fs::File) -> KinforgeResult<()>,
 ) -> KinforgeResult<()> {
+    if destination.try_exists()? {
+        return Err(KinforgeError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists, "Export destination already exists",
+        )));
+    }
     let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let path = parent.join(format!(".kf-export-{}.part", Uuid::new_v4()));
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
