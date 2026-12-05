@@ -145,13 +145,12 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
                 );
                 for p in &results {
                     let birth_str = if birth_year_from.is_some() || birth_year_to.is_some() {
-                        app.list_events_for_person(&p.id)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .find(|e| matches!(e.event_type, kinforge_core::models::EventType::Birth))
-                            .and_then(|e| e.date)
-                            .map(|d| format!(" b.{}", d.to_string()))
-                            .unwrap_or_default()
+                        let dates: Vec<_> = app.list_events_for_person(&p.id)?
+                            .into_iter().filter(|e| e.event_type == kinforge_core::models::EventType::Birth)
+                            .filter_map(|e| e.date)
+                            .filter(|d| d.overlaps_years(birth_year_from,birth_year_to))
+                            .map(|d| d.to_string()).collect();
+                        format!(" b.{}", dates.join(" | "))
                     } else {
                         String::new()
                     };
@@ -167,7 +166,7 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
         }
 
         SearchCommands::Sources { title, author, from_year, to_year } => {
-            if title.is_none() && author.is_none() && from_year.is_none() {
+            if title.is_none() && author.is_none() && from_year.is_none() && to_year.is_none() {
                 println!(
                     "{}",
                     "Provide at least one filter: --title, --author, or --from-year/--to-year."
@@ -182,8 +181,11 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
             if let Some(ref a) = author {
                 q = q.author_contains(a.as_str());
             }
-            if let (Some(f), Some(t)) = (from_year, to_year) {
-                q = q.year_range(f, t);
+            if from_year.is_some() || to_year.is_some() {
+                let f=from_year.unwrap_or(i32::MIN);
+                let t=to_year.unwrap_or(i32::MAX);
+                if f>t { anyhow::bail!("Invalid source year range"); }
+                q=q.year_range(f,t);
             }
             let results = q.run(app.database())?;
             if results.is_empty() {

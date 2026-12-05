@@ -40,6 +40,30 @@ impl EventDate {
         None
     }
 
+    /// Search interval, not a claim of exact precision. Approximate expressions
+    /// use the stated period as an anchor; unknown calendars and prose stay unknown.
+    /// None bounds denote an open-ended interval.
+    pub fn search_bounds(&self) -> Option<(Option<NaiveDate>, Option<NaiveDate>)> {
+        match self {
+            Self::Exact(d) | Self::Approximate(d) => Some((Some(*d), Some(*d))),
+            Self::Before(d) => Some((None, Some(d.pred_opt()?))),
+            Self::After(d) => Some((Some(d.succ_opt()?), None)),
+            Self::Between(a,b) if a <= b => Some((Some(*a),Some(*b))),
+            Self::Verbatim(text) => expression_bounds(text),
+            _ => None,
+        }
+    }
+
+    pub fn overlaps_years(&self, from: Option<i32>, to: Option<i32>) -> bool {
+        let Some((start,end)) = self.search_bounds() else { return false };
+        let lower = from.and_then(|y| NaiveDate::from_ymd_opt(y,1,1));
+        let upper = to.and_then(|y| NaiveDate::from_ymd_opt(y,12,31));
+        if from.is_some() && lower.is_none() || to.is_some() && upper.is_none() { return false; }
+        if matches!((lower,upper), (Some(a),Some(b)) if a>b) { return false; }
+        !matches!((end,lower),(Some(a),Some(b)) if a<b)
+            && !matches!((start,upper),(Some(a),Some(b)) if a>b)
+    }
+
     pub fn kind_str(&self) -> &'static str {
         match self {
             EventDate::Exact(_) => "exact",
@@ -92,6 +116,64 @@ impl EventDate {
     }
 }
 
+// Strict Gregorian-style expressions only. Do not guess calendar conversions
+// or pull a year out of arbitrary prose.
+fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+    let text = text.trim().to_ascii_uppercase();
+    if let Some(EventDate::Exact(day)) = EventDate::parse_calendar_input(&text) { return Some((day,day)); }
+    if text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit()) {
+        let year = text.parse::<i32>().ok()?;
+        if year <= 0 { return None; }
+        return Some((NaiveDate::from_ymd_opt(year,1,1)?,NaiveDate::from_ymd_opt(year,12,31)?));
+    }
+    let canonical = match EventDate::parse_calendar_input(&text) {
+        Some(EventDate::Verbatim(v)) => v,
+        _ => text,
+    };
+    let parts: Vec<_> = canonical.split_whitespace().collect();
+    const MONTHS: [&str;12] = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
+    let (day, month, year) = match parts.as_slice() {
+        [m,y] => (None,*m,*y),
+        [d,m,y] => (Some(d.parse::<u32>().ok()?),*m,*y),
+        _ => return None,
+    };
+    if year.len()!=4 || !year.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let year = year.parse::<i32>().ok()?;
+    if year <= 0 { return None; }
+    let month = MONTHS.iter().position(|m| *m==month)? as u32+1;
+    if let Some(day)=day { let date=NaiveDate::from_ymd_opt(year,month,day)?; return Some((date,date)); }
+    let first=NaiveDate::from_ymd_opt(year,month,1)?;
+    let next=if month==12 {NaiveDate::from_ymd_opt(year+1,1,1)?} else {NaiveDate::from_ymd_opt(year,month+1,1)?};
+    Some((first,next.pred_opt()?))
+}
+fn expression_bounds(text: &str) -> Option<(Option<NaiveDate>,Option<NaiveDate>)> {
+    let text = text.trim().to_ascii_uppercase();
+    for (prefix,separator) in [("BET "," AND "),("BETWEEN "," AND "),("FROM "," TO ")] {
+        if let Some(rest)=text.strip_prefix(prefix) {
+            let (a,b)=rest.split_once(separator)?;
+            let (start,_)=period_bounds(a)?;
+            let (_,end)=period_bounds(b)?;
+            return (start<=end).then_some((Some(start),Some(end)));
+        }
+    }
+    for prefix in ["BEF ","BEFORE "] {
+        if let Some(rest)=text.strip_prefix(prefix) { return Some((None,Some(period_bounds(rest)?.0.pred_opt()?))); }
+    }
+    for prefix in ["AFT ","AFTER "] {
+        if let Some(rest)=text.strip_prefix(prefix) { return Some((Some(period_bounds(rest)?.1.succ_opt()?),None)); }
+    }
+    if let Some(rest)=text.strip_prefix("FROM ") { return Some((Some(period_bounds(rest)?.0),None)); }
+    if let Some(rest)=text.strip_prefix("TO ") { return Some((None,Some(period_bounds(rest)?.1))); }
+    for prefix in ["ABT ","ABOUT ","CAL ","EST "] {
+        if let Some(rest)=text.strip_prefix(prefix) {
+            let (a,b)=period_bounds(rest)?;
+            return Some((Some(a),Some(b)));
+        }
+    }
+    let (a,b)=period_bounds(&text)?;
+    Some((Some(a),Some(b)))
+}
+
 impl fmt::Display for EventDate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -127,5 +209,22 @@ mod precision_tests {
         assert_eq!(EventDate::parse_calendar_input("1837-12-10"), Some(EventDate::Exact(NaiveDate::from_ymd_opt(1837, 12, 10).unwrap())));
         let original = EventDate::Verbatim("BET 1836 AND 1838".into());
         assert_eq!(EventDate::from_parts(original.kind_str(), original.date_str().as_deref(), None), Some(original));
+    }
+
+    #[test]
+    fn search_bounds_preserve_precision_and_unresolved_calendars() {
+        let verbatim = |s:&str| EventDate::Verbatim(s.into());
+        assert!(verbatim("1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("DEC 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("BET 1836 AND 1838").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("BEF 1837").overlaps_years(Some(1830),Some(1836)));
+        assert!(!verbatim("BEF 1837").overlaps_years(Some(1837),None));
+        assert!(!verbatim("AFT 1837").overlaps_years(None,Some(1837)));
+        assert!(verbatim("AFT 1837").overlaps_years(Some(1838),None));
+        assert!(verbatim("ABT 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(!verbatim("@#DJULIAN@ 10 DEC 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(!verbatim("probably in 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(!verbatim("FEB 30 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(!verbatim("1837").overlaps_years(Some(1838),Some(1836)));
     }
 }
