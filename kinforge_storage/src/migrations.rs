@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -65,6 +65,10 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     if version < 6 {
         tx.execute_batch(MIGRATION_6)?;
         tx.execute("INSERT INTO schema_version (version) VALUES (6)", [])?;
+    }
+    if version < 7 {
+        tx.execute_batch(MIGRATION_7)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (7)", [])?;
     }
     tx.commit()?;
     Ok(())
@@ -197,6 +201,49 @@ CREATE TABLE managed_originals (
     sha256 TEXT NOT NULL CHECK(length(sha256) = 64),
     data BLOB NOT NULL CHECK(length(data) <= 33554432)
 );";
+
+// Existing records are preserved, even if they contain historical mistakes.
+// UNION (not UNION ALL) guarantees termination even in a previously cyclic graph.
+const MIGRATION_7: &str = "
+CREATE TRIGGER relationship_no_self_insert
+BEFORE INSERT ON relationships WHEN NEW.person1_id = NEW.person2_id
+BEGIN SELECT RAISE(ABORT, 'Self relationship'); END;
+CREATE TRIGGER relationship_no_self_update
+BEFORE UPDATE OF person1_id, person2_id ON relationships WHEN NEW.person1_id = NEW.person2_id
+BEGIN SELECT RAISE(ABORT, 'Self relationship'); END;
+CREATE TRIGGER relationship_no_cycle_insert
+BEFORE INSERT ON relationships
+WHEN NEW.rel_type = 'ParentChild'
+BEGIN
+    SELECT RAISE(ABORT, 'Biological ancestry cycle')
+    WHERE EXISTS (
+        WITH RECURSIVE descendants(id) AS (
+            SELECT NEW.person2_id
+            UNION
+            SELECT r.person2_id FROM relationships r
+            JOIN descendants d ON r.person1_id = d.id
+            WHERE r.rel_type = 'ParentChild'
+        )
+        SELECT 1 FROM descendants WHERE id = NEW.person1_id
+    );
+END;
+CREATE TRIGGER relationship_no_cycle_update
+BEFORE UPDATE OF rel_type, person1_id, person2_id ON relationships
+WHEN NEW.rel_type = 'ParentChild'
+BEGIN
+    SELECT RAISE(ABORT, 'Biological ancestry cycle')
+    WHERE EXISTS (
+        WITH RECURSIVE descendants(id) AS (
+            SELECT NEW.person2_id
+            UNION
+            SELECT r.person2_id FROM relationships r
+            JOIN descendants d ON r.person1_id = d.id
+            WHERE r.rel_type = 'ParentChild' AND r.id != OLD.id
+        )
+        SELECT 1 FROM descendants WHERE id = NEW.person1_id
+    );
+END;
+";
 
 #[cfg(test)]
 mod safety_tests {

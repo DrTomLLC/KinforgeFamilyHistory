@@ -78,6 +78,7 @@ impl Database {
     }
 
     pub fn insert_person(&self, person: &Person) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_person(person)?;
         self.atomic(|| self.insert_person_inner(person))
     }
 
@@ -94,6 +95,7 @@ impl Database {
     }
 
     pub fn update_person(&self, person: &Person) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_person(person)?;
         self.atomic(|| self.update_person_inner(person))
     }
 
@@ -172,7 +174,7 @@ impl Database {
 
         let person_id =
             PersonId::from_str(&row.0).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        let sex: Sex = row.1.parse().unwrap_or(Sex::Unknown);
+        let sex: Sex = row.1.parse::<Sex>().map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let names = self.get_names_for_person(&person_id)?;
 
         Ok(Person {
@@ -196,7 +198,7 @@ impl Database {
             .query_map(params![person_id.as_str()], |row| {
                 let name_type_str: String = row.get(0)?;
                 Ok(PersonName {
-                    name_type: name_type_str.parse().unwrap_or(NameType::Birth),
+                    name_type: name_type_str.parse::<NameType>().map_err(|e| invalid_column(0, e))?,
                     given: row.get(1)?,
                     surname: row.get(2)?,
                     prefix: row.get(3)?,
@@ -389,6 +391,7 @@ impl Database {
     // ── Events ───────────────────────────────────────────────────────────────
 
     pub fn insert_event(&self, event: &Event) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_event(event)?;
         let (date_kind, date_val, date_val2) = decompose_date(&event.date);
         self.conn
             .execute(
@@ -410,6 +413,7 @@ impl Database {
     }
 
     pub fn update_event(&self, event: &Event) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_event(event)?;
         let (date_kind, date_val, date_val2) = decompose_date(&event.date);
         let affected = self
             .conn
@@ -499,6 +503,7 @@ impl Database {
     // ── Places ───────────────────────────────────────────────────────────────
 
     pub fn insert_place(&self, place: &Place) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_place(place)?;
         self.conn
             .execute(
                 "INSERT INTO places (id, name, latitude, longitude, parent_id) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -515,6 +520,7 @@ impl Database {
     }
 
     pub fn update_place(&self, place: &Place) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_place(place)?;
         let affected = self.conn
             .execute(
                 "UPDATE places SET name = ?2, latitude = ?3, longitude = ?4, parent_id = ?5 WHERE id = ?1",
@@ -563,7 +569,7 @@ impl Database {
                     .map_err(|e| KinforgeError::Storage(e.to_string()))?;
                 let parent_id = parent_str
                     .as_deref()
-                    .and_then(|s| PlaceId::from_str(s).ok());
+                    .map(PlaceId::from_str).transpose().map_err(|e| KinforgeError::Storage(e.to_string()))?;
                 Ok(Place {
                     id: pid,
                     name,
@@ -612,6 +618,7 @@ impl Database {
     // ── Relationships ─────────────────────────────────────────────────────────
 
     pub fn insert_relationship(&self, rel: &Relationship) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_relationship(rel)?;
         self.conn
             .execute(
                 "INSERT INTO relationships (id, rel_type, person1_id, person2_id, notes) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -628,6 +635,7 @@ impl Database {
     }
 
     pub fn update_relationship(&self, rel: &Relationship) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_relationship(rel)?;
         let affected = self.conn
             .execute(
                 "UPDATE relationships SET rel_type = ?2, person1_id = ?3, person2_id = ?4, notes = ?5 WHERE id = ?1",
@@ -730,6 +738,7 @@ impl Database {
     // ── Sources ───────────────────────────────────────────────────────────────
 
     pub fn insert_source(&self, source: &Source) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_source(source)?;
         self.conn
             .execute(
                 "INSERT INTO sources (id, title, author, publication, year, repository, notes)
@@ -749,6 +758,7 @@ impl Database {
     }
 
     pub fn update_source(&self, source: &Source) -> KinforgeResult<()> {
+        kinforge_core::validation::validate_source(source)?;
         let affected = self
             .conn
             .execute(
@@ -910,7 +920,7 @@ impl Database {
                     .map_err(|e| KinforgeError::Storage(e.to_string()))?;
                 let eid = EventId::from_str(&eid_str)
                     .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-                let confidence: ConfidenceLevel = conf_str.parse().unwrap_or(ConfidenceLevel::Secondary);
+                let confidence: ConfidenceLevel = conf_str.parse::<ConfidenceLevel>().map_err(|e| KinforgeError::Storage(e.to_string()))?;
                 Ok(Citation { id: cid, source_id: sid, event_id: eid, page, confidence, notes })
             })
     }
@@ -1258,9 +1268,9 @@ impl Database {
 
     fn row_to_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<Media> {
         let media_type_str: String = row.get(4)?;
-        let media_type = media_type_str.parse::<MediaType>().unwrap_or(MediaType::Other);
+        let media_type = media_type_str.parse::<MediaType>().map_err(|e| invalid_column(4, e))?;
         Ok(Media {
-            id: MediaId::from_str(&row.get::<_, String>(0)?).unwrap_or_default(),
+            id: MediaId::from_str(&row.get::<_, String>(0)?).map_err(|e| invalid_column(0, e))?,
             title: row.get(1)?,
             path: row.get(2)?,
             url: row.get(3)?,
@@ -1384,10 +1394,10 @@ impl Database {
         let entity_type_str: String = row.get(2)?;
         let entity_type = entity_type_str
             .parse::<MediaEntityType>()
-            .unwrap_or(MediaEntityType::Person);
+            .map_err(|e| invalid_column(2, e))?;
         Ok(MediaLink {
-            id: MediaLinkId::from_str(&row.get::<_, String>(0)?).unwrap_or_default(),
-            media_id: MediaId::from_str(&row.get::<_, String>(1)?).unwrap_or_default(),
+            id: MediaLinkId::from_str(&row.get::<_, String>(0)?).map_err(|e| invalid_column(0, e))?,
+            media_id: MediaId::from_str(&row.get::<_, String>(1)?).map_err(|e| invalid_column(1, e))?,
             entity_type,
             entity_id: row.get(3)?,
         })
@@ -1506,17 +1516,17 @@ impl Database {
         let priority: TaskPriority = row
             .get::<_, String>(3)?
             .parse()
-            .unwrap_or(TaskPriority::Medium);
+            .map_err(|e| invalid_column(3, e))?;
         let status: TaskStatus = row
             .get::<_, String>(4)?
             .parse()
-            .unwrap_or(TaskStatus::Pending);
+            .map_err(|e| invalid_column(4, e))?;
         let person_id_str: Option<String> = row.get(2)?;
         let person_id = person_id_str
             .as_deref()
-            .and_then(|s| PersonId::from_str(s).ok());
+            .map(PersonId::from_str).transpose().map_err(|e| invalid_column(2, e))?;
         Ok(Task {
-            id: TaskId::from_str(&row.get::<_, String>(0)?).unwrap_or_default(),
+            id: TaskId::from_str(&row.get::<_, String>(0)?).map_err(|e| invalid_column(0, e))?,
             description: row.get(1)?,
             person_id,
             priority,
@@ -1526,6 +1536,11 @@ impl Database {
             updated: row.get(7)?,
         })
     }
+}
+
+fn invalid_column(index: usize, error: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text,
+        Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())))
 }
 
 // ── Row helpers ───────────────────────────────────────────────────────────────
@@ -1640,10 +1655,14 @@ fn assemble_event(
     let eid = EventId::from_str(&id_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let pid = PersonId::from_str(&pid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let event_type: EventType = et_str.parse().unwrap_or(EventType::Other(et_str));
-    let date = dk
-        .as_deref()
-        .and_then(|k| EventDate::from_parts(k, dv.as_deref(), dv2.as_deref()));
-    let place_id = place_str.as_deref().and_then(|s| PlaceId::from_str(s).ok());
+    let date = match dk.as_deref() {
+        Some(kind) => Some(EventDate::from_parts(kind, dv.as_deref(), dv2.as_deref())
+            .ok_or_else(|| KinforgeError::Storage(format!("Invalid stored date for event {eid}")))?),
+        None if dv.is_none() && dv2.is_none() => None,
+        None => return Err(KinforgeError::Storage(format!("Missing date kind for event {eid}"))),
+    };
+    let place_id = place_str.as_deref().map(PlaceId::from_str).transpose()
+        .map_err(|e| KinforgeError::Storage(e.to_string()))?;
     Ok(Event {
         id: eid,
         person_id: pid,
@@ -1669,7 +1688,7 @@ fn assemble_citation(
     let cid = CitationId::from_str(&id_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let sid = SourceId::from_str(&sid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let eid = EventId::from_str(&eid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-    let confidence: ConfidenceLevel = conf_str.parse().unwrap_or(ConfidenceLevel::Secondary);
+    let confidence: ConfidenceLevel = conf_str.parse::<ConfidenceLevel>().map_err(|e| KinforgeError::Storage(e.to_string()))?;
     Ok(Citation {
         id: cid,
         source_id: sid,
@@ -1992,5 +2011,46 @@ mod transaction_safety_tests {
         p.notes = Some("Changed".into());
         assert!(db.update_person(&p).is_err());
         assert_eq!(db.get_person(&p.id).unwrap(), before);
+    }
+}
+
+
+#[cfg(test)]
+mod ancestry_and_read_safety_tests {
+    use super::*;
+    #[test]
+    fn ancestry_cycles_rejected_on_insert_and_update() {
+        let db = Database::open_in_memory().unwrap();
+        let a = Person::new(Sex::Unknown);
+        let b = Person::new(Sex::Unknown);
+        let c = Person::new(Sex::Unknown);
+        for p in [&a,&b,&c] { db.insert_person(p).unwrap(); }
+        let ab = Relationship::new(RelationshipType::ParentChild, a.id.clone(), b.id.clone());
+        let bc = Relationship::new(RelationshipType::ParentChild, b.id.clone(), c.id.clone());
+        db.insert_relationship(&ab).unwrap();
+        db.insert_relationship(&bc).unwrap();
+        assert!(db.insert_relationship(&Relationship::new(RelationshipType::ParentChild,c.id.clone(),a.id.clone())).is_err());
+        let mut changed = ab.clone();
+        changed.person1_id = c.id.clone();
+        assert!(db.update_relationship(&changed).is_err());
+        assert_eq!(db.get_relationship(&ab.id).unwrap(), ab);
+        // Marriage between cousins and other non-biological edges are not cycles.
+        db.insert_relationship(&Relationship::new(RelationshipType::Spouse,a.id.clone(),c.id.clone())).unwrap();
+        assert!(db.insert_relationship(&Relationship::new(RelationshipType::Spouse,a.id.clone(),a.id.clone())).is_err());
+    }
+
+    #[test]
+    fn invalid_stored_values_are_errors_not_new_identifiers() {
+        let db = Database::open_in_memory().unwrap();
+        let media = Media::new("Scan", MediaType::Document);
+        db.insert_media(&media).unwrap();
+        db.conn.execute("UPDATE media SET id='not-a-uuid'", []).unwrap();
+        assert!(db.list_media().is_err());
+        let p = Person::new(Sex::Unknown);
+        db.insert_person(&p).unwrap();
+        let e = Event::new(EventType::Birth,p.id.clone());
+        db.insert_event(&e).unwrap();
+        db.conn.execute("UPDATE events SET date_kind='exact',date_value='not a date'", []).unwrap();
+        assert!(db.get_event(&e.id).is_err());
     }
 }
