@@ -84,6 +84,9 @@ impl Application{
         if reachable(&edges,source,target)||reachable(&edges,target,source){
             blockers.push("Merging an ancestor and descendant would create a biological ancestry cycle.".into());
         }
+        if left.events.iter().any(|(e,_)| e.partner_id.is_some() && right.events.iter().any(|(r,_)| r.id == e.id)) {
+            blockers.push("Both records participate in the same joint event; merging would erase a distinct participant.".into());
+        }
         for kind in [EventType::Birth,EventType::Death,EventType::Baptism,EventType::Burial]{
             if left.events.iter().any(|(e,_)|e.event_type==kind)&&right.events.iter().any(|(e,_)|e.event_type==kind){
                 warnings.push(format!("Both records contain {kind} events. All events and citations will be retained, including conflicting evidence."));

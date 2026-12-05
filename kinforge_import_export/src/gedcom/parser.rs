@@ -45,33 +45,7 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
             db.insert_person(&person)?;
             stats.people += 1;
 
-            for mut event in events {
-                if let Some(ref place_name) = event.pending_place {
-                    let place = Place::new(place_name.clone());
-                    db.insert_place(&place)?;
-                    event.event.place_id = Some(place.id);
-                }
-                db.insert_event(&event.event)?;
-                for pending in event.citations {
-                    let source_id = match pending.source {
-                        CitationSource::Reference(xref) => source_map.get(&xref).cloned().ok_or_else(|| {
-                            KinforgeError::ImportExport(format!("Unresolved source reference {xref}"))
-                        })?,
-                        CitationSource::Inline(description) => {
-                            let source = Source::new(description);
-                            db.insert_source(&source)?;
-                            stats.sources += 1;
-                            source.id
-                        }
-                    };
-                    let mut citation = Citation::new(source_id, event.event.id.clone());
-                    citation.page = pending.page;
-                    citation.confidence = pending.confidence.unwrap_or_default();
-                    citation.notes = pending.notes;
-                    db.insert_citation(&citation)?;
-                }
-                stats.events += 1;
-            }
+            insert_pending_events(db, events, &source_map, &mut stats)?;
         }
     }
 
@@ -81,10 +55,22 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
     for rec in &records {
         if rec.tag == "FAM" {
             let rels = parse_family_record(rec, &person_map, &pedigrees)?;
+            let partners = rels.iter().find(|r| r.rel_type == RelationshipType::Spouse)
+                .map(|r| (r.person1_id.clone(), r.person2_id.clone()));
             for rel in rels {
                 db.insert_relationship(&rel)?;
                 stats.relationships += 1;
             }
+            let mut events = Vec::new();
+            for (i, line) in rec.lines.iter().enumerate().filter(|(_, l)| l.level == 1 && matches!(l.tag.as_str(), "MARR" | "DIV" | "DIVF")) {
+                let (person, partner) = partners.as_ref().ok_or_else(|| KinforgeError::ImportExport(format!("Family {} event requires both participants", rec.xref_id)))?;
+                let end = rec.lines.iter().enumerate().skip(i + 1).find(|(_, l)| l.level <= 1).map(|(j, _)| j).unwrap_or(rec.lines.len());
+                let kind = gedcom_tag_to_event_type(&line.tag).ok_or_else(|| KinforgeError::ImportExport("Unsupported family event".into()))?;
+                let mut pending = parse_event_sublines(kind, person.clone(), &rec.lines[i + 1..end])?;
+                pending.event.partner_id = Some(partner.clone());
+                events.push(pending);
+            }
+            insert_pending_events(db, events, &source_map, &mut stats)?;
         }
     }
 
@@ -640,6 +626,37 @@ fn resolve_pedigrees(records: &[GedcomRecord], people: &HashMap<String, PersonId
     Ok(result)
 }
 
+fn insert_pending_events(db: &Database, events: Vec<PendingEvent>, source_map: &HashMap<String, SourceId>, stats: &mut ImportStats) -> KinforgeResult<()> {
+    for mut event in events {
+                if let Some(ref place_name) = event.pending_place {
+                    let place = Place::new(place_name.clone());
+                    db.insert_place(&place)?;
+                    event.event.place_id = Some(place.id);
+                }
+                db.insert_event(&event.event)?;
+                for pending in event.citations {
+                    let source_id = match pending.source {
+                        CitationSource::Reference(xref) => source_map.get(&xref).cloned().ok_or_else(|| {
+                            KinforgeError::ImportExport(format!("Unresolved source reference {xref}"))
+                        })?,
+                        CitationSource::Inline(description) => {
+                            let source = Source::new(description);
+                            db.insert_source(&source)?;
+                            stats.sources += 1;
+                            source.id
+                        }
+                    };
+                    let mut citation = Citation::new(source_id, event.event.id.clone());
+                    citation.page = pending.page;
+                    citation.confidence = pending.confidence.unwrap_or_default();
+                    citation.notes = pending.notes;
+                    db.insert_citation(&citation)?;
+                }
+                stats.events += 1;
+            }
+    Ok(())
+}
+
 fn parse_family_record(
     rec: &GedcomRecord,
     person_map: &HashMap<String, PersonId>,
@@ -919,6 +936,64 @@ mod safety_tests {
             let db = Database::open_in_memory().unwrap();
             assert!(import_gedcom(data, &db).is_err(), "accepted {data:?}");
             assert!(db.list_people().unwrap().is_empty());
+            assert!(db.list_all_relationships().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn joint_family_events_round_trip_with_citations_and_correct_partner() {
+        let db = Database::open_in_memory().unwrap();
+        let data = concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Johann /Meyer/\n0 @I2@ INDI\n1 NAME Anna /Schmidt/\n",
+            "0 @I3@ INDI\n1 NAME Maria /Weber/\n0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n",
+            "1 MARR\n2 DATE 10 DEC 1837\n2 PLAC Kork\n2 NOTE Register entry\n2 SOUR @S1@\n3 PAGE 150\n3 NOTE Witnesses\n",
+            "1 DIV\n2 DATE 1840\n0 @F2@ FAM\n1 HUSB @I1@\n1 WIFE @I3@\n1 MARR\n2 DATE 1841\n",
+            "0 @S1@ SOUR\n1 TITL Marriage register\n0 TRLR\n");
+        let stats = import_gedcom(data, &db).unwrap();
+        assert_eq!(stats.events, 3);
+        let check = |db: &Database| {
+            let people = db.list_people().unwrap();
+            let find = |name: &str| people.iter().find(|p| p.display_name() == name).unwrap().id.clone();
+            let johann = find("Johann Meyer"); let anna = find("Anna Schmidt"); let maria = find("Maria Weber");
+            assert_eq!(db.list_events_for_person(&johann).unwrap().len(), 3);
+            assert_eq!(db.list_events_for_person(&anna).unwrap().len(), 2);
+            assert_eq!(db.list_events_for_person(&maria).unwrap().len(), 1);
+            let marriage = db.list_events_for_person(&anna).unwrap().into_iter().find(|e| e.event_type == EventType::Marriage).unwrap();
+            assert!(marriage.partner_id.is_some());
+            assert_eq!(marriage.date, Some(EventDate::Exact(NaiveDate::from_ymd_opt(1837,12,10).unwrap())));
+            assert_eq!(db.get_place(marriage.place_id.as_ref().unwrap()).unwrap().name, "Kork");
+            assert_eq!(marriage.notes.as_deref(), Some("Register entry"));
+            let citations = db.list_citations_for_event(&marriage.id).unwrap();
+            assert_eq!(citations.len(), 1);
+            assert_eq!(citations[0].page.as_deref(), Some("150"));
+            assert_eq!(citations[0].notes.as_deref(), Some("Witnesses"));
+            assert!(db.delete_person(&anna).is_err());
+            assert!(db.delete_person(&johann).is_err());
+            assert_eq!(db.list_all_events().unwrap().len(), 3);
+        };
+        check(&db);
+        let mut gedcom = Vec::new();
+        super::super::export_gedcom(&db, &mut gedcom).unwrap();
+        let text = std::str::from_utf8(&gedcom).unwrap();
+        assert_eq!(text.lines().filter(|l| *l == "1 MARR").count(), 2);
+        assert_eq!(text.lines().filter(|l| *l == "1 DIV").count(), 1);
+        let restored = Database::open_in_memory().unwrap();
+        import_gedcom(text, &restored).unwrap(); check(&restored);
+        let mut archive = Vec::new(); crate::export_json(&db, &mut archive).unwrap();
+        assert!(std::str::from_utf8(&archive).unwrap().contains("1.3.0"));
+        let archived = Database::open_in_memory().unwrap();
+        crate::import_json(&archived, &mut archive.as_slice()).unwrap(); check(&archived);
+    }
+
+    #[test]
+    fn incomplete_joint_event_and_missing_family_citation_are_atomic_errors() {
+        for data in [
+            "0 HEAD\n0 @I1@ INDI\n0 @F1@ FAM\n1 HUSB @I1@\n1 MARR\n2 DATE 1837\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n0 @I2@ INDI\n0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n1 MARR\n2 SOUR @MISSING@\n0 TRLR\n",
+        ] {
+            let db = Database::open_in_memory().unwrap();
+            assert!(import_gedcom(data, &db).is_err());
+            assert!(db.list_people().unwrap().is_empty());
+            assert!(db.list_all_events().unwrap().is_empty());
             assert!(db.list_all_relationships().unwrap().is_empty());
         }
     }

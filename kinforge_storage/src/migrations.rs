@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 9;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 10;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -78,9 +78,21 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
         tx.execute_batch(MIGRATION_9)?;
         tx.execute("INSERT INTO schema_version (version) VALUES (9)", [])?;
     }
+    if version < 10 {
+        tx.execute_batch(MIGRATION_10)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (10)", [])?;
+    }
     tx.commit()?;
     Ok(())
 }
+
+const MIGRATION_10: &str = "
+ALTER TABLE events ADD COLUMN partner_id TEXT REFERENCES people(id) ON DELETE RESTRICT CHECK(partner_id IS NULL OR partner_id <> person_id);
+CREATE INDEX idx_events_partner ON events(partner_id);
+CREATE TRIGGER protect_joint_event_person BEFORE DELETE ON people
+WHEN EXISTS (SELECT 1 FROM events WHERE partner_id IS NOT NULL AND (person_id = OLD.id OR partner_id = OLD.id))
+BEGIN SELECT RAISE(ABORT, 'Remove or reassign joint events before deleting their participants'); END;
+";
 
 const MIGRATION_1: &str = "
 CREATE TABLE IF NOT EXISTS people (
@@ -314,6 +326,27 @@ mod safety_tests {
             [], |r| r.get(0),
         ).unwrap();
         assert!(!people_exists);
+    }
+
+    #[test]
+    fn version_nine_upgrade_retains_individual_events_and_protects_joint_participants() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON; CREATE TABLE schema_version(version INTEGER NOT NULL); INSERT INTO schema_version VALUES(9);").unwrap();
+        for sql in [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch("INSERT INTO people(id) VALUES('p1'),('p2'); INSERT INTO events(id,person_id,event_type,notes) VALUES('e1','p1','Marriage','Original record');").unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 10);
+        let stored: (String,Option<String>) = conn.query_row("SELECT notes,partner_id FROM events WHERE id='e1'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(stored,("Original record".to_owned(),None));
+        assert!(conn.execute("UPDATE events SET partner_id='p1' WHERE id='e1'", []).is_err());
+        assert!(conn.execute("UPDATE events SET partner_id='missing' WHERE id='e1'", []).is_err());
+        conn.execute("UPDATE events SET partner_id='p2' WHERE id='e1'", []).unwrap();
+        assert!(conn.execute("DELETE FROM people WHERE id='p1'", []).is_err());
+        assert!(conn.execute("DELETE FROM people WHERE id='p2'", []).is_err());
+        run_migrations(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(),10);
     }
 
     #[test]

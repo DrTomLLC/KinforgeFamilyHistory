@@ -33,6 +33,8 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
 
     // Build family records and reciprocal INDI pointers from the same plan.
     let mut family_bytes = Vec::new();
+    let joint_events: Vec<_> = db.list_all_events()?.into_iter().filter(|e| e.partner_id.is_some()).collect();
+    let mut emitted_joint = HashSet::new();
     let mut family_links: HashMap<PersonId, Vec<(usize, Option<&'static str>)>> = HashMap::new();
     {
     let writer = &mut family_bytes;
@@ -61,6 +63,12 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         writeln!(writer, "1 WIFE @{}@", gid_for(&person_gid, wife)?)?;
         family_links.entry(husb.clone()).or_default().push((fam_counter, None));
         family_links.entry(wife.clone()).or_default().push((fam_counter, None));
+        for event in &joint_events {
+            if (event.person_id == *husb && event.partner_id.as_ref() == Some(wife)) || (event.person_id == *wife && event.partner_id.as_ref() == Some(husb)) {
+                write_event(writer, db, &source_gid, event)?;
+                emitted_joint.insert(event.id.clone());
+            }
+        }
         let mut children = HashSet::new();
         for child in all_rels.iter().filter(|r| {
             r.rel_type == RelationshipType::ParentChild && r.person1_id == rel.person1_id
@@ -141,6 +149,56 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
 
         let events = db.list_events_for_person(&person.id)?;
         for event in &events {
+            if event.partner_id.is_none() { write_event(writer, db, &source_gid, event)?; }
+        }
+
+        if let Some(ref notes) = person.notes {
+            write_text(writer, 1, "NOTE", notes)?;
+        }
+        if let Some(links) = family_links.get(&person.id) {
+            for (family, pedigree) in links {
+                if let Some(pedigree) = pedigree {
+                    writeln!(writer, "1 FAMC @F{}@", family)?;
+                    writeln!(writer, "2 PEDI {}", pedigree)?;
+                } else {
+                    writeln!(writer, "1 FAMS @F{}@", family)?;
+                }
+            }
+        }
+    }
+
+    // ── SOUR records ──────────────────────────────────────────────────────────
+    if emitted_joint.len() != joint_events.len() {
+        return Err(KinforgeError::ImportExport("Joint event has no matching spouse relationship; refusing to omit or invent family".into()));
+    }
+    writer.write_all(&family_bytes)?;
+    for source in &sources {
+        let gid = source_gid.get(&source.id.as_str()).unwrap();
+        writeln!(writer, "0 @{}@ SOUR", gid)?;
+        write_text(writer, 1, "TITL", &source.title)?;
+        if let Some(ref auth) = source.author {
+            write_text(writer, 1, "AUTH", auth)?;
+        }
+        if let Some(ref publ) = source.publication {
+            write_text(writer, 1, "PUBL", publ)?;
+        }
+        if let Some(year) = source.year {
+            writeln!(writer, "1 DATE {}", year)?;
+        }
+        if let Some(ref repository) = source.repository {
+            write_text(writer, 1, "REPO", repository)?;
+        }
+        if let Some(ref notes) = source.notes {
+            write_text(writer, 1, "NOTE", notes)?;
+        }
+    }
+
+    writeln!(writer, "0 TRLR")?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn write_event<W: Write>(writer: &mut W, db: &Database, source_gid: &HashMap<String,String>, event: &Event) -> KinforgeResult<()> {
             let tag = event_type_to_gedcom_tag(&event.event_type);
             writeln!(writer, "1 {}", tag)?;
 
@@ -175,48 +233,6 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
                     write_text(writer, 3, "NOTE", notes)?;
                 }
             }
-        }
-
-        if let Some(ref notes) = person.notes {
-            write_text(writer, 1, "NOTE", notes)?;
-        }
-        if let Some(links) = family_links.get(&person.id) {
-            for (family, pedigree) in links {
-                if let Some(pedigree) = pedigree {
-                    writeln!(writer, "1 FAMC @F{}@", family)?;
-                    writeln!(writer, "2 PEDI {}", pedigree)?;
-                } else {
-                    writeln!(writer, "1 FAMS @F{}@", family)?;
-                }
-            }
-        }
-    }
-
-    // ── SOUR records ──────────────────────────────────────────────────────────
-    writer.write_all(&family_bytes)?;
-    for source in &sources {
-        let gid = source_gid.get(&source.id.as_str()).unwrap();
-        writeln!(writer, "0 @{}@ SOUR", gid)?;
-        write_text(writer, 1, "TITL", &source.title)?;
-        if let Some(ref auth) = source.author {
-            write_text(writer, 1, "AUTH", auth)?;
-        }
-        if let Some(ref publ) = source.publication {
-            write_text(writer, 1, "PUBL", publ)?;
-        }
-        if let Some(year) = source.year {
-            writeln!(writer, "1 DATE {}", year)?;
-        }
-        if let Some(ref repository) = source.repository {
-            write_text(writer, 1, "REPO", repository)?;
-        }
-        if let Some(ref notes) = source.notes {
-            write_text(writer, 1, "NOTE", notes)?;
-        }
-    }
-
-    writeln!(writer, "0 TRLR")?;
-    writer.flush()?;
     Ok(())
 }
 

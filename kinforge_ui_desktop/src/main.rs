@@ -1023,7 +1023,10 @@ impl KinforgeApp {
                             for ev in &self.person_events.clone() {
                                 let type_col = event_type_color(&ev.event_type);
                                 ui.label(
-                                    egui::RichText::new(ev.event_type.to_string())
+                                    egui::RichText::new(if let Some(partner) = &ev.partner_id {
+                                        let other = if ev.person_id == *pid { partner } else { &ev.person_id };
+                                        format!("{} with {}", ev.event_type, self.person_label(other))
+                                    } else { ev.event_type.to_string() })
                                         .color(type_col),
                                 );
                                 let date_str = ev
@@ -1420,6 +1423,10 @@ impl KinforgeApp {
                                     Ok(event) => {
                                         let name = self.people.iter().find(|p| p.id == event.person_id)
                                             .map(|p| p.display_name()).unwrap_or_else(|| event.person_id.to_string());
+                                        let name = match &event.partner_id {
+                                            Some(partner) => format!("{} and {}", name, self.people.iter().find(|p| &p.id == partner).map(|p| p.display_name()).unwrap_or_else(|| partner.to_string())),
+                                            None => name,
+                                        };
                                         ui.label(format!("{} — {}", name, event.event_type));
                                     }
                                     Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
@@ -1684,7 +1691,11 @@ impl KinforgeApp {
             egui::Window::new("Event citations").open(&mut open).show(ctx, |ui| {
                 let Some(app) = &self.app else { return };
                 match app.get_event(&event_id) {
-                    Ok(event) => { ui.label(format!("{} — {}", self.person_label(&event.person_id), event.event_type)); }
+                    Ok(event) => {
+                        let mut names = self.person_label(&event.person_id);
+                        if let Some(partner) = &event.partner_id { names.push_str(&format!(" and {}", self.person_label(partner))); }
+                        ui.label(format!("{} — {}", names, event.event_type));
+                    }
                     Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); return; }
                 }
                 if ui.button("Add citation").clicked() && self.citation_edit.is_none() {

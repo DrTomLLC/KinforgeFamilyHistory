@@ -11,6 +11,9 @@ pub struct Event {
     pub id: EventId,
     pub event_type: EventType,
     pub person_id: PersonId,
+    /// Second participant in a documented joint marriage or divorce event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partner_id: Option<PersonId>,
     pub date: Option<EventDate>,
     pub place_id: Option<PlaceId>,
     pub notes: Option<String>,
@@ -22,6 +25,7 @@ impl Event {
             id: EventId::new(),
             event_type,
             person_id,
+            partner_id: None,
             date: None,
             place_id: None,
             notes: None,

@@ -15,6 +15,11 @@ pub fn validate_person(person: &Person) -> KinforgeResult<()> {
 
 /// Validate an `Event` before storage.
 pub fn validate_event(event: &Event) -> KinforgeResult<()> {
+    if let Some(partner) = &event.partner_id {
+        if partner == &event.person_id || !matches!(event.event_type, EventType::Marriage | EventType::Divorce) {
+            return Err(KinforgeError::Validation("Joint events require distinct participants and a marriage or divorce type".into()));
+        }
+    }
     if let Some(EventDate::Verbatim(value)) = &event.date {
         if value.trim().is_empty() || value.contains(['\r', '\n']) {
             return Err(KinforgeError::Validation("Original date wording must be non-empty and single-line".into()));
