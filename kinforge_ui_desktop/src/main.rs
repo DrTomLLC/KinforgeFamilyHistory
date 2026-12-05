@@ -1,5 +1,6 @@
-mod media_library;
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod media_library;
 
 use eframe::egui;
 use kinforge_app::{Application, BackupReceipt, BackupRequest, NotesMatch};

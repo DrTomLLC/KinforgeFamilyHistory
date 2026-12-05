@@ -1,5 +1,6 @@
 //! Desktop media workspace. Originals are never launched automatically.
 use super::*;
+use std::path::Path;
 
 type Target=(MediaEntityType,String);
 #[derive(Default)]
@@ -58,9 +59,9 @@ impl Library{
     pub(super) fn show(&mut self,ctx:&egui::Context,app:Option<&Application>,status:&mut String){
         let Some(app)=app else{return;};
         let records=match &self.filter{
-            Some((MediaEntityType::Person,id))=>PersonId::from_str(id).and_then(|id|app.list_media_for_person(&id)),
-            Some((MediaEntityType::Event,id))=>EventId::from_str(id).and_then(|id|app.list_media_for_event(&id)),
-            Some((MediaEntityType::Source,id))=>SourceId::from_str(id).and_then(|id|app.list_media_for_source(&id)),
+            Some((MediaEntityType::Person,id))=>PersonId::from_str(id).map_err(|e|kinforge_core::KinforgeError::Validation(e.to_string())).and_then(|id|app.list_media_for_person(&id)),
+            Some((MediaEntityType::Event,id))=>EventId::from_str(id).map_err(|e|kinforge_core::KinforgeError::Validation(e.to_string())).and_then(|id|app.list_media_for_event(&id)),
+            Some((MediaEntityType::Source,id))=>SourceId::from_str(id).map_err(|e|kinforge_core::KinforgeError::Validation(e.to_string())).and_then(|id|app.list_media_for_source(&id)),
             None=>app.list_media(),
         };
         let records=match records{Ok(v)=>v,Err(e)=>{*status=e.to_string();return;}};
