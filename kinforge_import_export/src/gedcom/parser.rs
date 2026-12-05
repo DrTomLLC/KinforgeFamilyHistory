@@ -115,13 +115,33 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
     let mut records: Vec<GedcomRecord> = Vec::new();
     let mut current: Option<GedcomRecord> = None;
     let mut counter = 0u32;
+    let mut saw_head = false;
+    let mut saw_trailer = false;
+    let mut previous_level = 0u8;
 
-    for raw in content.lines() {
+    for raw in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
         let line_str = raw.trim();
         if line_str.is_empty() {
             continue;
         }
         let gl = parse_line(line_str)?;
+        if saw_trailer || gl.tag.is_empty() || gl.level > previous_level.saturating_add(1) {
+            return Err(KinforgeError::ImportExport("Malformed GEDCOM structure".into()));
+        }
+        if !saw_head {
+            if gl.level != 0 || gl.tag != "HEAD" || gl.xref_id.is_some() {
+                return Err(KinforgeError::ImportExport("Missing GEDCOM header".into()));
+            }
+            saw_head = true;
+            continue;
+        }
+        previous_level = gl.level;
+        if gl.level == 0 && gl.tag == "HEAD" {
+            return Err(KinforgeError::ImportExport("Duplicate GEDCOM header".into()));
+        }
+        if gl.level == 0 && gl.tag == "TRLR" {
+            saw_trailer = true;
+        }
 
         if gl.level == 0 {
             if let Some(rec) = current.take() {
@@ -146,6 +166,9 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
                 value: gl.value,
             });
         }
+    }
+    if !saw_head || !saw_trailer {
+        return Err(KinforgeError::ImportExport("Incomplete GEDCOM: missing HEAD or TRLR".into()));
     }
     if let Some(rec) = current {
         records.push(rec);
@@ -707,6 +730,30 @@ mod safety_tests {
             assert!(db.list_people().unwrap().is_empty());
             assert!(db.list_all_events().unwrap().is_empty());
             assert!(db.list_sources().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn utf8_bom_and_complete_envelope_are_accepted() {
+        let db = Database::open_in_memory().unwrap();
+        let data = "\u{feff}0 HEAD\r\n1 GEDC\r\n2 VERS 5.5.1\r\n0 @I1@ INDI\r\n1 NAME J\u{f6}rg /M\u{fc}ller/\r\n0 TRLR\r\n";
+        import_gedcom(data, &db).unwrap();
+        assert_eq!(db.list_people().unwrap()[0].display_name(), "J\u{f6}rg M\u{fc}ller");
+    }
+
+    #[test]
+    fn malformed_or_truncated_gedcom_is_rejected_without_inserting_records() {
+        for data in [
+            "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n",
+            "0 @I1@ INDI\n1 NAME Test /Person/\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n2 NAME Test /Person/\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n0 TRLR\n0 @I2@ INDI\n",
+            "0 HEAD\n0 HEAD\n0 TRLR\n",
+            "",
+        ] {
+            let db = Database::open_in_memory().unwrap();
+            assert!(import_gedcom(data, &db).is_err(), "accepted {data:?}");
+            assert!(db.list_people().unwrap().is_empty());
         }
     }
 

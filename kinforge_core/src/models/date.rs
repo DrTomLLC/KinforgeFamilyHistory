@@ -120,6 +120,15 @@ impl EventDate {
 // or pull a year out of arbitrary prose.
 fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     let text = text.trim().to_ascii_uppercase();
+    if let Some(julian) = text.strip_prefix("@#DJULIAN@ ")
+        .or_else(|| text.strip_prefix("JULIAN ")) {
+        return julian_period_bounds(julian);
+    }
+    // An explicit Gregorian calendar marker does not change the date.
+    // Keep the original expression in storage, stripping the marker only for search.
+    let text = text.strip_prefix("@#DGREGORIAN@ ")
+        .or_else(|| text.strip_prefix("GREGORIAN "))
+        .unwrap_or(&text).to_owned();
     if let Some(EventDate::Exact(day)) = EventDate::parse_calendar_input(&text) { return Some((day,day)); }
     if text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit()) {
         let year = text.parse::<i32>().ok()?;
@@ -146,6 +155,37 @@ fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     let next=if month==12 {NaiveDate::from_ymd_opt(year+1,1,1)?} else {NaiveDate::from_ymd_opt(year,month+1,1)?};
     Some((first,next.pred_opt()?))
 }
+// Convert supported positive-year Julian dates to proleptic Gregorian search
+// bounds using the integer Julian day number. Never replace the recorded date.
+fn julian_period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+    const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let parts: Vec<_> = text.split_whitespace().collect();
+    let (day, month, year) = match parts.as_slice() {
+        [y] => (None, None, *y),
+        [m,y] => (None, Some(MONTHS.iter().position(|v| v == m)? as i32 + 1), *y),
+        [d,m,y] => (Some(d.parse::<i32>().ok()?), Some(MONTHS.iter().position(|v| v == m)? as i32 + 1), *y),
+        _ => return None,
+    };
+    if year.is_empty() || year.len() > 4 || !year.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let year: i32 = year.parse().ok()?;
+    if year < 1 { return None; }
+    let month_days = |m| match m { 2 if year % 4 == 0 => 29, 2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31 };
+    let convert = |m: i32, d: i32| -> Option<NaiveDate> {
+        if !(1..=12).contains(&m) || !(1..=month_days(m)).contains(&d) { return None; }
+        let a = (14 - m) / 12;
+        let y = year + 4800 - a;
+        let mm = m + 12 * a - 3;
+        let jdn = d + (153 * mm + 2) / 5 + 365 * y + y / 4 - 32083;
+        NaiveDate::from_num_days_from_ce_opt(jdn - 1721425)
+    };
+    match (month, day) {
+        (Some(m), Some(d)) => { let d = convert(m, d)?; Some((d, d)) },
+        (Some(m), None) => Some((convert(m, 1)?, convert(m, month_days(m))?)),
+        (None, None) => Some((convert(1, 1)?, convert(12, 31)?)),
+        _ => None,
+    }
+}
+
 fn expression_bounds(text: &str) -> Option<(Option<NaiveDate>,Option<NaiveDate>)> {
     let text = text.trim().to_ascii_uppercase();
     for (prefix,separator) in [("BET "," AND "),("BETWEEN "," AND "),("FROM "," TO ")] {
@@ -212,6 +252,22 @@ mod precision_tests {
     }
 
     #[test]
+    fn julian_search_bounds_convert_without_altering_the_record() {
+        let verbatim = |s: &str| EventDate::Verbatim(s.into());
+        let d = |y,m,d| NaiveDate::from_ymd_opt(y,m,d).unwrap();
+        let original = verbatim("@#DJULIAN@ 10 DEC 1837");
+        assert_eq!(original.search_bounds(), Some((Some(d(1837,12,22)),Some(d(1837,12,22)))));
+        assert_eq!(original.date_str().as_deref(), Some("@#DJULIAN@ 10 DEC 1837"));
+        assert_eq!(verbatim("JULIAN 29 FEB 1700").search_bounds(), Some((Some(d(1700,3,11)),Some(d(1700,3,11)))));
+        assert_eq!(verbatim("JULIAN FEB 1700").search_bounds(), Some((Some(d(1700,2,11)),Some(d(1700,3,11)))));
+        assert!(verbatim("JULIAN 31 DEC 1837").overlaps_years(Some(1838),Some(1838)));
+        assert!(!verbatim("JULIAN 31 DEC 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("JULIAN 29 FEB 1701").search_bounds().is_none());
+        assert!(verbatim("@#DHEBREW@ 10 TSH 5600").search_bounds().is_none());
+        assert!(verbatim("JULIAN 10 FEB 1731/32").search_bounds().is_none());
+    }
+
+    #[test]
     fn search_bounds_preserve_precision_and_unresolved_calendars() {
         let verbatim = |s:&str| EventDate::Verbatim(s.into());
         assert!(verbatim("1837").overlaps_years(Some(1837),Some(1837)));
@@ -222,7 +278,12 @@ mod precision_tests {
         assert!(!verbatim("AFT 1837").overlaps_years(None,Some(1837)));
         assert!(verbatim("AFT 1837").overlaps_years(Some(1838),None));
         assert!(verbatim("ABT 1837").overlaps_years(Some(1837),Some(1837)));
-        assert!(!verbatim("@#DJULIAN@ 10 DEC 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("@#DJULIAN@ 10 DEC 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("@#DGREGORIAN@ 10 DEC 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("GREGORIAN DEC 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("BET @#DGREGORIAN@ DEC 1836 AND @#DGREGORIAN@ JAN 1838").overlaps_years(Some(1837),Some(1837)));
+        assert!(!verbatim("GREGORIAN 31 FEB 1837").overlaps_years(Some(1837),Some(1837)));
+        assert!(verbatim("BET @#DJULIAN@ 1836 AND @#DGREGORIAN@ 1838").overlaps_years(Some(1837),Some(1837)));
         assert!(!verbatim("probably in 1837").overlaps_years(Some(1837),Some(1837)));
         assert!(!verbatim("FEB 30 1837").overlaps_years(Some(1837),Some(1837)));
         assert!(!verbatim("1837").overlaps_years(Some(1838),Some(1836)));
