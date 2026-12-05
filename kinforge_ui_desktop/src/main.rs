@@ -661,7 +661,7 @@ impl KinforgeApp {
             egui::CentralPanel::default().show(ctx,|ui|{
                 ui.heading("Closing Kinforge");
                 if self.backup_job.is_some(){ui.spinner();ui.label("Waiting for verified backup or restore to finish.");}
-                if ui.button("Keep working").clicked(){self.closing_for_backup=false;self.backup_close_prompt=false;}
+                if self.backup_job.is_some() && ui.button("Keep working").clicked(){self.closing_for_backup=false;self.backup_close_prompt=false;}
             });
             self.backup_failure_window(ctx);
             return true;
@@ -675,9 +675,9 @@ impl KinforgeApp {
         egui::Window::new("Backup failed — review before closing").collapsible(false).show(ctx,|ui|{
             ui.label(self.backup_error.as_deref().unwrap_or("Backup failed"));
             ui.label("Your committed records are still in the local database. The latest independent backup may be incomplete.");
-            if ui.button("Retry backup").clicked(){retry=true;}
+            if tracked_action(ui,"Retry backup").clicked(){retry=true;}
             if ui.button("Keep working").clicked(){stay=true;}
-            if ui.button("Close without a new backup").clicked(){exit=true;}
+            if tracked_action(ui,"Close without a new backup").clicked(){exit=true;}
         });
         if stay {self.backup_close_prompt=false;self.closing_for_backup=false;}
         if retry {self.backup_close_prompt=false;self.backup_on_open_pending=true;}
@@ -2459,5 +2459,71 @@ mod background_backup_tests {
         ui.queue_ordinary_backup(true).unwrap();
         complete(&mut ui).unwrap();
         assert!(ui.backup_error.is_none());
+    }
+
+    fn close_request(ctx:&egui::Context,ui:&mut KinforgeApp){
+        let mut input=egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+        let output=ctx.run(input,|ctx|{assert!(ui.automatic_backup(ctx));});
+        let commands=&output.viewport_output.get(&egui::ViewportId::ROOT).unwrap().commands;
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn actual_close_event_cancels_until_verified_copy_and_retry(){
+        let (fixture,mut ui)=fixture();
+        std::fs::write(fixture.0.join("secondary"),b"invalid").unwrap();
+        let ctx=egui::Context::default();
+        close_request(&ctx,&mut ui);
+        assert!(ui.closing_for_backup);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        while !ui.backup_close_prompt {
+            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!ui.close_without_backup);
+        std::fs::remove_file(fixture.0.join("secondary")).unwrap();
+        for _ in 0..4 {let _=ctx.run(egui::RawInput::default(),|ctx|{ui.automatic_backup(ctx);});}
+        let pos=ACTION_RECTS.with(|r|r.borrow().get("Retry backup").unwrap().center());
+        for pressed in [true,false]{
+            let input=egui::RawInput{events:vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}],..Default::default()};
+            let _=ctx.run(input,|ctx|{ui.automatic_backup(ctx);});
+        }
+        assert!(!ui.backup_close_prompt,"Retry control did not activate");
+        while !ui.close_without_backup{
+            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(ui.backup_job.is_none());
+        assert!(ui.backup_error.is_none());
+    }
+
+    #[test]
+    fn manual_copy_restore_and_startup_with_periodic_disabled(){
+        let (fixture,mut ui)=fixture();
+        let app=ui.app.as_ref().unwrap();
+        app.add_person(Some("Synthetic"),None,Sex::Unknown,None).unwrap();
+        let source=app.config.database_path.clone();
+        let copy=fixture.0.join("copy.db");
+        let restored=fixture.0.join("restored.db");
+        ui.start_backup_job(BackupWork::Copy{source,destination:copy.clone()}).unwrap();
+        complete(&mut ui).unwrap();
+        ui.start_backup_job(BackupWork::Restore{source:copy.clone(),destination:restored.clone()}).unwrap();
+        complete(&mut ui).unwrap();
+        let cfg=Config{database_path:restored.clone(),backup_on_open:false,..Default::default()};
+        assert_eq!(Application::open_desktop(cfg).unwrap().list_people().unwrap().len(),1);
+        let original=std::fs::read(&copy).unwrap();
+        ui.start_backup_job(BackupWork::Restore{source:restored,destination:copy.clone()}).unwrap();
+        assert!(complete(&mut ui).is_err());
+        assert_eq!(std::fs::read(&copy).unwrap(),original);
+        ui.backup_on_open_pending=true;
+        let ctx=egui::Context::default();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(!ui.automatic_backup(ctx));});
+        assert!(ui.backup_job.is_some());
+        complete(&mut ui).unwrap();
+        assert!(ui.backup_error.is_none());
+        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_none());
     }
 }
