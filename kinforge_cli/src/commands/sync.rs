@@ -9,7 +9,7 @@ use std::path::PathBuf;
 pub enum SyncCommands {
     /// Push the local database to a sync directory (file/network share)
     Push {
-        /// Path to the shared sync directory
+        /// Path to the shared snapshot directory (pull/status also accept an exact generation file)
         #[arg(value_name = "DIR")]
         dir: PathBuf,
 
@@ -20,14 +20,14 @@ pub enum SyncCommands {
 
     /// Pull records from a sync directory into the local database (additive only)
     Pull {
-        /// Path to the shared sync directory
+        /// Path to the shared snapshot directory (pull/status also accept an exact generation file)
         #[arg(value_name = "DIR")]
         dir: PathBuf,
     },
 
     /// Compare local database counts against the remote sync manifest
     Status {
-        /// Path to the shared sync directory
+        /// Path to the shared snapshot directory (pull/status also accept an exact generation file)
         #[arg(value_name = "DIR")]
         dir: PathBuf,
     },
@@ -54,24 +54,10 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
                 format!("Pushed {} records to {}", result.records_pushed, dir.display())
                     .bright_white()
             );
-            println!(
-                "\n  {}",
-                "Files written:".bright_black()
-            );
-            println!(
-                "    {}",
-                dir.join(kinforge_sync::EXPORT_FILE)
-                    .display()
-                    .to_string()
-                    .bright_black()
-            );
-            println!(
-                "    {}",
-                dir.join(kinforge_sync::MANIFEST_FILE)
-                    .display()
-                    .to_string()
-                    .bright_black()
-            );
+            if let Some(path) = result.snapshot_path {
+                println!("  Immutable snapshot: {}", path.display());
+            }
+            println!("  Metadata only: document and photo file bytes are not transferred.");
             println!();
         }
 
@@ -85,6 +71,9 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
             println!();
 
             let backend = FileSyncBackend::new(&dir);
+            if app.database().is_file_backed() {
+                app.backup_now()?;
+            }
             let result = backend.pull(app.database())?;
 
             println!(
@@ -99,7 +88,7 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
             );
             println!(
                 "\n  {}",
-                "Note: existing records were not overwritten (additive merge)."
+                "Additive only: identical records skipped, conflicting records rejected; no deletions propagated."
                     .bright_black()
             );
             println!();
@@ -189,7 +178,7 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
                         );
                     }
                 } else {
-                    println!("\n  {} Databases appear to be in sync.", "✔".bright_green());
+                    println!("\n  Record counts match; this does not establish identical data.");
                 }
             }
             println!();

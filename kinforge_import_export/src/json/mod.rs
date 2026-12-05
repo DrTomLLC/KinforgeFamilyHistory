@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use crate::ImportStats;
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KinforgeExport {
     version: String,
     people: Vec<Person>,
@@ -56,15 +57,23 @@ fn import_json_inner<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<I
     let mut content = String::new();
     reader.read_to_string(&mut content)?;
 
-    let export: KinforgeExport =
-        serde_json::from_str(&content).map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
+    let export = parse_archive(&content)?;
+    insert_archive(db, export)
+}
 
+fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
+    let export: KinforgeExport =
+        serde_json::from_str(content).map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
     match export.version.as_str() {
         "0.1.0" => {},
         "1.0.0" if export.media.is_some() && export.media_links.is_some() && export.tasks.is_some() => {},
         "1.0.0" => return Err(KinforgeError::ImportExport("Incomplete v1.0.0 archive".into())),
         other => return Err(KinforgeError::ImportExport(format!("Unsupported archive version {other}"))),
     }
+    Ok(export)
+}
+
+fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<ImportStats> {
     let mut stats = ImportStats::default();
 
     // Parents must exist before children; fail atomically on cycles/missing parents.
@@ -128,6 +137,102 @@ fn import_json_inner<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<I
     Ok(stats)
 }
 
+
+/// Counts all nine archive collections, including media metadata (not file bytes).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveCounts {
+    pub people: usize,
+    pub events: usize,
+    pub places: usize,
+    pub relationships: usize,
+    pub sources: usize,
+    pub citations: usize,
+    pub media: usize,
+    pub media_links: usize,
+    pub tasks: usize,
+}
+
+impl ArchiveCounts {
+    pub fn total(&self) -> usize {
+        self.people + self.events + self.places + self.relationships + self.sources +
+        self.citations + self.media + self.media_links + self.tasks
+    }
+}
+
+pub fn archive_counts(content: &str) -> KinforgeResult<ArchiveCounts> {
+    let a = parse_archive(content)?;
+    Ok(ArchiveCounts {
+        people: a.people.len(), events: a.events.len(), places: a.places.len(),
+        relationships: a.relationships.len(), sources: a.sources.len(), citations: a.citations.len(),
+        media: a.media.as_ref().map_or(0, Vec::len),
+        media_links: a.media_links.as_ref().map_or(0, Vec::len),
+        tasks: a.tasks.as_ref().map_or(0, Vec::len),
+    })
+}
+
+#[derive(Debug, Default)]
+pub struct AdditiveMergeStats {
+    pub inserted: usize,
+    pub identical: usize,
+}
+
+// Reject duplicate remote IDs, including identical repetitions. A shared UUID
+// with different contents is a conflict, not a duplicate to silently ignore.
+fn filter_new<T: PartialEq>(
+    remote: &mut Vec<T>, local: &[T], kind: &str,
+    id: impl Fn(&T) -> String, stats: &mut AdditiveMergeStats,
+) -> KinforgeResult<()> {
+    use std::collections::{HashMap, HashSet};
+    let existing: HashMap<_, _> = local.iter().map(|r| (id(r), r)).collect();
+    let mut seen = HashSet::new();
+    let mut additions = Vec::new();
+    for record in remote.drain(..) {
+        let key = id(&record);
+        if !seen.insert(key.clone()) {
+            return Err(KinforgeError::ImportExport(format!("Duplicate {kind} ID in snapshot: {key}")));
+        }
+        match existing.get(&key) {
+            Some(old) if *old == &record => stats.identical += 1,
+            Some(_) => return Err(KinforgeError::ImportExport(format!(
+                "Conflicting {kind} record {key}: no records imported; review both versions"
+            ))),
+            None => { additions.push(record); stats.inserted += 1; }
+        }
+    }
+    *remote = additions;
+    Ok(())
+}
+
+/// Strict additive transfer of a complete archive. No overwrites, deletions,
+/// or silent conflicts. All collections commit together or not at all.
+pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<AdditiveMergeStats> {
+    let mut remote = parse_archive(content)?;
+    db.atomic(|| {
+        let mut local_json = Vec::new();
+        export_json(db, &mut local_json)?;
+        let local: KinforgeExport = serde_json::from_slice(&local_json)
+            .map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
+        let mut stats = AdditiveMergeStats::default();
+        macro_rules! filter {
+            ($field:ident) => {
+                filter_new(&mut remote.$field, &local.$field, stringify!($field), |r| r.id.to_string(), &mut stats)?
+            };
+        }
+        filter!(people); filter!(places); filter!(sources); filter!(events);
+        filter!(relationships); filter!(citations);
+        macro_rules! optional_filter {
+            ($field:ident) => {
+                if let Some(records) = &mut remote.$field {
+                    filter_new(records, local.$field.as_deref().unwrap_or_default(),
+                        stringify!($field), |r| r.id.to_string(), &mut stats)?;
+                }
+            };
+        }
+        optional_filter!(media); optional_filter!(media_links); optional_filter!(tasks);
+        insert_archive(db, remote)?;
+        Ok(stats)
+    })
+}
 
 #[cfg(test)]
 mod transaction_tests {
