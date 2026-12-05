@@ -20,7 +20,19 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
     let mut person_map: HashMap<String, PersonId> = HashMap::new();
     let mut source_map: HashMap<String, SourceId> = HashMap::new();
 
-    // Pass 1: individuals
+    // Pass 1: sources (resolve citations regardless of file record order)
+    for rec in &records {
+        if rec.tag == "SOUR" {
+            let source = parse_source_record(rec)?;
+            if source_map.insert(rec.xref_id.clone(), source.id.clone()).is_some() {
+                return Err(KinforgeError::ImportExport(format!("Duplicate source xref {}", rec.xref_id)));
+            }
+            db.insert_source(&source)?;
+            stats.sources += 1;
+        }
+    }
+
+    // Pass 2: individuals
     for rec in &records {
         if rec.tag == "INDI" {
             let (person, events) = parse_individual_record(rec)?;
@@ -40,18 +52,26 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
                     event.event.place_id = Some(place.id);
                 }
                 db.insert_event(&event.event)?;
+                for pending in event.citations {
+                    let source_id = match pending.source {
+                        CitationSource::Reference(xref) => source_map.get(&xref).cloned().ok_or_else(|| {
+                            KinforgeError::ImportExport(format!("Unresolved source reference {xref}"))
+                        })?,
+                        CitationSource::Inline(description) => {
+                            let source = Source::new(description);
+                            db.insert_source(&source)?;
+                            stats.sources += 1;
+                            source.id
+                        }
+                    };
+                    let mut citation = Citation::new(source_id, event.event.id.clone());
+                    citation.page = pending.page;
+                    citation.confidence = pending.confidence.unwrap_or_default();
+                    citation.notes = pending.notes;
+                    db.insert_citation(&citation)?;
+                }
                 stats.events += 1;
             }
-        }
-    }
-
-    // Pass 2: sources
-    for rec in &records {
-        if rec.tag == "SOUR" {
-            let source = parse_source_record(rec)?;
-            source_map.insert(rec.xref_id.clone(), source.id.clone());
-            db.insert_source(&source)?;
-            stats.sources += 1;
         }
     }
 
@@ -183,9 +203,92 @@ fn parse_line(s: &str) -> KinforgeResult<RawLine> {
 
 // ── Individual parser ─────────────────────────────────────────────────────────
 
+enum CitationSource {
+    Reference(String),
+    Inline(String),
+}
+
+struct PendingCitation {
+    source: CitationSource,
+    page: Option<String>,
+    confidence: Option<ConfidenceLevel>,
+    notes: Option<String>,
+}
+
 struct PendingEvent {
     event: Event,
     pending_place: Option<String>,
+    citations: Vec<PendingCitation>,
+}
+
+fn append_text(slot: &mut Option<String>, value: &str, newline: bool) {
+    let text = slot.get_or_insert_with(String::new);
+    if newline && !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(value);
+}
+
+fn multiline_value(lines: &[GedcomLine], start: usize) -> String {
+    let line = &lines[start];
+    let mut value = line.value.clone().unwrap_or_default();
+    for next in &lines[start + 1..] {
+        if next.level <= line.level {
+            break;
+        }
+        if next.level == line.level + 1 {
+            match next.tag.as_str() {
+                "CONT" => {
+                    value.push('\n');
+                    value.push_str(next.value.as_deref().unwrap_or_default());
+                }
+                "CONC" => value.push_str(next.value.as_deref().unwrap_or_default()),
+                _ => {}
+            }
+        }
+    }
+    value
+}
+
+fn parse_event_citation(sub: &[GedcomLine], start: usize) -> KinforgeResult<PendingCitation> {
+    let raw = sub[start].value.as_deref().unwrap_or_default();
+    let source = if let Some(xref) = extract_xref(Some(raw)) {
+        CitationSource::Reference(xref)
+    } else if raw.starts_with('@') || raw.trim().is_empty() {
+        return Err(KinforgeError::ImportExport("Invalid event citation source".into()));
+    } else {
+        CitationSource::Inline(multiline_value(sub, start))
+    };
+    let mut result = PendingCitation { source, page: None, confidence: None, notes: None };
+    let mut explicit_confidence = None;
+    for (i, line) in sub.iter().enumerate().skip(start + 1) {
+        if line.level <= 2 {
+            break;
+        }
+        match (line.level, line.tag.as_str()) {
+            (3, "PAGE") => result.page = Some(multiline_value(sub, i)),
+            (3, "NOTE") => append_text(&mut result.notes, &multiline_value(sub, i), true),
+            (4, "TEXT") => append_text(&mut result.notes, &multiline_value(sub, i), true),
+            (3, "QUAY") => {
+                let value = line.value.as_deref().unwrap_or_default();
+                result.confidence = Some(match value {
+                    "0" => ConfidenceLevel::Unreliable,
+                    "1" => ConfidenceLevel::Questionable,
+                    "2" => ConfidenceLevel::Secondary,
+                    "3" => ConfidenceLevel::Direct,
+                    _ => return Err(KinforgeError::ImportExport(format!("Unsupported citation QUAY {value}"))),
+                });
+            }
+            (3, "_KF_CONFIDENCE") => {
+                explicit_confidence = Some(line.value.as_deref().unwrap_or_default().parse::<ConfidenceLevel>()?);
+            }
+            _ => {}
+        }
+    }
+    if explicit_confidence.is_some() {
+        result.confidence = explicit_confidence;
+    }
+    Ok(result)
 }
 
 fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<PendingEvent>)> {
@@ -210,7 +313,7 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
                     }
                 }
                 "NOTE" => {
-                    person.notes = line.value.clone();
+                    append_text(&mut person.notes, &multiline_value(&rec.lines, i), true);
                 }
                 tag => {
                     if let Some(etype) = gedcom_tag_to_event_type(tag) {
@@ -241,8 +344,9 @@ fn parse_event_sublines(
 ) -> KinforgeResult<PendingEvent> {
     let mut event = Event::new(etype, person_id);
     let mut pending_place: Option<String> = None;
+    let mut citations = Vec::new();
 
-    for line in sub {
+    for (i, line) in sub.iter().enumerate() {
         if line.level == 2 {
             match line.tag.as_str() {
                 "DATE" => {
@@ -252,8 +356,9 @@ fn parse_event_sublines(
                     pending_place = line.value.clone();
                 }
                 "NOTE" => {
-                    event.notes = line.value.clone();
+                    append_text(&mut event.notes, &multiline_value(sub, i), true);
                 }
+                "SOUR" => citations.push(parse_event_citation(sub, i)?),
                 _ => {}
             }
         }
@@ -261,6 +366,7 @@ fn parse_event_sublines(
     Ok(PendingEvent {
         event,
         pending_place,
+        citations,
     })
 }
 
@@ -411,7 +517,7 @@ fn parse_gedcom_name(val: &str) -> PersonName {
 
 fn parse_source_record(rec: &GedcomRecord) -> KinforgeResult<Source> {
     let mut source = Source::new("Untitled Source");
-    for line in &rec.lines {
+    for (i, line) in rec.lines.iter().enumerate() {
         if line.level == 1 {
             match line.tag.as_str() {
                 "TITL" => {
@@ -426,8 +532,17 @@ fn parse_source_record(rec: &GedcomRecord) -> KinforgeResult<Source> {
                     source.publication = line.value.clone();
                 }
                 "NOTE" => {
-                    source.notes = line.value.clone();
+                    append_text(&mut source.notes, &multiline_value(&rec.lines, i), true);
                 }
+                "DATE" => {
+                    if let Some(value) = &line.value {
+                        match value.parse::<i32>() {
+                            Ok(year) => source.year = Some(year),
+                            Err(_) => append_text(&mut source.notes, &format!("GEDCOM source date: {value}"), true),
+                        }
+                    }
+                }
+                "REPO" => source.repository = line.value.clone(),
                 _ => {}
             }
         }
@@ -450,20 +565,21 @@ fn parse_family_record(
         if line.level == 1 {
             match line.tag.as_str() {
                 "HUSB" => {
-                    if let Some(xref) = extract_xref(line.value.as_deref()) {
-                        husb = person_map.get(&xref).cloned();
+                    if husb.is_some() {
+                        return Err(KinforgeError::ImportExport("Multiple HUSB entries in a family".into()));
                     }
+                    husb = Some(resolve_family_person(line, person_map)?);
                 }
                 "WIFE" => {
-                    if let Some(xref) = extract_xref(line.value.as_deref()) {
-                        wife = person_map.get(&xref).cloned();
+                    if wife.is_some() {
+                        return Err(KinforgeError::ImportExport("Multiple WIFE entries in a family".into()));
                     }
+                    wife = Some(resolve_family_person(line, person_map)?);
                 }
                 "CHIL" => {
-                    if let Some(xref) = extract_xref(line.value.as_deref()) {
-                        if let Some(cid) = person_map.get(&xref) {
-                            children.push(cid.clone());
-                        }
+                    let child = resolve_family_person(line, person_map)?;
+                    if !children.contains(&child) {
+                        children.push(child);
                     }
                 }
                 _ => {}
@@ -498,6 +614,15 @@ fn parse_family_record(
     Ok(rels)
 }
 
+fn resolve_family_person(line: &GedcomLine, person_map: &HashMap<String, PersonId>) -> KinforgeResult<PersonId> {
+    let xref = extract_xref(line.value.as_deref()).ok_or_else(|| {
+        KinforgeError::ImportExport(format!("Invalid family {} reference", line.tag))
+    })?;
+    person_map.get(&xref).cloned().ok_or_else(|| {
+        KinforgeError::ImportExport(format!("Unresolved family person reference {xref}"))
+    })
+}
+
 /// Extract the xref string from a `@XREF@` value.
 fn extract_xref(val: Option<&str>) -> Option<String> {
     let v = val?.trim();
@@ -520,6 +645,46 @@ mod safety_tests {
         import_gedcom(data, &db).unwrap();
         assert_eq!(db.list_people().unwrap().len(), 2);
         assert_eq!(db.list_all_relationships().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn event_citations_round_trip_with_notes_and_confidence() {
+        let db = Database::open_in_memory().unwrap();
+        let data = "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n1 BIRT\n2 DATE 10 DEC 1837\n2 SOUR @S1@\n3 PAGE folio 150\n3 QUAY 2\n3 _KF_CONFIDENCE Primary\n3 NOTE First line\n4 CONT Second line\n0 @S1@ SOUR\n1 TITL Register\n1 DATE 1837\n1 REPO Archive\n0 TRLR\n";
+        import_gedcom(data, &db).unwrap();
+        let sources = db.list_sources().unwrap();
+        let events = db.list_all_events().unwrap();
+        let citations = db.list_citations_for_event(&events[0].id).unwrap();
+        assert_eq!(citations.len(), 1);
+        assert_eq!(citations[0].source_id, sources[0].id);
+        assert_eq!(citations[0].page.as_deref(), Some("folio 150"));
+        assert_eq!(citations[0].confidence, ConfidenceLevel::Primary);
+        assert_eq!(citations[0].notes.as_deref(), Some("First line\nSecond line"));
+        assert_eq!(sources[0].year, Some(1837));
+        let mut output = Vec::new();
+        super::super::export_gedcom(&db, &mut output).unwrap();
+        let restored = Database::open_in_memory().unwrap();
+        import_gedcom(std::str::from_utf8(&output).unwrap(), &restored).unwrap();
+        let restored_citations = restored.list_all_citations().unwrap();
+        assert_eq!(restored_citations.len(), 1);
+        assert_eq!(restored_citations[0].confidence, ConfidenceLevel::Primary);
+        assert_eq!(restored_citations[0].notes, citations[0].notes);
+        assert_eq!(restored_citations[0].page, citations[0].page);
+        assert_eq!(restored.list_sources().unwrap()[0].repository.as_deref(), Some("Archive"));
+    }
+
+    #[test]
+    fn unresolved_citation_and_family_references_are_atomic_errors() {
+        for data in [
+            "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n1 BIRT\n2 SOUR @MISSING@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n0 @F1@ FAM\n1 HUSB @I1@\n1 CHIL @MISSING@\n0 TRLR\n",
+        ] {
+            let db = Database::open_in_memory().unwrap();
+            assert!(import_gedcom(data, &db).is_err());
+            assert!(db.list_people().unwrap().is_empty());
+            assert!(db.list_all_events().unwrap().is_empty());
+            assert!(db.list_sources().unwrap().is_empty());
+        }
     }
 
     #[test]

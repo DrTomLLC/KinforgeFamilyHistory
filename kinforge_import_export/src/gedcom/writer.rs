@@ -1,6 +1,6 @@
-use kinforge_core::{models::*, KinforgeResult};
+use kinforge_core::{models::*, KinforgeError, KinforgeResult};
 use kinforge_storage::Database;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 /// Export all data to GEDCOM 5.5 format.
@@ -63,102 +63,82 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
                 writeln!(writer, "2 DATE {}", gedcom_date_str(date))?;
             }
             if let Some(ref place_id) = event.place_id {
-                if let Ok(place) = db.get_place(place_id) {
-                    writeln!(writer, "2 PLAC {}", place.name)?;
-                }
+                let place = db.get_place(place_id)?;
+                write_text(writer, 2, "PLAC", &place.name)?;
             }
             if let Some(ref notes) = event.notes {
-                writeln!(writer, "2 NOTE {}", notes)?;
+                write_text(writer, 2, "NOTE", notes)?;
             }
 
             // Inline citations for this event
             let citations = db.list_citations_for_event(&event.id)?;
             for cit in &citations {
-                if let Some(sgid) = source_gid.get(&cit.source_id.as_str()) {
-                    writeln!(writer, "2 SOUR @{}@", sgid)?;
-                    if let Some(ref page) = cit.page {
-                        writeln!(writer, "3 PAGE {}", page)?;
-                    }
-                    writeln!(writer, "3 QUAY {}", confidence_to_quay(&cit.confidence))?;
+                let sgid = source_gid.get(&cit.source_id.as_str()).ok_or_else(|| {
+                    KinforgeError::ImportExport(format!("Missing citation source {}", cit.source_id))
+                })?;
+                writeln!(writer, "2 SOUR @{}@", sgid)?;
+                if let Some(ref page) = cit.page {
+                    write_text(writer, 3, "PAGE", page)?;
+                }
+                writeln!(writer, "3 QUAY {}", confidence_to_quay(&cit.confidence))?;
+                writeln!(writer, "3 _KF_CONFIDENCE {}", cit.confidence)?;
+                if let Some(ref notes) = cit.notes {
+                    write_text(writer, 3, "NOTE", notes)?;
                 }
             }
         }
 
         if let Some(ref notes) = person.notes {
-            for line in notes.lines() {
-                writeln!(writer, "1 NOTE {}", line)?;
-            }
+            write_text(writer, 1, "NOTE", notes)?;
         }
     }
 
-    // ── FAM records ───────────────────────────────────────────────────────────
-    // Group spouse relationships + their children into FAM units
+    // Export each biological parent-child edge exactly once, even if the
+    // parent has a spouse who is not that child's parent.
     let mut fam_counter = 0usize;
-
-    // Collect spouse pairs: person1 → person2 (Spouse relationships)
-    let spouse_rels: Vec<&Relationship> = all_rels
-        .iter()
-        .filter(|r| r.rel_type == RelationshipType::Spouse)
-        .collect();
-
-    // For each spouse pair, gather their shared children
-    for spouse_rel in &spouse_rels {
+    let mut covered: HashSet<(PersonId, PersonId)> = HashSet::new();
+    let mut emitted_spouses: HashSet<(String, String)> = HashSet::new();
+    for rel in all_rels.iter().filter(|r| r.rel_type == RelationshipType::Spouse) {
+        let mut pair = [rel.person1_id.as_str(), rel.person2_id.as_str()];
+        pair.sort();
+        if !emitted_spouses.insert((pair[0].clone(), pair[1].clone())) {
+            continue;
+        }
+        let first = db.get_person(&rel.person1_id)?;
+        let second = db.get_person(&rel.person2_id)?;
+        let (husb, wife) = if first.sex == Sex::Female && second.sex != Sex::Female {
+            (&second.id, &first.id)
+        } else {
+            (&first.id, &second.id)
+        };
         fam_counter += 1;
-        let p1_gid = person_gid.get(&spouse_rel.person1_id.as_str());
-        let p2_gid = person_gid.get(&spouse_rel.person2_id.as_str());
-
         writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
-        if let Some(gid) = p1_gid {
-            // Determine husb/wife by sex
-            if let Ok(p) = db.get_person(&spouse_rel.person1_id) {
-                let tag = if p.sex == Sex::Female { "WIFE" } else { "HUSB" };
-                writeln!(writer, "1 {} @{}@", tag, gid)?;
-            }
-        }
-        if let Some(gid) = p2_gid {
-            if let Ok(p) = db.get_person(&spouse_rel.person2_id) {
-                let tag = if p.sex == Sex::Female { "WIFE" } else { "HUSB" };
-                writeln!(writer, "1 {} @{}@", tag, gid)?;
-            }
-        }
-
-        // Children = people who have EITHER spouse as parent via ParentChild
-        let id1 = spouse_rel.person1_id.as_str();
-        let id2 = spouse_rel.person2_id.as_str();
-        let children1 = children_of(&id1, &all_rels, &person_gid);
-        let children2 = children_of(&id2, &all_rels, &person_gid);
-        // Intersection: children listed under both parents
-        for cgid in &children1 {
-            if children2.contains(cgid) {
-                writeln!(writer, "1 CHIL @{}@", cgid)?;
+        // GEDCOM 5.5 has two distinct partner slots. Preserve both references.
+        writeln!(writer, "1 HUSB @{}@", gid_for(&person_gid, husb)?)?;
+        writeln!(writer, "1 WIFE @{}@", gid_for(&person_gid, wife)?)?;
+        let mut children = HashSet::new();
+        for child in all_rels.iter().filter(|r| {
+            r.rel_type == RelationshipType::ParentChild && r.person1_id == rel.person1_id
+        }) {
+            if all_rels.iter().any(|r| {
+                r.rel_type == RelationshipType::ParentChild
+                    && r.person1_id == rel.person2_id && r.person2_id == child.person2_id
+            }) && children.insert(child.person2_id.clone()) {
+                writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &child.person2_id)?)?;
+                covered.insert((rel.person1_id.clone(), child.person2_id.clone()));
+                covered.insert((rel.person2_id.clone(), child.person2_id.clone()));
             }
         }
     }
 
-    // Single-parent families: parent→child relationships not already in a FAM
-    // Collect all parent IDs that had a spouse relationship
-    let paired_parents: std::collections::HashSet<String> = spouse_rels
-        .iter()
-        .flat_map(|r| [r.person1_id.as_str(), r.person2_id.as_str()])
-        .collect();
-
-    for rel in &all_rels {
-        if rel.rel_type == RelationshipType::ParentChild {
-            let parent_id_str = rel.person1_id.as_str();
-            if !paired_parents.contains(&parent_id_str) {
-                // Single parent not in a spouse pair
-                if let Some(pgid) = person_gid.get(&parent_id_str) {
-                    fam_counter += 1;
-                    writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
-                    if let Ok(p) = db.get_person(&rel.person1_id) {
-                        let tag = if p.sex == Sex::Female { "WIFE" } else { "HUSB" };
-                        writeln!(writer, "1 {} @{}@", tag, pgid)?;
-                    }
-                    if let Some(cgid) = person_gid.get(&rel.person2_id.as_str()) {
-                        writeln!(writer, "1 CHIL @{}@", cgid)?;
-                    }
-                }
-            }
+    for rel in all_rels.iter().filter(|r| r.rel_type == RelationshipType::ParentChild) {
+        if covered.insert((rel.person1_id.clone(), rel.person2_id.clone())) {
+            fam_counter += 1;
+            writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
+            let parent = db.get_person(&rel.person1_id)?;
+            let slot = if parent.sex == Sex::Female { "WIFE" } else { "HUSB" };
+            writeln!(writer, "1 {} @{}@", slot, gid_for(&person_gid, &rel.person1_id)?)?;
+            writeln!(writer, "1 CHIL @{}@", gid_for(&person_gid, &rel.person2_id)?)?;
         }
     }
 
@@ -176,8 +156,11 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         if let Some(year) = source.year {
             writeln!(writer, "1 DATE {}", year)?;
         }
+        if let Some(ref repository) = source.repository {
+            write_text(writer, 1, "REPO", repository)?;
+        }
         if let Some(ref notes) = source.notes {
-            writeln!(writer, "1 NOTE {}", notes)?;
+            write_text(writer, 1, "NOTE", notes)?;
         }
     }
 
@@ -186,18 +169,20 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     Ok(())
 }
 
-fn children_of(
-    parent_id: &str,
-    all_rels: &[Relationship],
-    person_gid: &HashMap<String, String>,
-) -> Vec<String> {
-    all_rels
-        .iter()
-        .filter(|r| {
-            r.rel_type == RelationshipType::ParentChild && r.person1_id.as_str() == parent_id
-        })
-        .filter_map(|r| person_gid.get(&r.person2_id.as_str()).cloned())
-        .collect()
+fn gid_for<'a>(map: &'a HashMap<String, String>, id: &PersonId) -> KinforgeResult<&'a str> {
+    map.get(&id.as_str()).map(String::as_str).ok_or_else(|| {
+        KinforgeError::ImportExport(format!("Missing family person {}", id))
+    })
+}
+
+fn write_text<W: Write>(writer: &mut W, level: u8, tag: &str, value: &str) -> KinforgeResult<()> {
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = normalized.split('\n');
+    writeln!(writer, "{} {} {}", level, tag, lines.next().unwrap_or_default())?;
+    for line in lines {
+        writeln!(writer, "{} CONT {}", level + 1, line)?;
+    }
+    Ok(())
 }
 
 fn event_type_to_gedcom_tag(et: &EventType) -> &'static str {
@@ -281,6 +266,35 @@ mod write_failure_tests {
             };
             assert!(export_gedcom(&db, &mut writer).is_err());
         }
+    }
+
+    #[test]
+    fn blended_family_preserves_parent_edges() {
+        let db = Database::open_in_memory().unwrap();
+        let a = Person::new(Sex::Male);
+        let b = Person::new(Sex::Female);
+        let shared = Person::new(Sex::Unknown);
+        let prior = Person::new(Sex::Unknown);
+        for person in [&a, &b, &shared, &prior] {
+            db.insert_person(person).unwrap();
+        }
+        for (kind, left, right) in [
+            (RelationshipType::Spouse, &a.id, &b.id),
+            (RelationshipType::ParentChild, &a.id, &shared.id),
+            (RelationshipType::ParentChild, &b.id, &shared.id),
+            (RelationshipType::ParentChild, &a.id, &prior.id),
+        ] {
+            db.insert_relationship(&Relationship::new(kind, left.clone(), right.clone())).unwrap();
+        }
+        let mut output = Vec::new();
+        export_gedcom(&db, &mut output).unwrap();
+        let restored = Database::open_in_memory().unwrap();
+        super::super::import_gedcom(std::str::from_utf8(&output).unwrap(), &restored).unwrap();
+        let relationships = restored.list_all_relationships().unwrap();
+        assert_eq!(relationships.iter().filter(|r| r.rel_type == RelationshipType::ParentChild).count(), 3);
+        assert_eq!(relationships.iter().filter(|r| r.rel_type == RelationshipType::Spouse).count(), 1);
+        let children: HashSet<_> = relationships.iter().filter(|r| r.rel_type == RelationshipType::ParentChild).map(|r| r.person2_id.clone()).collect();
+        assert_eq!(children.len(), 2);
     }
 
     #[test]
