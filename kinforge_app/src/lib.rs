@@ -74,7 +74,17 @@ impl Application {
 }
 
 impl Application {
-    pub fn open(mut config: Config) -> KinforgeResult<Self> {
+    pub fn open(config: Config) -> KinforgeResult<Self> {
+        Self::open_with_backup_policy(config,false)
+    }
+
+    /// Desktop schedules ordinary startup backups after opening. Migration
+    /// recovery remains a mandatory verified barrier before schema changes.
+    pub fn open_desktop(config: Config) -> KinforgeResult<Self> {
+        Self::open_with_backup_policy(config,true)
+    }
+
+    fn open_with_backup_policy(mut config: Config,defer_ordinary:bool) -> KinforgeResult<Self> {
         config.validate()?;
         // Ensure the database parent directory exists.
         if let Some(parent) = config.database_path.parent() {
@@ -102,8 +112,8 @@ impl Application {
                 }
                 kinforge_storage::backup::snapshot_file(&config.database_path,&kinforge_storage::backup::new_snapshot_path(&dir))?;
             }
-            if config.backup_on_open || needs_migration {
-                create_backup(&config, None)?;
+            if (!defer_ordinary && config.backup_on_open) || needs_migration {
+                create_backup(&config, None,false)?;
             }
         }
 
@@ -1431,7 +1441,7 @@ impl Application {
 
 // ── Backup ────────────────────────────────────────────────────────────────────
 
-fn create_backup(config: &Config, db: Option<&Database>) -> KinforgeResult<std::path::PathBuf> {
+fn create_backup(config: &Config, db: Option<&Database>, independent:bool) -> KinforgeResult<std::path::PathBuf> {
     let dir = backup_dir_for(config)?;
     std::fs::create_dir_all(&dir)?;
     if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
@@ -1461,6 +1471,44 @@ fn create_backup(config: &Config, db: Option<&Database>) -> KinforgeResult<std::
                 std::fs::remove_file(entry.path)?;
             }
         }
+    }
+    // Keep the primary retention lock until its independent copy finishes.
+    // Otherwise another process could rotate away the source mid-copy.
+    if independent {
+        let primary=&path;
+        if let Some(dir)=&config.secondary_backup_dir {
+            std::fs::create_dir_all(dir)?;
+            if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+                return Err(KinforgeError::Validation("Secondary backup must be a real directory".into()));
+            }
+            if std::fs::canonicalize(dir)? == std::fs::canonicalize(backup_dir_for(config)?)? {
+                return Err(KinforgeError::Validation("Secondary backup must use a separate directory".into()));
+            }
+            // Copy the *same* verified snapshot to the independent location.
+            // Use database-scoped subdirectory and ordinary retention there too.
+            let name=config.database_path.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
+            // Independent local namespace also isolates restored copies on
+            // different computers. Old unscoped folders are never pruned.
+            let key=kinforge_storage::backup::backup_namespace(&backup_dir_for(config)?)?;
+            let secondary=dir.join(name).join(key);
+            std::fs::create_dir_all(&secondary)?;
+            if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir()
+                || std::fs::canonicalize(&secondary)? == std::fs::canonicalize(backup_dir_for(config)?)? {
+                return Err(KinforgeError::Validation("Secondary backup must use a separate database directory".into()));
+            }
+            let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(secondary.join(".backup.lock"))?;
+            lock.try_lock().map_err(|e|KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
+            let destination=secondary.join(primary.file_name().ok_or_else(||KinforgeError::Storage("Snapshot filename missing".into()))?);
+            kinforge_storage::backup::restore_to_new_file(&primary,&destination)?;
+            let mut retained=1usize;
+            for entry in scan_backup_dir(&secondary)? {
+                if entry.path==destination {continue;}
+                if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
+                    if retained < config.max_backups.max(1) as usize {retained+=1;} else {std::fs::remove_file(entry.path)?;}
+                }
+            }
+        }
+
     }
     Ok(path)
 }
@@ -1492,7 +1540,46 @@ fn scan_backup_dir(dir: &Path) -> KinforgeResult<Vec<BackupInfo>> {
     Ok(infos)
 }
 
+/// Immutable worker request. Contains no live SQLite connection or UI state.
+pub struct BackupRequest {
+    config:Config,
+    token:(u64,i64),
+}
+pub struct BackupReceipt {
+    config:Config,
+    token:(u64,i64),
+    pub path:std::path::PathBuf,
+}
+impl BackupRequest {
+    pub fn execute(self)->KinforgeResult<BackupReceipt> {
+        let path=create_backup(&self.config,None,true)?;
+        Ok(BackupReceipt{config:self.config,token:self.token,path})
+    }
+}
+
 impl Application {
+    /// Capture the UI connection's change token before a worker takes its
+    /// read-only snapshot. Edits during the copy require a subsequent backup.
+    pub fn prepare_backup(&self,force:bool)->KinforgeResult<Option<BackupRequest>> {
+        if !self.db.is_file_backed(){return Ok(None);}
+        let token=self.db.change_token()?;
+        let previous=*self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?;
+        if !force && previous==Some(token){return Ok(None);}
+        Ok(Some(BackupRequest{config:self.config.clone(),token}))
+    }
+
+    /// Only a successful receipt for the same database and backup policy can
+    /// acknowledge the captured token. Never acknowledge post-snapshot edits.
+    pub fn accept_backup(&self,receipt:BackupReceipt)->KinforgeResult<std::path::PathBuf> {
+        if self.config.database_path!=receipt.config.database_path ||
+            self.config.secondary_backup_dir!=receipt.config.secondary_backup_dir ||
+            self.config.max_backups!=receipt.config.max_backups {
+            return Err(KinforgeError::Validation("Backup policy changed during copy; retry".into()));
+        }
+        *self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?=Some(receipt.token);
+        Ok(receipt.path)
+    }
+
     /// Durable pre-destructive snapshots are not subject to ordinary backup rotation.
     pub fn recovery_directory(&self) -> KinforgeResult<std::path::PathBuf> {
         Ok(backup_dir_for(&self.config)?.join("recovery"))
@@ -1518,39 +1605,7 @@ impl Application {
         // Capture the token before the copy. Concurrent changes during the
         // snapshot remain eligible for another automatic backup.
         let token=self.db.change_token()?;
-        let primary=create_backup(&self.config, Some(&self.db))?;
-        if let Some(dir)=&self.config.secondary_backup_dir {
-            std::fs::create_dir_all(dir)?;
-            if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
-                return Err(KinforgeError::Validation("Secondary backup must be a real directory".into()));
-            }
-            if std::fs::canonicalize(dir)? == std::fs::canonicalize(self.backup_directory()?)? {
-                return Err(KinforgeError::Validation("Secondary backup must use a separate directory".into()));
-            }
-            // Copy the *same* verified snapshot to the independent location.
-            // Use database-scoped subdirectory and ordinary retention there too.
-            let name=self.config.database_path.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
-            // Independent local namespace also isolates restored copies on
-            // different computers. Old unscoped folders are never pruned.
-            let key=kinforge_storage::backup::backup_namespace(&self.backup_directory()?)?;
-            let secondary=dir.join(name).join(key);
-            std::fs::create_dir_all(&secondary)?;
-            if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir()
-                || std::fs::canonicalize(&secondary)? == std::fs::canonicalize(self.backup_directory()?)? {
-                return Err(KinforgeError::Validation("Secondary backup must use a separate database directory".into()));
-            }
-            let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(secondary.join(".backup.lock"))?;
-            lock.try_lock().map_err(|e|KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
-            let destination=secondary.join(primary.file_name().ok_or_else(||KinforgeError::Storage("Snapshot filename missing".into()))?);
-            kinforge_storage::backup::restore_to_new_file(&primary,&destination)?;
-            let mut retained=1usize;
-            for entry in scan_backup_dir(&secondary)? {
-                if entry.path==destination {continue;}
-                if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
-                    if retained < self.config.max_backups.max(1) as usize {retained+=1;} else {std::fs::remove_file(entry.path)?;}
-                }
-            }
-        }
+        let primary=create_backup(&self.config, Some(&self.db),true)?;
         *self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?=Some(token);
         Ok(primary)
     }

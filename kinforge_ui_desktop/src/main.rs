@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui;
-use kinforge_app::{Application, NotesMatch};
+use kinforge_app::{Application, BackupReceipt, BackupRequest, NotesMatch};
 use kinforge_config::Config;
 use kinforge_core::models::*;
 use kinforge_import_export::export_gedcom_file;
@@ -236,6 +236,29 @@ impl EventEdit {
 
 // ── App state ─────────────────────────────────────────────────────────────────
 
+enum BackupWork {
+    Ordinary(BackupRequest),
+    Copy {source:PathBuf,destination:PathBuf},
+    Restore {source:PathBuf,destination:PathBuf},
+}
+enum BackupOutcome {
+    Ordinary(BackupReceipt),
+    Copy(PathBuf),
+    Restore(PathBuf),
+}
+impl BackupWork {
+    fn execute(self)->Result<BackupOutcome,String>{
+        match self {
+            Self::Ordinary(request)=>request.execute().map(BackupOutcome::Ordinary).map_err(|e|e.to_string()),
+            Self::Copy{source,destination}=>Application::restore_backup_to(&source,&destination)
+                .map(|_|BackupOutcome::Copy(destination)).map_err(|e|e.to_string()),
+            Self::Restore{source,destination}=>Application::restore_backup_to(&source,&destination)
+                .map(|_|BackupOutcome::Restore(destination)).map_err(|e|e.to_string()),
+        }
+    }
+}
+type BackupJob=std::thread::JoinHandle<Result<BackupOutcome,String>>;
+
 struct KinforgeApp {
     app: Option<Application>,
     open_error: Option<String>,
@@ -300,6 +323,9 @@ struct KinforgeApp {
     backup_destination: String,
     startup_config: Option<PathBuf>,
     backup_next_check: std::time::Instant,
+    backup_job: Option<BackupJob>,
+    backup_on_open_pending: bool,
+    closing_for_backup: bool,
     backup_error: Option<String>,
     backup_close_prompt: bool,
     close_without_backup: bool,
@@ -360,6 +386,9 @@ impl KinforgeApp {
             backup_destination: String::new(),
             startup_config: None,
             backup_next_check: std::time::Instant::now(),
+            backup_job:None,
+            backup_on_open_pending:false,
+            closing_for_backup:false,
             backup_error: None,
             backup_close_prompt:false,
             close_without_backup:false,
@@ -405,10 +434,11 @@ impl KinforgeApp {
             Ok(config)=>config,Err(e)=>{self.open_error=Some(e.to_string());return;}
         };
         config.database_path=path;
-        match Application::open(config) {
+        match Application::open_desktop(config) {
             Ok(a) => {
                 self.open_error = None;
-                self.backup_next_check=std::time::Instant::now()+std::time::Duration::from_secs(60);
+                self.backup_on_open_pending=a.config.backup_on_open;
+                self.backup_next_check=std::time::Instant::now()+std::time::Duration::from_secs(u64::from(a.config.automatic_backup_minutes.max(1))*60);
                 self.backup_error=None;
                 self.app = Some(a);
                 self.refresh_people();
@@ -490,7 +520,10 @@ impl eframe::App for KinforgeApp {
             return;
         }
 
-        self.automatic_backup(ctx);
+        if self.automatic_backup(ctx) {return;}
+        if self.backup_job.is_some(){
+            egui::TopBottomPanel::bottom("backup_progress").show(ctx,|ui|{ui.horizontal(|ui|{ui.spinner();ui.label("Verified backup or restore running — you may continue working.");});});
+        }
         if let Some(error)=&self.backup_error {
             egui::TopBottomPanel::bottom("backup_warning").show(ctx,|ui|{
                 ui.colored_label(egui::Color32::RED,error);
@@ -542,30 +575,98 @@ impl eframe::App for KinforgeApp {
 // ── People tab ────────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
-    fn automatic_backup(&mut self,ctx:&egui::Context) {
-        let Some(app)=&self.app else{return;};
+    fn start_backup_job(&mut self,work:BackupWork)->Result<(),String>{
+        if self.backup_job.is_some(){return Err("A backup or restore is already running".into());}
+        let job=std::thread::Builder::new().name("kinforge-backup".into()).spawn(move||work.execute()).map_err(|e|e.to_string())?;
+        self.backup_job=Some(job);
+        self.backup_status="Backup or restore running…".into();
+        Ok(())
+    }
+
+    fn queue_ordinary_backup(&mut self,force:bool)->Result<bool,String>{
+        if self.backup_job.is_some(){return Err("A backup or restore is already running".into());}
+        let Some(app)=&self.app else{return Ok(false);};
+        let request=app.prepare_backup(force).map_err(|e|e.to_string())?;
+        if let Some(request)=request {self.start_backup_job(BackupWork::Ordinary(request))?;Ok(true)}
+        else{Ok(false)}
+    }
+
+    fn finish_backup_job(&mut self)->Option<Result<(),String>>{
+        if !self.backup_job.as_ref().is_some_and(|job|job.is_finished()){return None;}
+        let job=self.backup_job.take().expect("finished job");
+        let result=match job.join(){
+            Ok(Ok(BackupOutcome::Ordinary(receipt)))=>{
+                self.app.as_ref().ok_or_else(||"Database closed during backup".to_string())
+                    .and_then(|app|app.accept_backup(receipt).map_err(|e|e.to_string())).map(|path|{
+                        self.backup_source=path.display().to_string();
+                        self.backup_status=format!("Verified backup: {}",path.display());
+                        self.backup_error=None;
+                    })
+            }
+            Ok(Ok(BackupOutcome::Copy(path)))=>{self.backup_status=format!("Verified backup: {}",path.display());Ok(())}
+            Ok(Ok(BackupOutcome::Restore(path)))=>{self.backup_status=format!("Verified restore: {}",path.display());Ok(())}
+            Ok(Err(e))=>Err(e),
+            Err(_)=>Err("Backup worker terminated unexpectedly; no successful backup acknowledged".into()),
+        };
+        if let Err(e)=&result{
+            self.backup_error=Some(format!("Backup or restore failed: {e}"));
+            self.backup_status=e.clone();
+        }
+        Some(result)
+    }
+
+    /// Returns true when normal editing must be suppressed during shutdown.
+    fn automatic_backup(&mut self,ctx:&egui::Context)->bool {
         let now=std::time::Instant::now();
+        let Some(app)=&self.app else{return false;};
+        let minutes=app.config.automatic_backup_minutes;
+        let on_close=app.config.backup_on_close;
         let close=ctx.input(|i|i.viewport().close_requested());
-        if close && self.close_without_backup {return;}
-        let due=app.config.automatic_backup_minutes>0 && now>=self.backup_next_check;
-        if due || (close && app.config.backup_on_close) {
-            match app.backup_if_changed() {
-                Ok(path)=>{
-                    self.backup_error=None;
-                    self.backup_close_prompt=false;
-                    if let Some(path)=path {self.backup_status=format!("Automatic verified backup: {}",path.display());}
-                    self.backup_next_check=now+std::time::Duration::from_secs(u64::from(app.config.automatic_backup_minutes.max(1))*60);
-                }
-                Err(e)=>{
-                    self.backup_error=Some(format!("Automatic backup failed: {e}"));
-                    self.backup_next_check=now+std::time::Duration::from_secs(60);
-                    if close {self.backup_close_prompt=true;ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
+        if close && self.close_without_backup {return true;}
+        if close {
+            if self.backup_job.is_some() || on_close || self.backup_on_open_pending {
+                self.closing_for_backup=true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }else{return true;}
+        }
+        if let Some(result)=self.finish_backup_job(){
+            self.backup_next_check=now+std::time::Duration::from_secs(if result.is_ok(){u64::from(minutes.max(1))*60}else{60});
+            if result.is_err() && self.closing_for_backup {self.backup_close_prompt=true;}
+        }
+        if self.backup_job.is_none() && !self.backup_close_prompt {
+            let due=self.backup_on_open_pending || (minutes>0 && now>=self.backup_next_check);
+            if due || (self.closing_for_backup && on_close) {
+                let force=self.backup_on_open_pending;
+                self.backup_on_open_pending=false;
+                match self.queue_ordinary_backup(force){
+                    Ok(true)=>{},
+                    Ok(false)=>{self.backup_next_check=now+std::time::Duration::from_secs(u64::from(minutes.max(1))*60);}
+                    Err(e)=>{
+                        self.backup_error=Some(format!("Backup could not start: {e}"));
+                        self.backup_next_check=now+std::time::Duration::from_secs(60);
+                        if self.closing_for_backup{self.backup_close_prompt=true;}
+                    }
                 }
             }
+            if self.closing_for_backup && self.backup_job.is_none() && !self.backup_close_prompt {
+                // No local edits are allowed during the close barrier. The
+                // captured token is rechecked after every completed copy.
+                self.close_without_backup=true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
-        if app.config.automatic_backup_minutes>0 {
-            ctx.request_repaint_after(self.backup_next_check.saturating_duration_since(now));
+        if self.backup_job.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
+        else if minutes>0{ctx.request_repaint_after(self.backup_next_check.saturating_duration_since(now));}
+        if self.closing_for_backup{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                ui.heading("Closing Kinforge");
+                if self.backup_job.is_some(){ui.spinner();ui.label("Waiting for verified backup or restore to finish.");}
+                if ui.button("Keep working").clicked(){self.closing_for_backup=false;self.backup_close_prompt=false;}
+            });
+            self.backup_failure_window(ctx);
+            return true;
         }
+        false
     }
 
     fn backup_failure_window(&mut self,ctx:&egui::Context) {
@@ -578,8 +679,8 @@ impl KinforgeApp {
             if ui.button("Keep working").clicked(){stay=true;}
             if ui.button("Close without a new backup").clicked(){exit=true;}
         });
-        if stay {self.backup_close_prompt=false;}
-        if retry {ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
+        if stay {self.backup_close_prompt=false;self.closing_for_backup=false;}
+        if retry {self.backup_close_prompt=false;self.backup_on_open_pending=true;}
         if exit {self.close_without_backup=true;ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
     }
 
@@ -1962,16 +2063,7 @@ impl KinforgeApp {
                     Ok((count,bytes))=>{ui.label(format!("Protected recovery history: {count} snapshots, {:.2} MiB",bytes as f64/1048576.0));}
                     Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
                 }
-                if ui.button("Create verified backup now").clicked() {
-                    match app.backup_now() {
-                        Ok(path) => {
-                            self.backup_error=None;
-                            self.backup_source = path.display().to_string();
-                            self.backup_status = format!("Verified backup: {}", path.display());
-                        }
-                        Err(e) => self.backup_status = format!("Backup failed: {e}"),
-                    }
-                }
+                let ordinary=ui.add_enabled(self.backup_job.is_none(),egui::Button::new("Create verified backup now")).clicked();
                 if let Ok(backup_dir) = app.backup_directory() {
                     if ui.button(format!("Open backup folder: {}", backup_dir.display())).clicked() {
                         open_folder(&backup_dir);
@@ -1981,23 +2073,18 @@ impl KinforgeApp {
                 ui.text_edit_singleline(&mut self.backup_source);
                 ui.label("New destination file (must not already exist):");
                 ui.text_edit_singleline(&mut self.backup_destination);
+                let mut work=None;
                 ui.horizontal(|ui| {
-                    if ui.button("Back up to new file").clicked() {
-                        match app.backup_to(std::path::Path::new(self.backup_destination.trim())) {
-                            Ok(()) => self.backup_status = "Verified backup written".into(),
-                            Err(e) => self.backup_status = format!("Backup failed: {e}"),
-                        }
+                    let enabled=self.backup_job.is_none() && !self.backup_destination.trim().is_empty();
+                    if ui.add_enabled(enabled,egui::Button::new("Back up to new file")).clicked() {
+                        work=Some(BackupWork::Copy{source:app.config.database_path.clone(),destination:PathBuf::from(self.backup_destination.trim())});
                     }
-                    if ui.button("Restore to new file").clicked() {
-                        match Application::restore_backup_to(
-                            std::path::Path::new(self.backup_source.trim()),
-                            std::path::Path::new(self.backup_destination.trim()),
-                        ) {
-                            Ok(()) => self.backup_status = "Verified restore written; open it separately to inspect.".into(),
-                            Err(e) => self.backup_status = format!("Restore failed: {e}"),
-                        }
+                    if ui.add_enabled(enabled&&!self.backup_source.trim().is_empty(),egui::Button::new("Restore to new file")).clicked() {
+                        work=Some(BackupWork::Restore{source:PathBuf::from(self.backup_source.trim()),destination:PathBuf::from(self.backup_destination.trim())});
                     }
                 });
+                if ordinary {if let Err(e)=self.queue_ordinary_backup(true){self.backup_status=e;}}
+                if let Some(work)=work {if let Err(e)=self.start_backup_job(work){self.backup_status=e;}}
                 ui.label(&self.backup_status);
 
             }
