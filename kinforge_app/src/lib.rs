@@ -429,6 +429,7 @@ impl Application {
 
         // Move person-linked tasks and media without discarding their identities.
         self.db.reassign_person_attachments(source_id, target_id)?;
+        self.db.reassign_claims(source_id, target_id)?;
         self.db.delete_person(source_id)?;
 
         self.db.get_person(target_id)
@@ -821,6 +822,30 @@ impl Application {
     }
 
     // ── Sources ─────────────────────────────────────────────────────────────
+
+    pub fn create_claim(&self, claim: EvidenceClaim)->KinforgeResult<EvidenceClaim> {
+        self.db.insert_claim(&claim)?;
+        Ok(claim)
+    }
+
+    pub fn list_claims(&self)->KinforgeResult<Vec<EvidenceClaim>> {
+        self.db.list_claims()
+    }
+
+    pub fn update_claim_checked(&self,original:&EvidenceClaim,updated:EvidenceClaim)->KinforgeResult<EvidenceClaim> {
+        if original.id!=updated.id || original.person_id!=updated.person_id || original.source_id!=updated.source_id {
+            return Err(KinforgeError::Validation("Claim identity, person and source cannot change; add a separate claim".into()));
+        }
+        updated.validate()?;
+        if original!=&updated {self.recovery_snapshot()?;}
+        self.db.atomic(||{
+            if self.db.get_claim(&original.id)?!=*original {
+                return Err(KinforgeError::Validation("Claim changed since editing began; reopen and review".into()));
+            }
+            if original!=&updated {self.db.update_claim(&updated)?;}
+            Ok(updated)
+        })
+    }
 
     pub fn add_source(
         &self,

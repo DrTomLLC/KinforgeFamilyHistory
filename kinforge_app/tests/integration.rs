@@ -2241,3 +2241,27 @@ fn relationship_edit_and_merge_cannot_create_ancestry_cycle() {
     assert!(a.update_relationship_checked(&pq,pq.clone()).is_err());
     assert_eq!(a.get_relationship(&pq.id).unwrap(),revised);
 }
+
+#[test]
+fn independent_claim_assessment_and_merge_preserve_evidence() {
+    use kinforge_core::models::{EvidenceClaim,ClaimStatus,SourceKind,InformationKind,EvidenceKind};
+    let a=app();
+    let p=a.add_person(Some("Subject"),None,Sex::Unknown,None).unwrap();
+    let q=a.add_person(Some("Duplicate"),None,Sex::Unknown,None).unwrap();
+    let source=a.add_source("Original register",None,None,None,None,None).unwrap();
+    let mut claim=EvidenceClaim::new(q.id.clone(),source.id.clone());
+    claim.field="Mother".into();claim.proposed_value="Uncertain identity".into();
+    claim.source_kind=SourceKind::Original;claim.information_kind=InformationKind::Primary;
+    claim.evidence_kind=EvidenceKind::Direct;
+    a.create_claim(claim.clone()).unwrap();
+    let mut revised=claim.clone();revised.status=ClaimStatus::Supported;
+    assert!(a.update_claim_checked(&claim,revised.clone()).is_err());
+    revised.rationale=Some("Independent corroboration documented".into());
+    a.update_claim_checked(&claim,revised.clone()).unwrap();
+    assert!(a.update_claim_checked(&claim,claim.clone()).is_err());
+    assert!(a.delete_person(&q.id).is_err());
+    a.merge_person(&q.id,&p.id).unwrap();
+    revised.person_id=p.id.clone();
+    assert_eq!(a.list_claims().unwrap(),vec![revised]);
+    assert!(a.list_relationships_for_person(&p.id).unwrap().is_empty());
+}

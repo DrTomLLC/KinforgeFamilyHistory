@@ -16,7 +16,7 @@ use uuid::Uuid;
 pub const EXPORT_FILE: &str = "kinforge_export.json";
 pub const MANIFEST_FILE: &str = "kinforge_manifest.json";
 const PREFIX: &str = "kinforge_snapshot-";
-const VERSION: &str = "2.1.0";
+const VERSION: &str = "2.2.0";
 
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
@@ -34,6 +34,8 @@ pub struct ManifestCounts {
     pub tasks: usize,
     #[serde(default)]
     pub originals: usize,
+    #[serde(default)]
+    pub claims: usize,
 }
 
 /// Metadata embedded in the same immutable snapshot as the archive.
@@ -118,7 +120,7 @@ fn error(message: impl Into<String>) -> KinforgeError {
 fn counts(c: &ArchiveCounts) -> ManifestCounts {
     ManifestCounts { people:c.people, events:c.events, sources:c.sources,
         relationships:c.relationships, places:c.places, citations:c.citations,
-        media:c.media, media_links:c.media_links, tasks:c.tasks, originals:c.originals }
+        media:c.media, media_links:c.media_links, tasks:c.tasks, originals:c.originals, claims:c.claims }
 }
 
 fn generation_name(path: &Path) -> bool {
@@ -174,7 +176,7 @@ impl FileSyncBackend {
         let Some(path) = self.latest_path()? else { return Ok(None) };
         let bundle: Bundle = serde_json::from_reader(fs::File::open(&path)?)
             .map_err(|e| error(format!("Invalid snapshot {}: {e}", path.display())))?;
-        if bundle.manifest.export_version != VERSION && bundle.manifest.export_version != "2.0.0" {
+        if bundle.manifest.export_version != VERSION && bundle.manifest.export_version != "2.0.0" && bundle.manifest.export_version != "2.1.0" {
             return Err(error(format!("Unsupported sync version {}", bundle.manifest.export_version)));
         }
         let content = serde_json::to_string(&bundle.archive).map_err(|e| error(e.to_string()))?;
