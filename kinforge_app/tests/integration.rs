@@ -2654,3 +2654,42 @@ fn reviewed_merge_blockers_prevent_relationship_cycles_and_conflicting_sex(){
         assert!(a.commit_person_merge(&review).is_err());assert_eq!(a.list_people().unwrap().len(),4);
     }
 }
+
+#[test]
+fn backup_policy_probe_preserves_existing_copies_and_rejects_overlap(){
+    use kinforge_config::BackupPolicy;
+    let dir=std::env::temp_dir().join(format!("kf-policy-probe-{}",PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(dir.clone());
+    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:false,secondary_backup_dir:Some(dir.join("old-nas")),..Default::default()};
+    let mut a=Application::open_desktop(cfg).unwrap();
+    a.add_person(Some("Evidence"),None,Sex::Unknown,None).unwrap();
+    let primary=a.backup_now().unwrap();
+    let key=kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
+    let old=a.config.secondary_backup_dir.as_ref().unwrap().join("family.db").join(&key).join(primary.file_name().unwrap());
+    let old_bytes=std::fs::read(&old).unwrap();
+    let mut p=BackupPolicy::from_config(&a.config);
+    for bad in [a.backup_directory().unwrap(),a.recovery_directory().unwrap(),dir.clone(),std::path::PathBuf::from("relative") ]{
+        p.secondary_backup_dir=Some(bad);assert!(Application::validate_backup_policy(&a.config.database_path,&p).is_err());
+    }
+    let bad=dir.join("not-dir");std::fs::write(&bad,b"do not replace").unwrap();
+    p.secondary_backup_dir=Some(bad.clone());assert!(Application::validate_backup_policy(&a.config.database_path,&p).is_err());
+    assert_eq!(std::fs::read(&bad).unwrap(),b"do not replace");
+    let next=dir.join("new-nas");p.secondary_backup_dir=Some(next.clone());
+    Application::validate_backup_policy(&a.config.database_path,&p).unwrap();
+    let namespace=next.join("family.db").join(&key);
+    assert!(std::fs::read_dir(&namespace).unwrap().all(|e|e.unwrap().file_name()==".backup.lock"));
+    let lock=std::fs::OpenOptions::new().read(true).write(true).open(namespace.join(".backup.lock")).unwrap();lock.try_lock().unwrap();
+    assert!(Application::validate_backup_policy(&a.config.database_path,&p).is_err());drop(lock);
+    assert!(a.prepare_backup(false).unwrap().is_none());
+    assert!(a.apply_backup_policy(&p));
+    assert!(a.prepare_backup(false).unwrap().is_some());
+    let new=a.backup_if_changed().unwrap().unwrap();
+    let copy=namespace.join(new.file_name().unwrap());
+    assert!(copy.is_file());assert_eq!(std::fs::read(&old).unwrap(),old_bytes);
+    let restored=dir.join("restored.db");Application::restore_backup_to(&copy,&restored).unwrap();
+    assert_eq!(kinforge_storage::Database::open(restored).unwrap().list_people().unwrap().len(),1);
+    assert!(a.prepare_backup(false).unwrap().is_none());
+    p.automatic_backup_minutes=3;assert!(!a.apply_backup_policy(&p));assert!(a.prepare_backup(false).unwrap().is_none());
+}

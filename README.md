@@ -44,6 +44,10 @@ log_level = "warn"
 # secondary_backup_dir = "/path/to/independent/backup/location"
 ```
 
+### Editing backup settings
+
+Open Settings → Edit backup settings to change startup backups, changed-data backups on close, periodic interval (zero disables periodic backups), ordinary retention, and an optional secondary destination. Changes are saved atomically and applied without restarting or changing the opened database. Existing unrelated configuration and the configured default database path are preserved even when a different database is open. Reload if another process changed the configuration. Cancel discards unsaved edits. Reducing backup protection requires explicit confirmation. A secondary path must be absolute and outside the local backup/recovery tree; the worker checks namespaced write/readback/locking before saving. The probe is not a full backup or guarantee of future NAS availability. A change of destination or retention queues a fresh verified backup; existing destination copies are not removed when switching. Protected recovery history is not subject to ordinary retention.
+
 ### Desktop backup behavior
 
 Startup backups of an existing compatible database, scheduled changed-data backups, manual ordinary backups, and manual backup/restore copies run on a dedicated worker with a separate SQLite connection. The desktop remains usable while the copy and checksum verification run. Only one desktop backup or restore job is allowed at a time. A successful worker result acknowledges the database change token captured before the copy; later edits remain eligible for another backup. A required close-time backup holds the window open without accepting more edits until the active copy finishes and the change token is checked again. On failure, retry, keep working, or explicitly close without a new backup. A normal backup is not acknowledged until any configured independent copy succeeds.

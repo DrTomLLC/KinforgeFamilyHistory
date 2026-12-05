@@ -290,4 +290,29 @@ mod tests {
         assert!(Config::load(&path).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn checked_save_rejects_external_changes_and_creation_races(){
+        let dir=std::env::temp_dir().join(format!("kf-config-checked-{}",std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let path=dir.join("config.toml");
+        let before=Config{database_path:dir.join("original.db"),..Default::default()};
+        before.save_checked(&path,None).unwrap();
+        let mut changed=before.clone();changed.log_level="debug".into();
+        changed.save_checked(&path,Some(&before)).unwrap();
+        let mut stale=before.clone();stale.max_backups=2;
+        let bytes=std::fs::read(&path).unwrap();
+        assert!(stale.save_checked(&path,Some(&before)).is_err());
+        assert!(stale.save_checked(&path,None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),bytes);
+        let mut policy=BackupPolicy::from_config(&changed);policy.max_backups=2;policy.backup_on_close=false;
+        assert!(policy.reduces_protection(&BackupPolicy::from_config(&changed)));
+        policy.apply(&mut changed);
+        assert_eq!(changed.database_path,before.database_path);assert_eq!(changed.log_level,"debug");
+        changed.save_checked(&path,Config::load_optional(&path).unwrap().as_ref()).unwrap();
+        assert_eq!(Config::load(&path).unwrap(),changed);
+    }
 }
