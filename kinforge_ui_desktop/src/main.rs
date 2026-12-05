@@ -254,6 +254,8 @@ struct KinforgeApp {
     startup_config: Option<PathBuf>,
     backup_next_check: std::time::Instant,
     backup_error: Option<String>,
+    backup_close_prompt: bool,
+    close_without_backup: bool,
 }
 
 impl KinforgeApp {
@@ -309,6 +311,8 @@ impl KinforgeApp {
             startup_config: None,
             backup_next_check: std::time::Instant::now(),
             backup_error: None,
+            backup_close_prompt:false,
+            close_without_backup:false,
         }
     }
 
@@ -478,6 +482,7 @@ impl eframe::App for KinforgeApp {
         self.evidence_windows(ctx);
         self.relationship_windows(ctx);
         self.claim_window(ctx);
+        self.backup_failure_window(ctx);
     }
 }
 
@@ -488,24 +493,41 @@ impl KinforgeApp {
         let Some(app)=&self.app else{return;};
         let now=std::time::Instant::now();
         let close=ctx.input(|i|i.viewport().close_requested());
+        if close && self.close_without_backup {return;}
         let due=app.config.automatic_backup_minutes>0 && now>=self.backup_next_check;
         if due || (close && app.config.backup_on_close) {
             match app.backup_if_changed() {
                 Ok(path)=>{
                     self.backup_error=None;
+                    self.backup_close_prompt=false;
                     if let Some(path)=path {self.backup_status=format!("Automatic verified backup: {}",path.display());}
                     self.backup_next_check=now+std::time::Duration::from_secs(u64::from(app.config.automatic_backup_minutes.max(1))*60);
                 }
                 Err(e)=>{
                     self.backup_error=Some(format!("Automatic backup failed: {e}"));
                     self.backup_next_check=now+std::time::Duration::from_secs(60);
-                    if close {ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
+                    if close {self.backup_close_prompt=true;ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
                 }
             }
         }
         if app.config.automatic_backup_minutes>0 {
             ctx.request_repaint_after(self.backup_next_check.saturating_duration_since(now));
         }
+    }
+
+    fn backup_failure_window(&mut self,ctx:&egui::Context) {
+        if !self.backup_close_prompt {return;}
+        let mut stay=false;let mut retry=false;let mut exit=false;
+        egui::Window::new("Backup failed — review before closing").collapsible(false).show(ctx,|ui|{
+            ui.label(self.backup_error.as_deref().unwrap_or("Backup failed"));
+            ui.label("Your committed records are still in the local database. The latest independent backup may be incomplete.");
+            if ui.button("Retry backup").clicked(){retry=true;}
+            if ui.button("Keep working").clicked(){stay=true;}
+            if ui.button("Close without a new backup").clicked(){exit=true;}
+        });
+        if stay {self.backup_close_prompt=false;}
+        if retry {ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
+        if exit {self.close_without_backup=true;ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
     }
 
     fn person_label(&self, id: &PersonId) -> String {

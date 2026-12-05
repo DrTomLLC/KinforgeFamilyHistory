@@ -77,7 +77,9 @@ impl Database {
     pub fn change_token(&self) -> KinforgeResult<(u64,i64)> {
         let external=self.conn.query_row("PRAGMA data_version",[],|r|r.get::<_,i64>(0))
             .map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        Ok((self.conn.total_changes(),external))
+        let local=self.conn.query_row("SELECT total_changes()",[],|r|r.get::<_,u64>(0))
+            .map_err(|e|KinforgeError::Storage(e.to_string()))?;
+        Ok((local,external))
     }
 
     /// Create a verified standalone snapshot without replacing an existing file.
