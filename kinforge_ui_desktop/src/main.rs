@@ -1299,8 +1299,9 @@ impl KinforgeApp {
                     chooser!("claim_evidence_kind","Evidence classification",evidence_kind,EvidenceKind::Unknown,EvidenceKind::Direct,EvidenceKind::Indirect,EvidenceKind::Negative);
                     chooser!("claim_status","Assessment",status,ClaimStatus::Unresolved,ClaimStatus::Supported,ClaimStatus::Rejected);
                     edit_optional(ui,"Reasoning / comparison of evidence",&mut draft.rationale,true);
-                    ui.horizontal(|ui|{save=tracked_action(ui,"Save claim").clicked();cancel=ui.button("Cancel").clicked();});
                 });
+                // Keep commit and cancel controls outside the scrolling form.
+                ui.horizontal(|ui|{save=tracked_action(ui,"Save claim").clicked();cancel=ui.button("Cancel").clicked();});
             });
             if save {
                 let result=self.app.as_ref().map(|a|match &original {
