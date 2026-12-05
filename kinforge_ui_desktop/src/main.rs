@@ -31,6 +31,7 @@ fn main() -> eframe::Result {
 enum Tab {
     People,
     Sources,
+    Tasks,
     Reports,
     ImportExport,
     Settings,
@@ -54,14 +55,56 @@ struct EventForm {
     notes: String,
 }
 
-#[derive(Default)]
-struct SourceForm {
+struct SourceEdit {
+    original: Option<Source>,
+    draft: Source,
+    year_text: String,
+}
+impl SourceEdit {
+    fn new(original: Option<Source>) -> Self {
+        let draft = original.clone().unwrap_or_else(|| Source::new(""));
+        let year_text = draft.year.map(|y| y.to_string()).unwrap_or_default();
+        Self { original, draft, year_text }
+    }
+    fn updated(&self) -> Result<Source, String> {
+        let mut source = self.draft.clone();
+        source.year = parse_source_year(&self.year_text)?;
+        Ok(source)
+    }
+}
+
+fn parse_source_year(text: &str) -> Result<Option<i32>, String> {
+    if text.trim().is_empty() { return Ok(None); }
+    let year = text.trim().parse::<i32>().map_err(|_| "Source year must be a whole number or blank".to_string())?;
+    if !(1..=2100).contains(&year) { return Err("Source year must be between 1 and 2100".into()); }
+    Ok(Some(year))
+}
+
+struct CitationEdit {
+    original: Option<Citation>,
+    event_id: EventId,
+    source_id: Option<SourceId>,
+    page: Option<String>,
+    confidence: ConfidenceLevel,
+    notes: Option<String>,
+}
+impl CitationEdit {
+    fn new(event_id: EventId, original: Option<Citation>) -> Self {
+        Self {
+            source_id: original.as_ref().map(|c| c.source_id.clone()),
+            page: original.as_ref().and_then(|c| c.page.clone()),
+            confidence: original.as_ref().map(|c| c.confidence.clone()).unwrap_or_default(),
+            notes: original.as_ref().and_then(|c| c.notes.clone()),
+            original, event_id,
+        }
+    }
+}
+
+struct OriginalImport {
+    source_id: SourceId,
     title: String,
-    author: String,
-    publication: String,
-    year_str: String,
-    repository: String,
-    notes: String,
+    path: String,
+    kind: MediaType,
 }
 
 /// Keep the typed date and event type when their displayed text is unchanged.
@@ -122,8 +165,13 @@ struct KinforgeApp {
     // Sources
     sources: Vec<Source>,
     sources_search: String,
-    show_add_source: bool,
-    source_form: SourceForm,
+    selected_source: Option<SourceId>,
+    source_edit: Option<SourceEdit>,
+    citation_event: Option<EventId>,
+    citation_edit: Option<CitationEdit>,
+    original_import: Option<OriginalImport>,
+    original_export: Option<(MediaId, String)>,
+    task_edit: Option<(Option<Task>, Task)>,
 
     // Reports
     report_output: String,
@@ -171,8 +219,13 @@ impl KinforgeApp {
             status_msg: String::new(),
             sources: Vec::new(),
             sources_search: String::new(),
-            show_add_source: false,
-            source_form: SourceForm::default(),
+            selected_source: None,
+            source_edit: None,
+            citation_event: None,
+            citation_edit: None,
+            original_import: None,
+            original_export: None,
+            task_edit: None,
             report_output: String::new(),
             report_person_id_str: String::new(),
             report_generations_str: "4".to_string(),
@@ -270,6 +323,7 @@ impl eframe::App for KinforgeApp {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.current_tab, Tab::People, "👥  People");
                 ui.selectable_value(&mut self.current_tab, Tab::Sources, "📚  Sources");
+                ui.selectable_value(&mut self.current_tab, Tab::Tasks, "Research tasks");
                 ui.selectable_value(&mut self.current_tab, Tab::Reports, "📊  Reports");
                 ui.selectable_value(&mut self.current_tab, Tab::ImportExport, "📂  Import / Export");
                 ui.selectable_value(&mut self.current_tab, Tab::Settings, "⚙  Settings");
@@ -288,10 +342,12 @@ impl eframe::App for KinforgeApp {
         match self.current_tab {
             Tab::People => self.tab_people(ctx),
             Tab::Sources => self.tab_sources(ctx),
+            Tab::Tasks => self.tab_tasks(ctx),
             Tab::Reports => self.tab_reports(ctx),
             Tab::ImportExport => self.tab_import_export(ctx),
             Tab::Settings => self.tab_settings(ctx),
         }
+        self.evidence_windows(ctx);
     }
 }
 
@@ -549,9 +605,14 @@ impl KinforgeApp {
                                         .small()
                                         .color(egui::Color32::GRAY),
                                 );
-                                if ui.small_button("Edit").clicked() && self.edit_event.is_none() {
-                                    self.edit_event = Some(EventEdit::new(ev.clone()));
-                                }
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Edit").clicked() && self.edit_event.is_none() {
+                                        self.edit_event = Some(EventEdit::new(ev.clone()));
+                                    }
+                                    if ui.small_button("Citations").clicked() {
+                                        self.citation_event = Some(ev.id.clone());
+                                    }
+                                });
                                 ui.end_row();
                             }
                         });
@@ -840,145 +901,299 @@ impl KinforgeApp {
 
 impl KinforgeApp {
     fn tab_sources(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("sources_list")
-            .resizable(true)
-            .default_width(300.0)
-            .min_width(200.0)
-            .show(ctx, |ui| {
-                ui.heading("Sources");
-                ui.horizontal(|ui| {
-                    ui.label("🔍");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.sources_search)
-                            .hint_text("Search…")
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-                ui.add_space(4.0);
-                if ui.button("➕  Add Source").clicked() {
-                    self.show_add_source = true;
-                    self.source_form = SourceForm::default();
+        egui::SidePanel::left("sources_list").resizable(true).default_width(300.0).show(ctx, |ui| {
+            ui.heading("Sources");
+            ui.text_edit_singleline(&mut self.sources_search);
+            if ui.button("Add source").clicked() && self.source_edit.is_none() {
+                self.source_edit = Some(SourceEdit::new(None));
+            }
+            let query = self.sources_search.to_lowercase();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for source in &self.sources {
+                    if !source.title.to_lowercase().contains(&query) { continue; }
+                    if ui.selectable_label(self.selected_source.as_ref() == Some(&source.id), &source.title).clicked() {
+                        self.selected_source = Some(source.id.clone());
+                    }
                 }
-                ui.separator();
-
-                let search_lower = self.sources_search.to_lowercase();
-                let filtered: Vec<Source> = self
-                    .sources
-                    .iter()
-                    .filter(|s| {
-                        search_lower.is_empty()
-                            || s.title.to_lowercase().contains(&search_lower)
-                    })
-                    .cloned()
-                    .collect();
-
-                ui.label(
-                    egui::RichText::new(format!("{} / {} sources", filtered.len(), self.sources.len()))
-                        .small()
-                        .color(egui::Color32::GRAY),
-                );
-                ui.add_space(2.0);
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for source in &filtered {
-                            let year =
-                                source.year.map(|y| format!(" ({})", y)).unwrap_or_default();
-                            let label = format!("{}{}", source.title, year);
-                            ui.label(
-                                egui::RichText::new(&label).color(egui::Color32::LIGHT_GRAY),
-                            );
-                            if let Some(a) = &source.author {
-                                ui.label(
-                                    egui::RichText::new(format!("   by {}", a))
-                                        .small()
-                                        .color(egui::Color32::GRAY),
-                                );
-                            }
-                        }
-                    });
-            });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(100.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new("Select a source from the list, or add a new one.")
-                        .color(egui::Color32::GRAY),
-                );
             });
         });
-
-        // ── Add Source window ──────────────────────────────────────────────────
-        if self.show_add_source {
-            let mut open = true;
-            egui::Window::new("Add Source")
-                .open(&mut open)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    egui::Grid::new("add_source_grid")
-                        .num_columns(2)
-                        .spacing([8.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("Title:");
-                            ui.text_edit_singleline(&mut self.source_form.title);
-                            ui.end_row();
-                            ui.label("Author:");
-                            ui.text_edit_singleline(&mut self.source_form.author);
-                            ui.end_row();
-                            ui.label("Publication:");
-                            ui.text_edit_singleline(&mut self.source_form.publication);
-                            ui.end_row();
-                            ui.label("Year:");
-                            ui.text_edit_singleline(&mut self.source_form.year_str);
-                            ui.end_row();
-                            ui.label("Repository:");
-                            ui.text_edit_singleline(&mut self.source_form.repository);
-                            ui.end_row();
-                            ui.label("Notes:");
-                            ui.text_edit_multiline(&mut self.source_form.notes);
-                            ui.end_row();
-                        });
-                    ui.add_space(4.0);
-                    if ui.button("Save").clicked() {
-                        let year: Option<i32> =
-                            self.source_form.year_str.trim().parse().ok();
-                        let title = self.source_form.title.trim().to_string();
-                        let author =
-                            opt_str(&self.source_form.author).map(|s| s.to_string());
-                        let publication =
-                            opt_str(&self.source_form.publication).map(|s| s.to_string());
-                        let repository =
-                            opt_str(&self.source_form.repository).map(|s| s.to_string());
-                        let notes =
-                            opt_str(&self.source_form.notes).map(|s| s.to_string());
-                        let mut saved = false;
-                        if let Some(app) = &self.app {
-                            match app.add_source(
-                                &title,
-                                author.as_deref(),
-                                publication.as_deref(),
-                                year,
-                                repository.as_deref(),
-                                notes.as_deref(),
-                            ) {
-                                Ok(_) => {
-                                    self.status_msg = "Source added.".to_string();
-                                    saved = true;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let Some(id) = self.selected_source.clone() else { ui.label("Select or add a source."); return };
+                let Some(app) = &self.app else { return };
+                let source = match app.get_source(&id) {
+                    Ok(s) => s, Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); return }
+                };
+                ui.heading(&source.title);
+                ui.label(format!("Source ID: {}", source.id));
+                for (label, value) in [("Author", &source.author), ("Publication", &source.publication),
+                    ("Repository", &source.repository), ("Notes / transcription", &source.notes)] {
+                    if let Some(value) = value { ui.label(format!("{label}: {value}")); }
+                }
+                if let Some(year) = source.year { ui.label(format!("Year: {year}")); }
+                if ui.button("Edit source").clicked() && self.source_edit.is_none() {
+                    self.source_edit = Some(SourceEdit::new(Some(source.clone())));
+                }
+                ui.separator();
+                ui.heading("Citations");
+                match app.list_citations_for_source(&id) {
+                    Ok(citations) => {
+                        for c in citations {
+                            ui.group(|ui| {
+                                match app.get_event(&c.event_id) {
+                                    Ok(event) => { ui.label(format!("{} — {}", self.person_label(&event.person_id), event.event_type)); }
+                                    Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
                                 }
-                                Err(e) => self.status_msg = e.to_string(),
-                            }
-                        }
-                        if saved {
-                            self.show_add_source = false;
-                            self.refresh_sources();
+                                ui.label(format!("Location: {} | {}", c.page.as_deref().unwrap_or("not recorded"), c.confidence));
+                                if let Some(notes) = &c.notes { ui.label(notes); }
+                                if ui.button("Edit citation").clicked() && self.citation_edit.is_none() {
+                                    self.citation_edit = Some(CitationEdit::new(c.event_id.clone(), Some(c)));
+                                }
+                            });
                         }
                     }
-                });
-            if !open {
-                self.show_add_source = false;
+                    Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
+                }
+                ui.separator();
+                ui.heading("Original documents");
+                ui.label("Preserved originals are copied into the database and verified. External references are not preserved copies.");
+                if ui.button("Preserve original file").clicked() && self.original_import.is_none() {
+                    self.original_import = Some(OriginalImport { source_id:id.clone(), title:String::new(), path:String::new(), kind:MediaType::Document });
+                }
+                match (app.list_media_for_source(&id), app.list_original_info()) {
+                    (Ok(media), Ok(originals)) => for m in media {
+                        ui.group(|ui| {
+                            ui.label(&m.title);
+                            if let Some(info) = originals.iter().find(|o| o.media_id == m.id) {
+                                ui.label(format!("{} — {} bytes", info.filename, info.size_bytes));
+                                ui.label(format!("SHA-256: {}", info.sha256));
+                                if ui.button("Extract verified original").clicked() && self.original_export.is_none() {
+                                    self.original_export = Some((m.id.clone(), String::new()));
+                                }
+                            } else {
+                                ui.label("External reference only");
+                                if let Some(path) = &m.path { ui.label(path); }
+                                if let Some(url) = &m.url { ui.label(url); }
+                            }
+                        });
+                    },
+                    (Err(e), _) | (_, Err(e)) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
+                }
+            });
+        });
+    }
+
+    fn tab_tasks(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Research tasks");
+            if ui.button("Add research task").clicked() && self.task_edit.is_none() {
+                let mut task = Task::new("");
+                task.person_id = self.selected_person_id.clone();
+                self.task_edit = Some((None, task));
             }
+            let Some(app) = &self.app else { return };
+            match app.list_tasks() {
+                Ok(tasks) => egui::ScrollArea::vertical().show(ui, |ui| {
+                    for task in tasks {
+                        ui.group(|ui| {
+                            ui.strong(&task.description);
+                            ui.label(format!("{} priority | {}", task.priority, task.status));
+                            if let Some(id) = &task.person_id { ui.label(self.person_label(id)); }
+                            if let Some(notes) = &task.notes { ui.label(notes); }
+                            if ui.button("Edit task").clicked() && self.task_edit.is_none() {
+                                self.task_edit = Some((Some(task.clone()), task));
+                            }
+                        });
+                    }
+                }).inner,
+                Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
+            }
+        });
+    }
+
+    fn evidence_windows(&mut self, ctx: &egui::Context) {
+        if let Some(mut edit) = self.source_edit.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Source details").open(&mut open).show(ctx, |ui| {
+                ui.label("Title"); ui.text_edit_singleline(&mut edit.draft.title);
+                edit_optional(ui, "Author", &mut edit.draft.author, false);
+                edit_optional(ui, "Publication", &mut edit.draft.publication, false);
+                ui.label("Year (optional)"); ui.text_edit_singleline(&mut edit.year_text);
+                edit_optional(ui, "Repository", &mut edit.draft.repository, false);
+                edit_optional(ui, "Notes / diplomatic transcription", &mut edit.draft.notes, true);
+                ui.horizontal(|ui| { save = ui.button("Save source").clicked(); cancel = ui.button("Cancel").clicked(); });
+            });
+            if save {
+                let result = edit.updated().and_then(|draft| {
+                    let app = self.app.as_ref().ok_or("No open database")?;
+                    match &edit.original {
+                        Some(original) => app.update_source_checked(original, draft),
+                        None => app.add_source(&draft.title, draft.author.as_deref(), draft.publication.as_deref(), draft.year,
+                            draft.repository.as_deref(), draft.notes.as_deref()),
+                    }.map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(source) => { self.selected_source = Some(source.id); self.refresh_sources(); self.status_msg = "Source saved.".into(); }
+                    Err(e) => { self.status_msg = e; self.source_edit = Some(edit); }
+                }
+            } else if open && !cancel { self.source_edit = Some(edit); }
+        }
+
+        if let Some(event_id) = self.citation_event.clone() {
+            let mut open = true;
+            egui::Window::new("Event citations").open(&mut open).show(ctx, |ui| {
+                let Some(app) = &self.app else { return };
+                match app.get_event(&event_id) {
+                    Ok(event) => { ui.label(format!("{} — {}", self.person_label(&event.person_id), event.event_type)); }
+                    Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); return; }
+                }
+                if ui.button("Add citation").clicked() && self.citation_edit.is_none() {
+                    self.citation_edit = Some(CitationEdit::new(event_id.clone(), None));
+                }
+                match app.list_citations_for_event(&event_id) {
+                    Ok(citations) => for c in citations {
+                        ui.group(|ui| {
+                            let title = app.get_source(&c.source_id).map(|s| s.title).unwrap_or_else(|e| e.to_string());
+                            ui.strong(title);
+                            ui.label(format!("{} | {}", c.page.as_deref().unwrap_or("No location"), c.confidence));
+                            if let Some(notes) = &c.notes { ui.label(notes); }
+                            if ui.button("Edit citation").clicked() && self.citation_edit.is_none() {
+                                self.citation_edit = Some(CitationEdit::new(event_id.clone(), Some(c)));
+                            }
+                        });
+                    },
+                    Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
+                }
+            });
+            if !open { self.citation_event = None; }
+        }
+
+        if let Some(mut edit) = self.citation_edit.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Citation details").open(&mut open).show(ctx, |ui| {
+                ui.label(format!("Event: {}", edit.event_id));
+                let source_label = self.sources.iter().find(|s| Some(&s.id) == edit.source_id.as_ref())
+                    .map(|s| s.title.clone()).unwrap_or_else(|| "Select a source".into());
+                egui::ComboBox::from_id_salt("citation_source").selected_text(source_label).show_ui(ui, |ui| {
+                    for source in &self.sources {
+                        ui.selectable_value(&mut edit.source_id, Some(source.id.clone()), &source.title);
+                    }
+                });
+                edit_optional(ui, "Page / folio / entry", &mut edit.page, false);
+                egui::ComboBox::from_id_salt("citation_confidence").selected_text(edit.confidence.to_string()).show_ui(ui, |ui| {
+                    for value in [ConfidenceLevel::Unreliable, ConfidenceLevel::Questionable, ConfidenceLevel::Secondary, ConfidenceLevel::Primary, ConfidenceLevel::Direct] {
+                        ui.selectable_value(&mut edit.confidence, value.clone(), value.to_string());
+                    }
+                });
+                edit_optional(ui, "Evidence notes / exact transcription", &mut edit.notes, true);
+                ui.horizontal(|ui| { save = ui.button("Save citation").clicked(); cancel = ui.button("Cancel").clicked(); });
+            });
+            if save {
+                let result = (|| -> Result<Citation, String> {
+                    let source_id = edit.source_id.clone().ok_or("Select a source")?;
+                    let app = self.app.as_ref().ok_or("No open database")?;
+                    if let Some(original) = &edit.original {
+                        let mut draft = original.clone();
+                        draft.source_id = source_id; draft.page = edit.page.clone(); draft.confidence = edit.confidence.clone(); draft.notes = edit.notes.clone();
+                        app.update_citation_checked(original, draft)
+                    } else {
+                        app.add_citation(source_id, edit.event_id.clone(), edit.page.as_deref(), edit.confidence.clone(), edit.notes.as_deref())
+                    }.map_err(|e| e.to_string())
+                })();
+                match result {
+                    Ok(_) => self.status_msg = "Citation saved.".into(),
+                    Err(e) => { self.status_msg = e; self.citation_edit = Some(edit); }
+                }
+            } else if open && !cancel { self.citation_edit = Some(edit); }
+        }
+
+        if let Some(mut edit) = self.original_import.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Preserve original document").open(&mut open).show(ctx, |ui| {
+                ui.label(format!("Source: {}", self.sources.iter().find(|s| s.id == edit.source_id).map(|s| s.title.clone()).unwrap_or_else(|| edit.source_id.to_string())));
+                ui.label("Title"); ui.text_edit_singleline(&mut edit.title);
+                ui.label("Existing file path"); ui.text_edit_singleline(&mut edit.path);
+                ui.label("The original is copied, never moved or modified. Maximum 32 MiB per file.");
+                egui::ComboBox::from_id_salt("original_kind").selected_text(edit.kind.to_string()).show_ui(ui, |ui| {
+                    for kind in [MediaType::Document, MediaType::Photo, MediaType::Audio, MediaType::Video, MediaType::Other] {
+                        ui.selectable_value(&mut edit.kind, kind.clone(), kind.to_string());
+                    }
+                });
+                ui.horizontal(|ui| { save = ui.button("Preserve").clicked(); cancel = ui.button("Cancel").clicked(); });
+            });
+            if save {
+                let result = self.app.as_ref().ok_or_else(|| "No open database".to_string()).and_then(|app| {
+                    app.import_original(&edit.title, edit.kind.clone(), std::path::Path::new(edit.path.trim()),
+                        Some((MediaEntityType::Source, edit.source_id.as_str()))).map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(_) => self.status_msg = "Original preserved and verified.".into(),
+                    Err(e) => { self.status_msg = e; self.original_import = Some(edit); }
+                }
+            } else if open && !cancel { self.original_import = Some(edit); }
+        }
+
+        if let Some((id, mut path)) = self.original_export.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Extract verified original").open(&mut open).show(ctx, |ui| {
+                ui.label("New output file path (must not already exist)");
+                ui.text_edit_singleline(&mut path);
+                ui.horizontal(|ui| { save = ui.button("Extract").clicked(); cancel = ui.button("Cancel").clicked(); });
+            });
+            if save {
+                let result = self.app.as_ref().ok_or_else(|| "No open database".to_string()).and_then(|app| {
+                    app.extract_original(&id, std::path::Path::new(path.trim())).map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(()) => self.status_msg = "Verified original extracted.".into(),
+                    Err(e) => { self.status_msg = e; self.original_export = Some((id, path)); }
+                }
+            } else if open && !cancel { self.original_export = Some((id, path)); }
+        }
+
+        if let Some((original, mut draft)) = self.task_edit.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Research task details").open(&mut open).show(ctx, |ui| {
+                ui.label("Description"); ui.text_edit_singleline(&mut draft.description);
+                let person_label = draft.person_id.as_ref().map(|id| self.person_label(id)).unwrap_or_else(|| "No person linked".into());
+                egui::ComboBox::from_id_salt("task_person").selected_text(person_label).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut draft.person_id, None, "No person linked");
+                    for p in &self.people { ui.selectable_value(&mut draft.person_id, Some(p.id.clone()), p.display_name()); }
+                });
+                egui::ComboBox::from_id_salt("task_priority").selected_text(draft.priority.to_string()).show_ui(ui, |ui| {
+                    for value in [TaskPriority::Low, TaskPriority::Medium, TaskPriority::High] {
+                        ui.selectable_value(&mut draft.priority, value.clone(), value.to_string());
+                    }
+                });
+                egui::ComboBox::from_id_salt("task_status").selected_text(draft.status.to_string()).show_ui(ui, |ui| {
+                    for value in [TaskStatus::Pending, TaskStatus::InProgress, TaskStatus::Done] {
+                        ui.selectable_value(&mut draft.status, value.clone(), value.to_string());
+                    }
+                });
+                edit_optional(ui, "Research notes", &mut draft.notes, true);
+                ui.horizontal(|ui| { save = ui.button("Save task").clicked(); cancel = ui.button("Cancel").clicked(); });
+            });
+            if save {
+                let result = self.app.as_ref().map(|app| match &original {
+                    Some(before) => app.update_task_checked(before, draft.clone()),
+                    None => app.create_task(draft.clone()),
+                });
+                match result {
+                    Some(Ok(_)) => self.status_msg = "Research task saved.".into(),
+                    Some(Err(e)) => { self.status_msg = e.to_string(); self.task_edit = Some((original, draft)); }
+                    None => {}
+                }
+            } else if open && !cancel { self.task_edit = Some((original, draft)); }
         }
     }
 }
@@ -1406,4 +1621,49 @@ fn open_folder(path: &std::path::Path) {
     let _ = std::process::Command::new("open").arg(path).spawn();
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+
+#[cfg(test)]
+mod evidence_ui_tests {
+    use super::*;
+    #[test]
+    fn source_year_validation_and_draft_preservation() {
+        assert_eq!(parse_source_year(""), Ok(None));
+        assert_eq!(parse_source_year("1837"), Ok(Some(1837)));
+        assert!(parse_source_year("183x").is_err());
+        assert!(parse_source_year("0").is_err());
+        let mut source = Source::new("Register");
+        source.year = Some(1837);
+        source.notes = Some("Original wording".into());
+        let editor = SourceEdit::new(Some(source.clone()));
+        assert_eq!(editor.updated().unwrap(), source);
+    }
+
+    #[test]
+    fn evidence_and_task_windows_render_with_real_database_state() {
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_in_memory().unwrap();
+        let person = app.add_person(Some("Synthetic"), Some("Research"), Sex::Unknown, None).unwrap();
+        let event = app.add_event(person.id.clone(), EventType::Birth, None, None, None).unwrap();
+        let source = app.add_source("Register", None, None, Some(1837), None, None).unwrap();
+        let citation = app.add_citation(source.id.clone(), event.id.clone(), Some("entry 29"), ConfidenceLevel::Primary, Some("Original wording")).unwrap();
+        let task = app.add_task("Review", Some(person.id.clone()), TaskPriority::High, None).unwrap();
+        ui.app = Some(app);
+        ui.refresh_people(); ui.refresh_sources();
+        ui.selected_source = Some(source.id.clone());
+        ui.source_edit = Some(SourceEdit::new(Some(source.clone())));
+        ui.citation_event = Some(event.id.clone());
+        ui.citation_edit = Some(CitationEdit::new(event.id.clone(), Some(citation.clone())));
+        ui.task_edit = Some((Some(task.clone()), task.clone()));
+        ui.original_import = Some(OriginalImport { source_id:source.id.clone(),title:"Scan".into(),path:String::new(),kind:MediaType::Document });
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| { ui.tab_sources(ctx); ui.evidence_windows(ctx); });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| { ui.tab_tasks(ctx); ui.evidence_windows(ctx); });
+        let app = ui.app.as_ref().unwrap();
+        assert_eq!(app.get_source(&source.id).unwrap(), source);
+        assert_eq!(app.get_citation(&citation.id).unwrap(), citation);
+        assert_eq!(app.get_task(&task.id).unwrap(), task);
+        assert!(ui.source_edit.is_some() && ui.citation_edit.is_some() && ui.task_edit.is_some());
+    }
 }
