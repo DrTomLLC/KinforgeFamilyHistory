@@ -6,13 +6,13 @@ use std::io::Write;
 /// Export all data to GEDCOM 5.5 format.
 pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
     // Write header
-    writeln!(writer, "0 HEAD").ok();
-    writeln!(writer, "1 SOUR Kinforge").ok();
-    writeln!(writer, "2 VERS 0.1.0").ok();
-    writeln!(writer, "2 NAME Kinforge Family History").ok();
-    writeln!(writer, "1 GEDC").ok();
-    writeln!(writer, "2 VERS 5.5").ok();
-    writeln!(writer, "1 CHAR UTF-8").ok();
+    writeln!(writer, "0 HEAD")?;
+    writeln!(writer, "1 SOUR Kinforge")?;
+    writeln!(writer, "2 VERS 0.1.0")?;
+    writeln!(writer, "2 NAME Kinforge Family History")?;
+    writeln!(writer, "1 GEDC")?;
+    writeln!(writer, "2 VERS 5.5")?;
+    writeln!(writer, "1 CHAR UTF-8")?;
 
     let people = db.list_people()?;
     let sources = db.list_sources()?;
@@ -33,17 +33,17 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     // ── INDI records ──────────────────────────────────────────────────────────
     for person in &people {
         let gid = person_gid.get(&person.id.as_str()).unwrap();
-        writeln!(writer, "0 @{}@ INDI", gid).ok();
+        writeln!(writer, "0 @{}@ INDI", gid)?;
 
         for name in &person.names {
             let given = name.given.as_deref().unwrap_or("");
             let surname = name.surname.as_deref().unwrap_or("");
-            writeln!(writer, "1 NAME {}/{}/", given, surname).ok();
+            writeln!(writer, "1 NAME {}/{}/", given, surname)?;
             if let Some(ref pfx) = name.prefix {
-                writeln!(writer, "2 NPFX {}", pfx).ok();
+                writeln!(writer, "2 NPFX {}", pfx)?;
             }
             if let Some(ref sfx) = name.suffix {
-                writeln!(writer, "2 NSFX {}", sfx).ok();
+                writeln!(writer, "2 NSFX {}", sfx)?;
             }
         }
 
@@ -52,41 +52,41 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
             Sex::Female => "F",
             Sex::Unknown => "U",
         };
-        writeln!(writer, "1 SEX {}", sex_code).ok();
+        writeln!(writer, "1 SEX {}", sex_code)?;
 
         let events = db.list_events_for_person(&person.id)?;
         for event in &events {
             let tag = event_type_to_gedcom_tag(&event.event_type);
-            writeln!(writer, "1 {}", tag).ok();
+            writeln!(writer, "1 {}", tag)?;
 
             if let Some(ref date) = event.date {
-                writeln!(writer, "2 DATE {}", gedcom_date_str(date)).ok();
+                writeln!(writer, "2 DATE {}", gedcom_date_str(date))?;
             }
             if let Some(ref place_id) = event.place_id {
                 if let Ok(place) = db.get_place(place_id) {
-                    writeln!(writer, "2 PLAC {}", place.name).ok();
+                    writeln!(writer, "2 PLAC {}", place.name)?;
                 }
             }
             if let Some(ref notes) = event.notes {
-                writeln!(writer, "2 NOTE {}", notes).ok();
+                writeln!(writer, "2 NOTE {}", notes)?;
             }
 
             // Inline citations for this event
             let citations = db.list_citations_for_event(&event.id)?;
             for cit in &citations {
                 if let Some(sgid) = source_gid.get(&cit.source_id.as_str()) {
-                    writeln!(writer, "2 SOUR @{}@", sgid).ok();
+                    writeln!(writer, "2 SOUR @{}@", sgid)?;
                     if let Some(ref page) = cit.page {
-                        writeln!(writer, "3 PAGE {}", page).ok();
+                        writeln!(writer, "3 PAGE {}", page)?;
                     }
-                    writeln!(writer, "3 QUAY {}", confidence_to_quay(&cit.confidence)).ok();
+                    writeln!(writer, "3 QUAY {}", confidence_to_quay(&cit.confidence))?;
                 }
             }
         }
 
         if let Some(ref notes) = person.notes {
             for line in notes.lines() {
-                writeln!(writer, "1 NOTE {}", line).ok();
+                writeln!(writer, "1 NOTE {}", line)?;
             }
         }
     }
@@ -107,18 +107,18 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         let p1_gid = person_gid.get(&spouse_rel.person1_id.as_str());
         let p2_gid = person_gid.get(&spouse_rel.person2_id.as_str());
 
-        writeln!(writer, "0 @F{}@ FAM", fam_counter).ok();
+        writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
         if let Some(gid) = p1_gid {
             // Determine husb/wife by sex
             if let Ok(p) = db.get_person(&spouse_rel.person1_id) {
                 let tag = if p.sex == Sex::Female { "WIFE" } else { "HUSB" };
-                writeln!(writer, "1 {} @{}@", tag, gid).ok();
+                writeln!(writer, "1 {} @{}@", tag, gid)?;
             }
         }
         if let Some(gid) = p2_gid {
             if let Ok(p) = db.get_person(&spouse_rel.person2_id) {
                 let tag = if p.sex == Sex::Female { "WIFE" } else { "HUSB" };
-                writeln!(writer, "1 {} @{}@", tag, gid).ok();
+                writeln!(writer, "1 {} @{}@", tag, gid)?;
             }
         }
 
@@ -130,7 +130,7 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         // Intersection: children listed under both parents
         for cgid in &children1 {
             if children2.contains(cgid) {
-                writeln!(writer, "1 CHIL @{}@", cgid).ok();
+                writeln!(writer, "1 CHIL @{}@", cgid)?;
             }
         }
     }
@@ -149,13 +149,13 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
                 // Single parent not in a spouse pair
                 if let Some(pgid) = person_gid.get(&parent_id_str) {
                     fam_counter += 1;
-                    writeln!(writer, "0 @F{}@ FAM", fam_counter).ok();
+                    writeln!(writer, "0 @F{}@ FAM", fam_counter)?;
                     if let Ok(p) = db.get_person(&rel.person1_id) {
                         let tag = if p.sex == Sex::Female { "WIFE" } else { "HUSB" };
-                        writeln!(writer, "1 {} @{}@", tag, pgid).ok();
+                        writeln!(writer, "1 {} @{}@", tag, pgid)?;
                     }
                     if let Some(cgid) = person_gid.get(&rel.person2_id.as_str()) {
-                        writeln!(writer, "1 CHIL @{}@", cgid).ok();
+                        writeln!(writer, "1 CHIL @{}@", cgid)?;
                     }
                 }
             }
@@ -165,23 +165,24 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     // ── SOUR records ──────────────────────────────────────────────────────────
     for source in &sources {
         let gid = source_gid.get(&source.id.as_str()).unwrap();
-        writeln!(writer, "0 @{}@ SOUR", gid).ok();
-        writeln!(writer, "1 TITL {}", source.title).ok();
+        writeln!(writer, "0 @{}@ SOUR", gid)?;
+        writeln!(writer, "1 TITL {}", source.title)?;
         if let Some(ref auth) = source.author {
-            writeln!(writer, "1 AUTH {}", auth).ok();
+            writeln!(writer, "1 AUTH {}", auth)?;
         }
         if let Some(ref publ) = source.publication {
-            writeln!(writer, "1 PUBL {}", publ).ok();
+            writeln!(writer, "1 PUBL {}", publ)?;
         }
         if let Some(year) = source.year {
-            writeln!(writer, "1 DATE {}", year).ok();
+            writeln!(writer, "1 DATE {}", year)?;
         }
         if let Some(ref notes) = source.notes {
-            writeln!(writer, "1 NOTE {}", notes).ok();
+            writeln!(writer, "1 NOTE {}", notes)?;
         }
     }
 
-    writeln!(writer, "0 TRLR").ok();
+    writeln!(writer, "0 TRLR")?;
+    writer.flush()?;
     Ok(())
 }
 
@@ -238,5 +239,57 @@ fn confidence_to_quay(c: &ConfidenceLevel) -> u8 {
         ConfidenceLevel::Secondary => 2,
         ConfidenceLevel::Primary => 2,
         ConfidenceLevel::Direct => 3,
+    }
+}
+
+#[cfg(test)]
+mod write_failure_tests {
+    use super::*;
+    use std::io::{self, Write};
+
+    struct FailingWriter {
+        remaining: usize,
+        fail_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(io::Error::other("simulated write failure"));
+            }
+            let n = self.remaining.min(buf.len());
+            self.remaining -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_flush {
+                Err(io::Error::other("simulated flush failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn gedcom_propagates_initial_and_partial_write_failures() {
+        let db = Database::open_in_memory().unwrap();
+        for remaining in [0, 12, 65] {
+            let mut writer = FailingWriter {
+                remaining,
+                fail_flush: false,
+            };
+            assert!(export_gedcom(&db, &mut writer).is_err());
+        }
+    }
+
+    #[test]
+    fn gedcom_propagates_flush_failure() {
+        let db = Database::open_in_memory().unwrap();
+        let mut writer = FailingWriter {
+            remaining: usize::MAX,
+            fail_flush: true,
+        };
+        assert!(export_gedcom(&db, &mut writer).is_err());
     }
 }
