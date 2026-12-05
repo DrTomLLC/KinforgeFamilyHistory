@@ -557,7 +557,7 @@ impl KinforgeApp {
                     for p in &self.people { ui.selectable_value(&mut draft.person2_id,p.id.clone(),p.display_name()); }
                 });
                 edit_optional(ui,"Relationship evidence notes",&mut draft.notes,true);
-                ui.horizontal(|ui|{save=ui.button("Save relationship").clicked();cancel=ui.button("Cancel").clicked();});
+                ui.horizontal(|ui|{save=tracked_action(ui,"Save relationship").clicked();cancel=ui.button("Cancel").clicked();});
             });
             if save {
                 match self.app.as_ref().map(|a|a.update_relationship_checked(&original,draft.clone())) {
@@ -1299,7 +1299,7 @@ impl KinforgeApp {
                     chooser!("claim_evidence_kind","Evidence classification",evidence_kind,EvidenceKind::Unknown,EvidenceKind::Direct,EvidenceKind::Indirect,EvidenceKind::Negative);
                     chooser!("claim_status","Assessment",status,ClaimStatus::Unresolved,ClaimStatus::Supported,ClaimStatus::Rejected);
                     edit_optional(ui,"Reasoning / comparison of evidence",&mut draft.rationale,true);
-                    ui.horizontal(|ui|{save=ui.button("Save claim").clicked();cancel=ui.button("Cancel").clicked();});
+                    ui.horizontal(|ui|{save=tracked_action(ui,"Save claim").clicked();cancel=ui.button("Cancel").clicked();});
                 });
             });
             if save {
@@ -1356,7 +1356,7 @@ impl KinforgeApp {
                 ui.label("Year (optional)"); ui.text_edit_singleline(&mut edit.year_text);
                 edit_optional(ui, "Repository", &mut edit.draft.repository, false);
                 edit_optional(ui, "Notes / diplomatic transcription", &mut edit.draft.notes, true);
-                ui.horizontal(|ui| { save = ui.button("Save source").clicked(); cancel = ui.button("Cancel").clicked(); });
+                ui.horizontal(|ui| { save = tracked_action(ui,"Save source").clicked(); cancel = ui.button("Cancel").clicked(); });
             });
             if save {
                 let result = edit.updated().and_then(|draft| {
@@ -1423,7 +1423,7 @@ impl KinforgeApp {
                     }
                 });
                 edit_optional(ui, "Evidence notes / exact transcription", &mut edit.notes, true);
-                ui.horizontal(|ui| { save = ui.button("Save citation").clicked(); cancel = ui.button("Cancel").clicked(); });
+                ui.horizontal(|ui| { save = tracked_action(ui,"Save citation").clicked(); cancel = ui.button("Cancel").clicked(); });
             });
             if save {
                 let result = (|| -> Result<Citation, String> {
@@ -1514,7 +1514,7 @@ impl KinforgeApp {
                     }
                 });
                 edit_optional(ui, "Research notes", &mut draft.notes, true);
-                ui.horizontal(|ui| { save = ui.button("Save task").clicked(); cancel = ui.button("Cancel").clicked(); });
+                ui.horizontal(|ui| { save = tracked_action(ui,"Save task").clicked(); cancel = ui.button("Cancel").clicked(); });
             });
             if save {
                 let result = self.app.as_ref().map(|app| match &original {
@@ -1875,6 +1875,18 @@ impl KinforgeApp {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+#[cfg(test)]
+thread_local! {
+    static ACTION_RECTS:std::cell::RefCell<std::collections::HashMap<String,egui::Rect>>=
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+fn tracked_action(ui:&mut egui::Ui,label:&str)->egui::Response {
+    let response=ui.button(label);
+    #[cfg(test)]
+    ACTION_RECTS.with(|rects|{rects.borrow_mut().insert(label.to_owned(),response.rect);});
+    response
+}
+
 fn relationship_label(rel:&Relationship,person:&PersonId)->String {
     let first=&rel.person1_id==person;
     match rel.rel_type {
@@ -2046,5 +2058,64 @@ mod startup_tests {
         assert!(app.app.is_none());
         assert!(app.open_error.is_some());
         assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod interactive_editor_tests {
+    use super::*;
+    fn frame(ctx:&egui::Context,app:&mut KinforgeApp,events:Vec<egui::Event>) {
+        let input=egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),
+            events,..Default::default()};
+        let _=ctx.run(input,|ctx|{app.evidence_windows(ctx);app.relationship_windows(ctx);app.claim_window(ctx);});
+    }
+    fn click(ctx:&egui::Context,app:&mut KinforgeApp,label:&str) {
+        for _ in 0..4 {frame(ctx,app,vec![]);}
+        let pos=ACTION_RECTS.with(|rects|rects.borrow().get(label).expect("visible action").center());
+        frame(ctx,app,vec![egui::Event::PointerMoved(pos)]);
+        frame(ctx,app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+            pos,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}]);
+        frame(ctx,app,vec![egui::Event::PointerButton{
+            pos,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}]);
+    }
+
+    #[test]
+    fn desktop_save_actions_commit_sources_citations_tasks_claims_and_relationships() {
+        let mut ui=KinforgeApp::new();
+        let app=Application::open_in_memory().unwrap();
+        let p=app.add_person(Some("Research"),Some("Subject"),Sex::Unknown,None).unwrap();
+        let q=app.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
+        let ev=app.add_event(p.id.clone(),EventType::Birth,Some(EventDate::Verbatim("1837".into())),None,None).unwrap();
+        let rel=app.add_relationship(RelationshipType::ParentChild,q.id.clone(),p.id.clone(),None).unwrap();
+        ui.app=Some(app);ui.refresh_people();
+        let ctx=egui::Context::default();
+        let mut source=SourceEdit::new(None);source.draft.title="Original register".into();source.year_text="183x".into();
+        ui.source_edit=Some(source);
+        click(&ctx,&mut ui,"Save source");
+        assert!(ui.app.as_ref().unwrap().list_sources().unwrap().is_empty());
+        assert!(ui.source_edit.is_some());
+        ui.source_edit.as_mut().unwrap().year_text="1837".into();
+        click(&ctx,&mut ui,"Save source");
+        assert!(ui.source_edit.is_none(),"{}",ui.status_msg);
+        let source=ui.app.as_ref().unwrap().list_sources().unwrap().remove(0);
+        let mut citation=CitationEdit::new(ev.id.clone(),None);citation.source_id=Some(source.id.clone());
+        citation.page=Some("folio 150".into());citation.notes=Some("Original transcription".into());
+        ui.citation_edit=Some(citation);
+        click(&ctx,&mut ui,"Save citation");
+        assert_eq!(ui.app.as_ref().unwrap().list_citations_for_event(&ev.id).unwrap().len(),1);
+        assert!(ui.citation_edit.is_none());
+        let mut task=Task::new("Review the record");task.person_id=Some(p.id.clone());
+        ui.task_edit=Some((None,task.clone()));
+        click(&ctx,&mut ui,"Save task");
+        assert_eq!(ui.app.as_ref().unwrap().get_task(&task.id).unwrap(),task);
+        let mut claim=EvidenceClaim::new(p.id.clone(),source.id.clone());
+        claim.field="Mother".into();claim.proposed_value="Uncertain reading".into();
+        ui.claim_edit=Some((None,claim.clone()));
+        click(&ctx,&mut ui,"Save claim");
+        assert_eq!(ui.app.as_ref().unwrap().list_claims().unwrap(),vec![claim]);
+        let mut revised=rel.clone();revised.notes=Some("Supported link".into());
+        ui.edit_relationship=Some((rel,revised.clone()));
+        click(&ctx,&mut ui,"Save relationship");
+        assert_eq!(ui.app.as_ref().unwrap().get_relationship(&revised.id).unwrap(),revised);
     }
 }

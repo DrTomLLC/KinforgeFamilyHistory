@@ -1,49 +1,63 @@
 # Kinforge Family History
 
-**Research-grade, local-first genealogy software**
+Local-first genealogy software for source-based research and durable historical records.
 
-Kinforge Family History is a local-first genealogy and family history program built for serious research, source-based conclusions, long-term data durability, and strong user control.
+## Implemented workflows
 
-## Goals
+- Native Windows desktop and command-line applications; twelve Rust workspace crates.
+- People and alternate names, events, relationships, places, sources, citations, and research tasks.
+- Independent competing claims: separate source, information, and evidence classification; diplomatic transcriptions; documented assessments. Claims never automatically change the family tree.
+- Biological ancestry-cycle prevention on new relationship writes; transactional merges and imports.
+- Original date wording retained, with precision-aware year searches for recognized Gregorian expressions.
+- Managed original documents and photos, with SHA-256 verification, SQLite backup/restore, portable archives and additive snapshot transfer.
+- WAL-consistent verified backups, changed-data desktop automatic backups, optional independent backup directory, explicit non-overwriting restores.
 
-- Local-first by default
-- No silent network calls, no telemetry, no cloud dependency
-- Research-grade citation and evidence support
-- Strong backup and upgrade safety
-- Structured people, relationships, events, places, sources, and citations
-- Extensible architecture without breaking the core model
-- Single-user-first, with room for carefully controlled future expansion
+## Build and test
 
-## Core principles
+```sh
+cargo test --locked --workspace
+cargo build --release --locked -p kinforge_cli -p kinforge_ui_desktop
+```
 
-- Data protection first
-- Explicit, reviewable upgrades and migrations
-- Strong validation and typed domain modeling
-- Clear separation between core, storage, app, UI, reports, and import/export
-- No throwaway prototype architecture
+Windows executables are in `target/release`. Keep the live SQLite database on local disk, not on a network share. Use a secondary backup directory for NAS copies.
 
-## Planned workspace
+## Desktop
 
-- `kinforge_core`
-- `kinforge_storage`
-- `kinforge_import_export`
-- `kinforge_viz`
-- `kinforge_reports`
-- `kinforge_sync`
-- `kinforge_config`
-- `kinforge_query`
-- `kinforge_app`
-- `kinforge_plugin_api`
-- `kinforge_ui_desktop`
-- `kinforge_cli`
+Launch `kinforge-desktop` to select or create a database. Open an existing database directly:
 
-## Current status
+```text
+kinforge-desktop --db path/to/family.db --tab evidence
+kinforge-desktop --db path/to/family.db --config path/to/config.toml
+```
 
-Architecture and workspace planning are being finalized before full implementation begins.
+The default config on Windows is `%APPDATA%/Kinforge/config.toml`; the default live database is in `%LOCALAPPDATA%/Kinforge`. A malformed existing config fails closed. The CLI and desktop use the same configuration.
+
+Example configuration (adjust paths to your system):
+
+```toml
+database_path = "family.db"
+backup_on_open = true
+max_backups = 10
+automatic_backup_minutes = 15
+backup_on_close = true
+log_level = "warn"
+# secondary_backup_dir = "/path/to/independent/backup/location"
+```
+
+## Evidence and originals
+
+Use the Evidence view or `kinforge claim --help` to record competing claims without fabricating relationships. Original media is preserved in the database; older external path references remain external unless explicitly imported. Managed files currently have a 32 MiB per-file limit; portable JSON/sync has a 128 MiB aggregate original-file limit. Native SQLite snapshots preserve larger total collections.
+
+Use `kinforge media preserve --help` and `kinforge media extract --help` for verified byte preservation and retrieval.
+
+## Data interchange
+
+Native SQLite snapshots are the primary complete recovery format. JSON archives include managed originals and independent claims. Sync is explicit, additive, immutable snapshot exchange, not automatic multi-writer replication. Divergent records are rejected atomically. GEDCOM is an interchange format, not a complete backup: do not rely on it to preserve every Kinforge-specific evidence, media, task or relationship attribute.
+
+## Qualification
+
+This is an actively developed application. Do not infer that all production gates are satisfied from a successful compile. Use release-specific test and acceptance records. Keep independent backups of irreplaceable originals and do not use destructive tests on real genealogy records.
 
 ## License
 
-Licensed under both:
-
-- MIT license
-- Apache License, Version 2.0
+MIT OR Apache-2.0.
