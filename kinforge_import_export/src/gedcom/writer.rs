@@ -11,7 +11,8 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     writeln!(writer, "2 VERS 0.1.0")?;
     writeln!(writer, "2 NAME Kinforge Family History")?;
     writeln!(writer, "1 GEDC")?;
-    writeln!(writer, "2 VERS 5.5")?;
+    writeln!(writer, "2 VERS 5.5.1")?;
+    writeln!(writer, "2 FORM LINEAGE-LINKED")?;
     writeln!(writer, "1 CHAR UTF-8")?;
 
     let people = db.list_people()?;
@@ -38,13 +39,19 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         for name in &person.names {
             let given = name.given.as_deref().unwrap_or("");
             let surname = name.surname.as_deref().unwrap_or("");
-            writeln!(writer, "1 NAME {}/{}/", given, surname)?;
-            if let Some(ref pfx) = name.prefix {
-                writeln!(writer, "2 NPFX {}", pfx)?;
-            }
-            if let Some(ref sfx) = name.suffix {
-                writeln!(writer, "2 NSFX {}", sfx)?;
-            }
+            write_text(writer, 1, "NAME", &format!("{}/{}/", given, surname))?;
+            if let Some(ref value) = name.given { write_text(writer, 2, "GIVN", value)?; }
+            if let Some(ref value) = name.surname { write_text(writer, 2, "SURN", value)?; }
+            if let Some(ref pfx) = name.prefix { write_text(writer, 2, "NPFX", pfx)?; }
+            if let Some(ref sfx) = name.suffix { write_text(writer, 2, "NSFX", sfx)?; }
+            let name_type = match name.name_type {
+                NameType::Birth => "birth",
+                NameType::Married => "married",
+                NameType::AlsoKnownAs => "aka",
+                NameType::Nickname => "nickname",
+                NameType::Other => "other",
+            };
+            writeln!(writer, "2 TYPE {}", name_type)?;
         }
 
         let sex_code = match person.sex {
@@ -152,12 +159,12 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     for source in &sources {
         let gid = source_gid.get(&source.id.as_str()).unwrap();
         writeln!(writer, "0 @{}@ SOUR", gid)?;
-        writeln!(writer, "1 TITL {}", source.title)?;
+        write_text(writer, 1, "TITL", &source.title)?;
         if let Some(ref auth) = source.author {
-            writeln!(writer, "1 AUTH {}", auth)?;
+            write_text(writer, 1, "AUTH", auth)?;
         }
         if let Some(ref publ) = source.publication {
-            writeln!(writer, "1 PUBL {}", publ)?;
+            write_text(writer, 1, "PUBL", publ)?;
         }
         if let Some(year) = source.year {
             writeln!(writer, "1 DATE {}", year)?;
@@ -183,10 +190,21 @@ fn gid_for<'a>(map: &'a HashMap<String, String>, id: &PersonId) -> KinforgeResul
 
 fn write_text<W: Write>(writer: &mut W, level: u8, tag: &str, value: &str) -> KinforgeResult<()> {
     let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines = normalized.split('\n');
-    writeln!(writer, "{} {} {}", level, tag, lines.next().unwrap_or_default())?;
-    for line in lines {
-        writeln!(writer, "{} CONT {}", level + 1, line)?;
+    for (index, line) in normalized.split('\n').enumerate() {
+        let first = if index == 0 { format!("{level} {tag} ") }
+                    else { format!("{} CONT ", level + 1) };
+        let continuation = format!("{} CONC ", level + 1);
+        let mut remaining = line;
+        let mut prefix = first.as_str();
+        loop {
+            // 255 bytes including a possible CRLF; never split a UTF-8 codepoint.
+            let mut end = remaining.len().min(253 - prefix.len());
+            while !remaining.is_char_boundary(end) { end -= 1; }
+            writeln!(writer, "{}{}", prefix, &remaining[..end])?;
+            remaining = &remaining[end..];
+            if remaining.is_empty() { break; }
+            prefix = &continuation;
+        }
     }
     Ok(())
 }

@@ -120,7 +120,7 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
     let mut previous_level = 0u8;
 
     for raw in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
-        let line_str = raw.trim();
+        let line_str = raw.trim_start();
         if line_str.is_empty() {
             continue;
         }
@@ -185,21 +185,21 @@ struct RawLine {
 }
 
 fn parse_line(s: &str) -> KinforgeResult<RawLine> {
-    let mut parts = s.splitn(4, ' ');
+    let mut parts = s.splitn(3, ' ');
     let level_str = parts.next().unwrap_or("0");
     let level: u8 = level_str
         .parse()
         .map_err(|_| KinforgeError::ImportExport(format!("Bad GEDCOM level: {}", level_str)))?;
 
-    let second = parts.next().unwrap_or("").trim();
-    let third = parts.next().map(|s| s.trim().to_string());
-    let fourth = parts.next().map(|s| s.trim().to_string());
+    let second = parts.next().unwrap_or("");
+    let rest = parts.next();
 
     // Level-0 lines: `0 @XREF@ TAG [value]`
     if level == 0 && second.starts_with('@') && second.ends_with('@') {
         let xref = second[1..second.len() - 1].to_string();
-        let tag = third.clone().unwrap_or_default();
-        let value = fourth;
+        let (tag, value) = rest.unwrap_or_default().split_once(' ')
+            .map_or((rest.unwrap_or_default(), None), |(tag, value)| (tag, Some(value.to_owned())));
+        let tag = tag.to_owned();
         return Ok(RawLine {
             level,
             xref_id: Some(xref),
@@ -210,12 +210,9 @@ fn parse_line(s: &str) -> KinforgeResult<RawLine> {
 
     // Normal lines: `N TAG [value]`
     let tag = second.to_string();
-    // Re-join third + fourth as value
-    let value = match (third, fourth) {
-        (None, _) => None,
-        (Some(t), None) => Some(t),
-        (Some(t), Some(f)) => Some(format!("{} {}", t, f)),
-    };
+    // Only the first separator is structural. Preserve literal value whitespace,
+    // especially continuation text and diplomatic transcriptions.
+    let value = rest.map(str::to_owned);
     Ok(RawLine {
         level,
         xref_id: None,
@@ -324,16 +321,29 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
         if line.level == 1 {
             match line.tag.as_str() {
                 "SEX" => {
-                    person.sex = match line.value.as_deref() {
+                    person.sex = match line.value.as_deref().map(str::trim) {
                         Some("M") => Sex::Male,
                         Some("F") => Sex::Female,
                         _ => Sex::Unknown,
                     };
                 }
                 "NAME" => {
-                    if let Some(ref val) = line.value {
-                        person.names.push(parse_gedcom_name(val));
+                    let mut name = parse_gedcom_name(&multiline_value(&rec.lines, i));
+                    for (j, field) in rec.lines.iter().enumerate().skip(i + 1) {
+                        if field.level <= line.level { break; }
+                        if field.level != 2 { continue; }
+                        let value = multiline_value(&rec.lines, j);
+                        let component = (!value.is_empty()).then_some(value.clone());
+                        match field.tag.as_str() {
+                            "GIVN" => name.given = component,
+                            "SURN" => name.surname = component,
+                            "NPFX" => name.prefix = component,
+                            "NSFX" => name.suffix = component,
+                            "TYPE" => name.name_type = value.trim().parse().unwrap_or(NameType::Other),
+                            _ => {}
+                        }
                     }
+                    person.names.push(name);
                 }
                 "NOTE" => {
                     append_text(&mut person.notes, &multiline_value(&rec.lines, i), true);
@@ -376,7 +386,7 @@ fn parse_event_sublines(
                     event.date = line.value.as_deref().and_then(parse_gedcom_date);
                 }
                 "PLAC" => {
-                    pending_place = line.value.clone();
+                    pending_place = Some(multiline_value(sub, i));
                 }
                 "NOTE" => {
                     append_text(&mut event.notes, &multiline_value(sub, i), true);
@@ -516,7 +526,10 @@ fn parse_gedcom_name(val: &str) -> PersonName {
             surname,
             name_type: NameType::Birth,
             prefix: None,
-            suffix: None,
+            suffix: if slash2 > slash1 {
+                let suffix = val[slash2 + 1..].trim();
+                (!suffix.is_empty()).then(|| suffix.to_owned())
+            } else { None },
         }
     } else {
         let trimmed = val.trim().to_string();
@@ -548,28 +561,26 @@ fn parse_source_record(rec: &GedcomRecord) -> KinforgeResult<Source> {
         if line.level == 1 {
             match line.tag.as_str() {
                 "TITL" => {
-                    if let Some(ref v) = line.value {
-                        source.title = v.clone();
-                    }
+                    source.title = multiline_value(&rec.lines, i);
                 }
                 "AUTH" => {
-                    source.author = line.value.clone();
+                    source.author = Some(multiline_value(&rec.lines, i));
                 }
                 "PUBL" => {
-                    source.publication = line.value.clone();
+                    source.publication = Some(multiline_value(&rec.lines, i));
                 }
                 "NOTE" => {
                     append_text(&mut source.notes, &multiline_value(&rec.lines, i), true);
                 }
                 "DATE" => {
                     if let Some(value) = &line.value {
-                        match value.parse::<i32>() {
+                        match value.trim().parse::<i32>() {
                             Ok(year) => source.year = Some(year),
                             Err(_) => append_text(&mut source.notes, &format!("GEDCOM source date: {value}"), true),
                         }
                     }
                 }
-                "REPO" => source.repository = line.value.clone(),
+                "REPO" => source.repository = Some(multiline_value(&rec.lines, i)),
                 _ => {}
             }
         }
@@ -755,6 +766,64 @@ mod safety_tests {
             assert!(import_gedcom(data, &db).is_err(), "accepted {data:?}");
             assert!(db.list_people().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn structured_names_and_multiline_text_round_trip() {
+        let data = concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Johann /Meyer/ Jr.\n",
+            "2 NPFX Dr.\n2 GIVN Johann  Karl\n2 SURN Meyer\n2 TYPE birth\n",
+            "1 NAME Johann /Meier/\n2 TYPE aka\n1 NOTE First  line  \n2 CONT   indented\n2 CONC  tail\n",
+            "1 BIRT\n2 PLAC Kork,\n3 CONC  Baden\n2 SOUR @S1@\n3 NOTE Original  text  \n4 CONT   second\n",
+            "0 @S1@ SOUR\n1 TITL Church\n2 CONC  register\n1 AUTH Pastor\n2 CONT Second author\n",
+            "1 PUBL Printed\n2 CONC  in 1837\n1 REPO Archive\n2 CONT Shelf  1\n0 TRLR\n");
+        let db = Database::open_in_memory().unwrap();
+        import_gedcom(data, &db).unwrap();
+        let person = db.list_people().unwrap().remove(0);
+        assert_eq!(person.names[0].given.as_deref(), Some("Johann  Karl"));
+        assert_eq!(person.names[0].prefix.as_deref(), Some("Dr."));
+        assert_eq!(person.names[0].suffix.as_deref(), Some("Jr."));
+        assert_eq!(person.names[1].name_type, NameType::AlsoKnownAs);
+        assert_eq!(person.notes.as_deref(), Some("First  line  \n  indented tail"));
+        let source = db.list_sources().unwrap().remove(0);
+        assert_eq!(source.title, "Church register");
+        assert_eq!(source.author.as_deref(), Some("Pastor\nSecond author"));
+        assert_eq!(source.publication.as_deref(), Some("Printed in 1837"));
+        assert_eq!(source.repository.as_deref(), Some("Archive\nShelf  1"));
+        let event = db.list_all_events().unwrap().remove(0);
+        assert_eq!(db.get_place(event.place_id.as_ref().unwrap()).unwrap().name, "Kork, Baden");
+        let citation = db.list_all_citations().unwrap().remove(0);
+        assert_eq!(citation.notes.as_deref(), Some("Original  text  \n  second"));
+        let mut output = Vec::new();
+        super::super::export_gedcom(&db, &mut output).unwrap();
+        let restored = Database::open_in_memory().unwrap();
+        import_gedcom(std::str::from_utf8(&output).unwrap(), &restored).unwrap();
+        let restored_person = restored.list_people().unwrap().remove(0);
+        assert_eq!(restored_person.names, person.names);
+        assert_eq!(restored_person.notes, person.notes);
+        let restored_source = restored.list_sources().unwrap().remove(0);
+        assert_eq!(restored_source.title, source.title);
+        assert_eq!(restored_source.author, source.author);
+        assert_eq!(restored_source.publication, source.publication);
+        assert_eq!(restored_source.repository, source.repository);
+        assert_eq!(restored.list_all_citations().unwrap()[0].notes, citation.notes);
+    }
+
+    #[test]
+    fn long_utf8_continuations_preserve_text_and_respect_line_limit() {
+        let db = Database::open_in_memory().unwrap();
+        let original = format!("  {}  \n\n  {}\n", "M\u{fc}ller \u{1f600} ".repeat(80), "Sch\u{f6}n ".repeat(90));
+        let mut person = Person::new(Sex::Unknown);
+        person.notes = Some(original.clone());
+        db.insert_person(&person).unwrap();
+        let mut output = Vec::new();
+        super::super::export_gedcom(&db, &mut output).unwrap();
+        let text = std::str::from_utf8(&output).unwrap();
+        assert!(text.lines().all(|line| line.len() <= 253));
+        assert!(text.lines().any(|line| line.starts_with("2 CONC ")));
+        assert!(text.contains("2 VERS 5.5.1"));
+        let restored = Database::open_in_memory().unwrap();
+        import_gedcom(text, &restored).unwrap();
+        assert_eq!(restored.list_people().unwrap()[0].notes.as_deref(), Some(original.as_str()));
     }
 
     #[test]
