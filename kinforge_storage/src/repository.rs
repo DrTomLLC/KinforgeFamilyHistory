@@ -77,9 +77,9 @@ impl Database {
     pub fn change_token(&self) -> KinforgeResult<(u64,i64)> {
         let external=self.conn.query_row("PRAGMA data_version",[],|r|r.get::<_,i64>(0))
             .map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        let local=self.conn.query_row("SELECT total_changes()",[],|r|r.get::<_,u64>(0))
+        let local=self.conn.query_row("SELECT total_changes()",[],|r|r.get::<_,i64>(0))
             .map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        Ok((local,external))
+        Ok((u64::try_from(local).map_err(|e|KinforgeError::Storage(e.to_string()))?,external))
     }
 
     /// Create a verified standalone snapshot without replacing an existing file.
@@ -1335,12 +1335,12 @@ impl Database {
         let mut stmt = self.conn.prepare("SELECT media_id, filename, sha256, length(data) FROM managed_originals ORDER BY media_id")
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, u64>(3)?))
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
         }).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         rows.map(|row| {
             let (id, filename, sha256, size_bytes) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
             let media_id = MediaId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-            Ok(crate::originals::OriginalInfo { media_id, filename, sha256, size_bytes })
+            Ok(crate::originals::OriginalInfo { media_id, filename, sha256, size_bytes: u64::try_from(size_bytes).map_err(|e|KinforgeError::Storage(e.to_string()))? })
         }).collect()
     }
 
