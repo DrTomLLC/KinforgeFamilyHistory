@@ -1,3 +1,5 @@
+mod person_merge;
+pub use person_merge::{MergeReview, MergeResult, MergeSide};
 use kinforge_config::Config;
 use kinforge_core::{models::*, validation, KinforgeError, KinforgeResult};
 use kinforge_plugin_api::{PluginEvent, PluginRegistry};
@@ -404,68 +406,10 @@ impl Application {
         self.add_relationship(RelationshipType::Spouse, person1_id, person2_id, notes)
     }
 
-    /// Merge `source_id` into `target_id`.
-    ///
-    /// All names unique to source are appended to target.  All events and
-    /// relationships belonging to source are reassigned to target.  The source
-    /// person record is then deleted.  Returns the updated target person.
-    pub fn merge_person(
-        &self,
-        source_id: &PersonId,
-        target_id: &PersonId,
-    ) -> KinforgeResult<Person> {
-        if source_id == target_id {
-            return Err(KinforgeError::Validation(
-                "cannot merge a person with themselves".to_string(),
-            ));
-        }
-
-        self.protected_atomic(true,|| {
-        let source = self.db.get_person(source_id)?;
-        let mut target = self.db.get_person(target_id)?;
-        if source.sex != Sex::Unknown && target.sex != Sex::Unknown && source.sex != target.sex {
-            return Err(KinforgeError::Validation("Conflicting recorded sex: review both people before merging".into()));
-        }
-        if self.db.list_relationships_for_person(source_id)?.iter().any(|r| {
-            (r.person1_id == *source_id && r.person2_id == *target_id) ||
-            (r.person2_id == *source_id && r.person1_id == *target_id)
-        }) {
-            return Err(KinforgeError::Validation("People have a recorded relationship; review before merging".into()));
-        }
-        if target.sex == Sex::Unknown {
-            target.sex = source.sex.clone();
-        }
-
-        // Preserve complete distinct name variants, including name types and suffixes.
-        for name in &source.names {
-            if !target.names.contains(name) {
-                target.names.push(name.clone());
-            }
-        }
-
-        // Merge notes: append source notes to target if not already present.
-        match (&target.notes, &source.notes) {
-            (None, Some(sn)) => target.notes = Some(sn.clone()),
-            (Some(tn), Some(sn)) if !tn.contains(sn.as_str()) => {
-                target.notes = Some(format!("{}\n{}", tn, sn));
-            }
-            _ => {}
-        }
-
-        self.db.update_person(&target)?;
-
-        // Reassign events and relationships before deleting source.
-        self.db.reassign_events_to_person(source_id, target_id)?;
-        self.db
-            .reassign_relationships_to_person(source_id, target_id)?;
-
-        // Move person-linked tasks and media without discarding their identities.
-        self.db.reassign_person_attachments(source_id, target_id)?;
-        self.db.reassign_claims(source_id, target_id)?;
-        self.db.delete_person(source_id)?;
-
-        self.db.get_person(target_id)
-        })
+    /// Explicit caller-selected merge using the same checked transaction as the desktop.
+    pub fn merge_person(&self,source_id:&PersonId,target_id:&PersonId)->KinforgeResult<Person>{
+        let review=self.review_person_merge(source_id,target_id)?;
+        Ok(self.commit_person_merge(&review)?.person)
     }
 
     // ── Data integrity check ───────────────────────────────────────────────

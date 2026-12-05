@@ -1431,7 +1431,7 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT m.id, m.title, m.path, m.url, m.media_type, m.description, m.date
+                "SELECT DISTINCT m.id, m.title, m.path, m.url, m.media_type, m.description, m.date
                  FROM media m
                  JOIN media_links ml ON ml.media_id = m.id
                  WHERE ml.entity_type = ?1 AND ml.entity_id = ?2

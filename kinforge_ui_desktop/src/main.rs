@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod media_library;
+mod person_merge;
 
 use eframe::egui;
 use kinforge_app::{Application, BackupReceipt, BackupRequest, NotesMatch};
@@ -274,6 +275,7 @@ struct KinforgeApp {
     people_search: String,
     selected_person_id: Option<PersonId>,
     confirm_delete_person: Option<PersonId>,
+    merge_dialog:Option<person_merge::Dialog>,
     edit_person: Option<(Person, Person)>,
     edit_event: Option<EventEdit>,
     edit_relationship: Option<(Relationship, Relationship)>,
@@ -346,6 +348,7 @@ impl KinforgeApp {
             people_search: String::new(),
             selected_person_id: None,
             confirm_delete_person: None,
+            merge_dialog:None,
             edit_person: None,
             edit_event: None,
             edit_relationship: None,
@@ -446,6 +449,7 @@ impl KinforgeApp {
                 self.backup_next_check=std::time::Instant::now()+std::time::Duration::from_secs(u64::from(a.config.automatic_backup_minutes.max(1))*60);
                 self.backup_error=None;
                 self.media_library=media_library::Library::default();
+                self.merge_dialog=None;
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -575,6 +579,7 @@ impl eframe::App for KinforgeApp {
         self.evidence_windows(ctx);
         self.media_library.windows(ctx,self.app.as_ref(),&mut self.status_msg);
         self.relationship_windows(ctx);
+        self.merge_window(ctx);
         self.claim_window(ctx);
         self.place_window(ctx);
         self.backup_failure_window(ctx);
@@ -924,6 +929,7 @@ impl KinforgeApp {
                         if ui.button("Edit person").clicked() && self.edit_person.is_none() {
                             self.edit_person = Some((person.clone(), person.clone()));
                         }
+                        if ui.button("Review duplicate merge").clicked() && self.merge_dialog.is_none(){self.merge_dialog=Some(person_merge::Dialog::new(pid.clone()));}
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(sex_label(&person.sex))
