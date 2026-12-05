@@ -2124,3 +2124,39 @@ fn merge_keeps_task_and_media_link_and_rejects_conflict() {
     assert!(a.merge_person(&conflict.id, &to.id).is_err());
     assert!(a.get_person(&conflict.id).is_ok());
 }
+
+
+#[test]
+fn checked_person_and_event_edit_rejects_stale_or_wrong_identity() {
+    let a = app();
+    let p = a.add_person(Some("Original"), Some("Person"), Sex::Unknown, None).unwrap();
+    let mut first = p.clone();
+    first.notes = Some("First evidence".into());
+    a.update_person_checked(&p, first.clone()).unwrap();
+    let mut stale = p.clone();
+    stale.notes = Some("Stale evidence".into());
+    assert!(a.update_person_checked(&p, stale).is_err());
+    assert_eq!(a.get_person(&p.id).unwrap(), first);
+    let ev = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
+    let mut revised = ev.clone();
+    revised.notes = Some("Register wording".into());
+    a.update_event_checked(&ev, revised.clone()).unwrap();
+    let mut stale = ev.clone();
+    stale.notes = Some("Old notes".into());
+    assert!(a.update_event_checked(&ev, stale).is_err());
+    let mut wrong = revised.clone();
+    wrong.person_id = PersonId::new();
+    assert!(a.update_event_checked(&revised, wrong).is_err());
+    assert_eq!(a.get_event(&ev.id).unwrap(), revised);
+}
+
+#[test]
+fn failed_event_add_does_not_leave_orphan_place() {
+    let a = app();
+    let p = a.add_person(Some("Valid"), Some("Person"), Sex::Unknown, None).unwrap();
+    let invalid = EventDate::Between(NaiveDate::from_ymd_opt(1900,1,1).unwrap(), NaiveDate::from_ymd_opt(1800,1,1).unwrap());
+    assert!(a.add_event(p.id.clone(), EventType::Birth, Some(invalid), Some("Orphan Place"), None).is_err());
+    assert!(a.add_event(PersonId::new(), EventType::Birth, None, Some("Missing Person Place"), None).is_err());
+    assert!(a.list_places().unwrap().is_empty());
+    assert!(a.list_all_events().unwrap().is_empty());
+}

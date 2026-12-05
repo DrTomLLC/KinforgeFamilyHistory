@@ -258,6 +258,22 @@ impl Application {
         Ok(person)
     }
 
+    /// Reject stale desktop edits instead of silently overwriting other changes.
+    pub fn update_person_checked(&self, original: &Person, updated: Person) -> KinforgeResult<Person> {
+        if original.id != updated.id {
+            return Err(KinforgeError::Validation("Person editor cannot change identity".into()));
+        }
+        validation::validate_person(&updated)?;
+        if original != &updated { self.recovery_snapshot()?; }
+        self.db.atomic(|| {
+            if self.db.get_person(&original.id)? != *original {
+                return Err(KinforgeError::Validation("Person changed since editing began. Reopen the record and review both versions.".into()));
+            }
+            if original != &updated { self.db.update_person(&updated)?; }
+            Ok(updated)
+        })
+    }
+
     pub fn get_person(&self, id: &PersonId) -> KinforgeResult<Person> {
         self.db.get_person(id)
     }
@@ -617,21 +633,21 @@ impl Application {
         place_name: Option<&str>,
         notes: Option<&str>,
     ) -> KinforgeResult<Event> {
-        let place_id = if let Some(name) = place_name {
-            let place = Place::new(name);
-            validation::validate_place(&place)?;
-            self.db.insert_place(&place)?;
-            Some(place.id)
-        } else {
-            None
-        };
-
-        let mut event = Event::new(event_type, person_id);
-        event.date = date;
-        event.place_id = place_id;
-        event.notes = notes.map(|s| s.to_string());
-        validation::validate_event(&event)?;
-        self.db.insert_event(&event)?;
+        let event = self.db.atomic(|| {
+            self.db.get_person(&person_id)?;
+            let mut event = Event::new(event_type, person_id);
+            event.date = date;
+            event.notes = notes.map(str::to_owned);
+            validation::validate_event(&event)?;
+            event.place_id = if let Some(name) = place_name {
+                let place = Place::new(name);
+                validation::validate_place(&place)?;
+                self.db.insert_place(&place)?;
+                Some(place.id)
+            } else { None };
+            self.db.insert_event(&event)?;
+            Ok(event)
+        })?;
         let person_name = self.db.get_person(&event.person_id)
             .map(|p| p.display_name())
             .unwrap_or_default();
@@ -646,6 +662,21 @@ impl Application {
         validation::validate_event(&event)?;
         self.db.update_event(&event)?;
         Ok(event)
+    }
+
+    pub fn update_event_checked(&self, original: &Event, updated: Event) -> KinforgeResult<Event> {
+        if original.id != updated.id || original.person_id != updated.person_id {
+            return Err(KinforgeError::Validation("Event editor cannot change event or person identity".into()));
+        }
+        validation::validate_event(&updated)?;
+        if original != &updated { self.recovery_snapshot()?; }
+        self.db.atomic(|| {
+            if self.db.get_event(&original.id)? != *original {
+                return Err(KinforgeError::Validation("Event changed since editing began. Reopen the record and review both versions.".into()));
+            }
+            if original != &updated { self.db.update_event(&updated)?; }
+            Ok(updated)
+        })
     }
 
     pub fn delete_event(&self, id: &EventId) -> KinforgeResult<()> {

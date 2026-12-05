@@ -64,6 +64,31 @@ struct SourceForm {
     notes: String,
 }
 
+/// Keep the typed date and event type when their displayed text is unchanged.
+struct EventEdit {
+    original: Event,
+    draft: Event,
+    date_text: String,
+    original_date_text: String,
+    event_type_text: String,
+    original_type_text: String,
+}
+
+impl EventEdit {
+    fn new(event: Event) -> Self {
+        let date = event.date.as_ref().map(ToString::to_string).unwrap_or_default();
+        let kind = event.event_type.to_string();
+        Self { draft:event.clone(), original:event, date_text:date.clone(), original_date_text:date,
+            event_type_text:kind.clone(), original_type_text:kind }
+    }
+    fn updated(&self) -> Event {
+        let mut value = self.draft.clone();
+        if self.date_text != self.original_date_text { value.date = parse_date(&self.date_text); }
+        if self.event_type_text != self.original_type_text { value.event_type = parse_event_type(&self.event_type_text); }
+        value
+    }
+}
+
 // ── App state ─────────────────────────────────────────────────────────────────
 
 struct KinforgeApp {
@@ -78,6 +103,10 @@ struct KinforgeApp {
     people_search: String,
     selected_person_id: Option<PersonId>,
     confirm_delete_person: Option<PersonId>,
+    edit_person: Option<(Person, Person)>,
+    edit_event: Option<EventEdit>,
+    event_owner: Option<PersonId>,
+    relationship_owner: Option<PersonId>,
     person_events: Vec<Event>,
     person_relationships: Vec<Relationship>,
     show_add_person: bool,
@@ -125,6 +154,10 @@ impl KinforgeApp {
             people_search: String::new(),
             selected_person_id: None,
             confirm_delete_person: None,
+            edit_person: None,
+            edit_event: None,
+            event_owner: None,
+            relationship_owner: None,
             person_events: Vec::new(),
             person_relationships: Vec::new(),
             show_add_person: false,
@@ -265,6 +298,104 @@ impl eframe::App for KinforgeApp {
 // ── People tab ────────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
+    fn person_label(&self, id: &PersonId) -> String {
+        self.people.iter().find(|p| &p.id == id).map(|p| p.display_name())
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    fn edit_windows(&mut self, ctx: &egui::Context) {
+        if let Some((original, mut draft)) = self.edit_person.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Edit Person").open(&mut open).resizable(true).show(ctx, |ui| {
+                ui.label(format!("Editing {} ({})", original.display_name(), original.id));
+                egui::ComboBox::from_id_salt("edit_person_sex").selected_text(draft.sex.to_string())
+                    .show_ui(ui, |ui| { for sex in [Sex::Unknown, Sex::Male, Sex::Female] {
+                        ui.selectable_value(&mut draft.sex, sex.clone(), sex.to_string());
+                    }});
+                egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+                    let mut remove = None;
+                    for (i, name) in draft.names.iter_mut().enumerate() {
+                        ui.push_id(i, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("Name {}", i + 1));
+                                if ui.button("Remove name").clicked() { remove = Some(i); }
+                            });
+                            edit_optional(ui, "Given", &mut name.given, false);
+                            edit_optional(ui, "Surname", &mut name.surname, false);
+                            edit_optional(ui, "Prefix", &mut name.prefix, false);
+                            edit_optional(ui, "Suffix", &mut name.suffix, false);
+                            egui::ComboBox::from_id_salt("name_type").selected_text(name.name_type.to_string())
+                                .show_ui(ui, |ui| {
+                                    for kind in [NameType::Birth, NameType::Married, NameType::AlsoKnownAs, NameType::Nickname, NameType::Other] {
+                                        ui.selectable_value(&mut name.name_type, kind.clone(), kind.to_string());
+                                    }
+                                });
+                            ui.separator();
+                        });
+                    }
+                    if let Some(i) = remove { draft.names.remove(i); }
+                    if ui.button("Add name variant").clicked() {
+                        draft.names.push(PersonName { given:None, surname:None, prefix:None, suffix:None, name_type:NameType::Other });
+                    }
+                });
+                edit_optional(ui, "Research notes", &mut draft.notes, true);
+                ui.horizontal(|ui| {
+                    save = ui.button("Save changes").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if save {
+                let result = self.app.as_ref().map(|app| app.update_person_checked(&original, draft.clone()));
+                match result {
+                    Some(Ok(_)) => { self.status_msg = "Person saved.".into(); self.refresh_people(); self.refresh_selected_person(); }
+                    Some(Err(e)) => { self.status_msg = e.to_string(); self.edit_person = Some((original, draft)); }
+                    None => {}
+                }
+            } else if open && !cancel { self.edit_person = Some((original, draft)); }
+        }
+        if let Some(mut edit) = self.edit_event.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Edit Event").open(&mut open).show(ctx, |ui| {
+                ui.label(format!("For: {}", self.person_label(&edit.original.person_id)));
+                ui.label("Event type"); ui.text_edit_singleline(&mut edit.event_type_text);
+                ui.label("Date / original date expression"); ui.text_edit_singleline(&mut edit.date_text);
+                if let Some(app) = &self.app {
+                    match app.list_places() {
+                        Ok(places) => {
+                            let label = places.iter().find(|p| Some(&p.id) == edit.draft.place_id.as_ref())
+                                .map(|p| p.name.clone()).unwrap_or_else(|| "No place".into());
+                            egui::ComboBox::from_id_salt("edit_event_place").selected_text(label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut edit.draft.place_id, None, "No place");
+                                    for place in places {
+                                        ui.selectable_value(&mut edit.draft.place_id, Some(place.id.clone()), format!("{} ({})", place.name, place.id));
+                                    }
+                                });
+                        }
+                        Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
+                    }
+                }
+                edit_optional(ui, "Notes", &mut edit.draft.notes, true);
+                ui.horizontal(|ui| {
+                    save = ui.button("Save changes").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if save {
+                let result = self.app.as_ref().map(|app| app.update_event_checked(&edit.original, edit.updated()));
+                match result {
+                    Some(Ok(_)) => { self.status_msg = "Event saved.".into(); self.refresh_selected_person(); }
+                    Some(Err(e)) => { self.status_msg = e.to_string(); self.edit_event = Some(edit); }
+                    None => {}
+                }
+            } else if open && !cancel { self.edit_event = Some(edit); }
+        }
+    }
+
     fn tab_people(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("people_list")
             .resizable(true)
@@ -321,6 +452,7 @@ impl KinforgeApp {
                             });
                             let resp = ui.selectable_label(selected, label);
                             if resp.clicked() {
+                                self.confirm_delete_person = None;
                                 self.selected_person_id = Some(person.id.clone());
                                 self.refresh_selected_person();
                                 self.status_msg = format!("Selected: {}", name);
@@ -339,6 +471,9 @@ impl KinforgeApp {
                 if let Some(person) = person_opt {
                     ui.horizontal(|ui| {
                         ui.heading(person.display_name());
+                        if ui.button("Edit person").clicked() && self.edit_person.is_none() {
+                            self.edit_person = Some((person.clone(), person.clone()));
+                        }
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(sex_label(&person.sex))
@@ -380,18 +515,22 @@ impl KinforgeApp {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("Events ({})", self.person_events.len())).strong());
                         if ui.small_button("➕ Add").clicked() {
-                            self.show_add_event = true;
-                            self.event_form = EventForm::default();
+                            if !self.show_add_event {
+                                self.event_owner = Some(pid.clone());
+                                self.show_add_event = true;
+                                self.event_form = EventForm::default();
+                            }
                         }
                     });
                     egui::Grid::new("events_grid")
-                        .num_columns(3)
+                        .num_columns(4)
                         .striped(true)
                         .spacing([12.0, 4.0])
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new("Type").strong());
                             ui.label(egui::RichText::new("Date").strong());
                             ui.label(egui::RichText::new("Notes").strong());
+                            ui.label("Actions");
                             ui.end_row();
                             for ev in &self.person_events.clone() {
                                 let type_col = event_type_color(&ev.event_type);
@@ -410,6 +549,9 @@ impl KinforgeApp {
                                         .small()
                                         .color(egui::Color32::GRAY),
                                 );
+                                if ui.small_button("Edit").clicked() && self.edit_event.is_none() {
+                                    self.edit_event = Some(EventEdit::new(ev.clone()));
+                                }
                                 ui.end_row();
                             }
                         });
@@ -420,7 +562,13 @@ impl KinforgeApp {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("Relationships ({})", self.person_relationships.len())).strong());
                         if ui.small_button("➕ Add").clicked() {
-                            self.show_add_relationship = true;
+                            if !self.show_add_relationship {
+                                self.relationship_owner = Some(pid.clone());
+                                self.rel_person2_id_str.clear();
+                                self.rel_notes.clear();
+                                self.rel_type_str = "ParentChild".into();
+                                self.show_add_relationship = true;
+                            }
                         }
                     });
                     egui::Grid::new("rels_grid")
@@ -494,6 +642,8 @@ impl KinforgeApp {
             }
         });
 
+        self.edit_windows(ctx);
+
         // ── Add Person window ──────────────────────────────────────────────────
         if self.show_add_person {
             let mut open = true;
@@ -525,8 +675,10 @@ impl KinforgeApp {
                     );
                     ui.add_space(4.0);
                     if ui.button("Save").clicked() {
-                        let sex: Sex =
-                            self.person_form.sex.parse().unwrap_or(Sex::Unknown);
+                        let sex: Sex = match self.person_form.sex.trim().parse() {
+                            Ok(value) => value,
+                            Err(error) => { self.status_msg = error.to_string(); return; }
+                        };
                         let given = opt_str(&self.person_form.given);
                         let surname = opt_str(&self.person_form.surname);
                         let notes = opt_str(&self.person_form.notes);
@@ -553,12 +705,13 @@ impl KinforgeApp {
 
         // ── Add Event window ───────────────────────────────────────────────────
         if self.show_add_event {
-            if let Some(pid) = self.selected_person_id.clone() {
+            if let Some(pid) = self.event_owner.clone() {
                 let mut open = true;
                 egui::Window::new("Add Event")
                     .open(&mut open)
                     .resizable(false)
                     .show(ctx, |ui| {
+                        ui.label(format!("For: {}", self.person_label(&pid)));
                         egui::Grid::new("add_event_grid")
                             .num_columns(2)
                             .spacing([8.0, 6.0])
@@ -614,12 +767,14 @@ impl KinforgeApp {
 
         // ── Add Relationship window ────────────────────────────────────────────
         if self.show_add_relationship {
-            if let Some(pid) = self.selected_person_id.clone() {
+            if let Some(pid) = self.relationship_owner.clone() {
                 let mut open = true;
                 egui::Window::new("Add Relationship")
                     .open(&mut open)
                     .resizable(false)
                     .show(ctx, |ui| {
+                        ui.label(format!("From: {}", self.person_label(&pid)));
+                        ui.label("For parent-type relationships, this person is the parent.");
                         egui::Grid::new("add_rel_grid")
                             .num_columns(2)
                             .spacing([8.0, 6.0])
@@ -641,7 +796,10 @@ impl KinforgeApp {
                         );
                         ui.add_space(4.0);
                         if ui.button("Save").clicked() {
-                            let rt = parse_rel_type(&self.rel_type_str);
+                            let rt = match self.rel_type_str.trim().parse::<RelationshipType>() {
+                                Ok(value) => value,
+                                Err(error) => { self.status_msg = error.to_string(); return; }
+                            };
                             let p2_result =
                                 PersonId::from_str(self.rel_person2_id_str.trim());
                             match p2_result {
@@ -1159,6 +1317,15 @@ impl KinforgeApp {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+fn edit_optional(ui: &mut egui::Ui, label: &str, value: &mut Option<String>, multiline: bool) {
+    ui.label(label);
+    let mut text = value.clone().unwrap_or_default();
+    let response = if multiline { ui.text_edit_multiline(&mut text) } else { ui.text_edit_singleline(&mut text) };
+    if response.changed() {
+        *value = if text.is_empty() { None } else { Some(text) };
+    }
+}
+
 fn opt_str(s: &str) -> Option<&str> {
     let t = s.trim();
     if t.is_empty() {
@@ -1169,25 +1336,7 @@ fn opt_str(s: &str) -> Option<&str> {
 }
 
 fn parse_event_type(s: &str) -> EventType {
-    match s.trim().to_lowercase().as_str() {
-        "birth" => EventType::Birth,
-        "death" => EventType::Death,
-        "marriage" => EventType::Marriage,
-        "divorce" => EventType::Divorce,
-        "baptism" => EventType::Baptism,
-        "burial" => EventType::Burial,
-        "census" => EventType::Census,
-        "residence" => EventType::Residence,
-        other => EventType::Other(other.to_string()),
-    }
-}
-
-fn parse_rel_type(s: &str) -> RelationshipType {
-    match s.trim().to_lowercase().as_str() {
-        "parentchild" | "parent_child" | "parent-child" => RelationshipType::ParentChild,
-        "spouse" => RelationshipType::Spouse,
-        _ => RelationshipType::Sibling,
-    }
+    s.trim().parse().unwrap_or_else(|_| EventType::Other(s.trim().to_owned()))
 }
 
 fn parse_date(s: &str) -> Option<EventDate> {
@@ -1201,6 +1350,18 @@ fn parse_date(s: &str) -> Option<EventDate> {
 #[cfg(test)]
 mod precision_tests {
     use super::*;
+
+    #[test]
+    fn editing_notes_keeps_typed_dates_and_event_type() {
+        let mut event = Event::new(EventType::Military, PersonId::new());
+        event.date = Some(EventDate::Approximate(chrono::NaiveDate::from_ymd_opt(1837, 12, 10).unwrap()));
+        let mut edit = EventEdit::new(event.clone());
+        edit.draft.notes = Some("Original transcription".into());
+        let updated = edit.updated();
+        assert_eq!(updated.date, event.date);
+        assert_eq!(updated.event_type, event.event_type);
+        assert_eq!(updated.person_id, event.person_id);
+    }
 
     #[test]
     fn desktop_preserves_partial_and_original_dates() {
