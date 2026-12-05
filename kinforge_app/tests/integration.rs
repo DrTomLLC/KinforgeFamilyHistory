@@ -2081,7 +2081,7 @@ fn plugin_fires_relationship_added_event() {
 
 #[test]
 fn destructive_person_delete_has_independent_recovery_snapshot() {
-    let dir = std::env::temp_dir().join(format!("kf-recovery-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kf-recovery-{}", kinforge_core::models::PersonId::new()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = kinforge_config::Config { database_path: dir.join("live.db"), max_backups: 1, ..Default::default() };
     let a = Application::open(config).unwrap();
