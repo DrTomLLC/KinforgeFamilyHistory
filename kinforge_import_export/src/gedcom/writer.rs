@@ -8,12 +8,16 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     // Write header
     writeln!(writer, "0 HEAD")?;
     writeln!(writer, "1 SOUR Kinforge")?;
-    writeln!(writer, "2 VERS 0.1.0")?;
+    writeln!(writer, "2 VERS {}", env!("CARGO_PKG_VERSION"))?;
     writeln!(writer, "2 NAME Kinforge Family History")?;
+    writeln!(writer, "1 SUBM @SUBMITTER@")?;
     writeln!(writer, "1 GEDC")?;
     writeln!(writer, "2 VERS 5.5.1")?;
     writeln!(writer, "2 FORM LINEAGE-LINKED")?;
     writeln!(writer, "1 CHAR UTF-8")?;
+
+    writeln!(writer, "0 @SUBMITTER@ SUBM")?;
+    writeln!(writer, "1 NAME Not specified")?;
 
     let people = db.list_people()?;
     let sources = db.list_sources()?;
@@ -231,10 +235,13 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
             write_text(writer, 1, "PUBL", publ)?;
         }
         if let Some(year) = source.year {
-            writeln!(writer, "1 DATE {}", year)?;
+            writeln!(writer, "1 _KF_YEAR {}", year)?;
         }
         if let Some(ref repository) = source.repository {
-            write_text(writer, 1, "REPO", repository)?;
+            // GEDCOM 5.5.1 permits a repository citation without a pointer,
+            // with the repository location described in a subordinate note.
+            writeln!(writer, "1 REPO")?;
+            write_text(writer, 2, "NOTE", repository)?;
         }
         if let Some(ref notes) = source.notes {
             write_text(writer, 1, "NOTE", notes)?;

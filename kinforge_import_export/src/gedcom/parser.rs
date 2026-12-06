@@ -33,7 +33,8 @@ fn validate_record_fields(records: &[GedcomRecord]) -> KinforgeResult<()> {
             let allowed = match path.as_slice() {
                 ["INDI"] => matches!(tag,"NAME"|"SEX"|"NOTE"|"FAMC"|"FAMS"|"ADOP"|"_KF_REL") || gedcom_tag_to_event_type(tag).is_some(),
                 ["FAM"] => matches!(tag,"HUSB"|"WIFE"|"CHIL"|"MARR"|"DIV"|"DIVF"),
-                ["SOUR"] => matches!(tag,"TITL"|"AUTH"|"PUBL"|"NOTE"|"DATE"|"REPO"),
+                ["SOUR"] => matches!(tag,"TITL"|"AUTH"|"PUBL"|"NOTE"|"DATE"|"_KF_YEAR"|"REPO"),
+                ["SOUR","REPO"] => matches!(tag,"NOTE"|"CONT"|"CONC"),
                 ["INDI","NAME"] => matches!(tag,"GIVN"|"SURN"|"NPFX"|"NSFX"|"TYPE"|"CONT"|"CONC"),
                 ["INDI","FAMC"] => matches!(tag,"PEDI"|"STAT"),
                 ["INDI","_KF_REL"] => matches!(tag,"TYPE"|"NOTE"),
@@ -52,8 +53,8 @@ fn validate_record_fields(records: &[GedcomRecord]) -> KinforgeResult<()> {
                 return Err(KinforgeError::ImportExport(format!("Unsupported shared {} reference in @{}@",tag,rec.xref_id)));
             }
             // No destructive last-value-wins behavior for singleton metadata.
-            if (level == 1 && ((rec.tag == "SOUR" && matches!(tag,"TITL"|"AUTH"|"PUBL"|"DATE"|"REPO")) || (rec.tag == "INDI" && tag == "SEX")))
-                && !singleton_fields.insert(tag) {
+            if (level == 1 && ((rec.tag == "SOUR" && matches!(tag,"TITL"|"AUTH"|"PUBL"|"DATE"|"_KF_YEAR"|"REPO")) || (rec.tag == "INDI" && tag == "SEX")))
+                && !singleton_fields.insert(if tag == "_KF_YEAR" { "DATE" } else { tag }) {
                 return Err(KinforgeError::ImportExport(format!("Repeated GEDCOM field {}.{} in @{}@",rec.tag,tag,rec.xref_id)));
             }
             path.push(tag);
@@ -309,6 +310,8 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
     let mut header_section = String::new();
     let mut header_version = None;
     let mut header_charset = None;
+    let mut header_form = false;
+    let mut header_submitter = None;
 
     for raw in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
         let line_str = raw.trim_start();
@@ -331,6 +334,7 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
             return Err(KinforgeError::ImportExport("Duplicate GEDCOM header".into()));
         }
         if gl.level == 0 && gl.tag == "TRLR" {
+            if gl.xref_id.is_some() || gl.value.is_some() { return Err(KinforgeError::ImportExport("Invalid TRLR record".into())); }
             saw_trailer = true;
         }
 
@@ -360,6 +364,16 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
                     return Err(KinforgeError::ImportExport(format!("Unsupported or repeated GEDCOM version {version:?}; expected 5.5 or 5.5.1")));
                 }
             }
+            if gl.level == 2 && header_section == "GEDC" && gl.tag == "FORM" {
+                if header_form || gl.value.as_deref().map(str::trim) != Some("LINEAGE-LINKED") {
+                    return Err(KinforgeError::ImportExport("Unsupported or repeated GEDCOM FORM".into()));
+                }
+                header_form = true;
+            }
+            if gl.level == 1 && gl.tag == "SUBM" {
+                let id = extract_xref(gl.value.as_deref()).ok_or_else(|| KinforgeError::ImportExport("Invalid header submitter reference".into()))?;
+                if header_submitter.replace(id).is_some() { return Err(KinforgeError::ImportExport("Repeated header submitter".into())); }
+            }
             if gl.level == 1 && gl.tag == "CHAR" {
                 let charset = gl.value.as_deref().unwrap_or_default().trim().to_ascii_uppercase();
                 if !matches!(charset.as_str(),"UTF-8"|"ASCII") || header_charset.replace(charset.clone()).is_some() {
@@ -382,6 +396,20 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
     }
     if let Some(rec) = current {
         records.push(rec);
+    }
+    // A header-only submitter is transmission metadata, not a genealogical person.
+    // Only the simple name-only form is currently representable as envelope metadata.
+    if let Some(id) = header_submitter {
+        let matches: Vec<_> = records.iter().enumerate().filter(|(_,r)| r.xref_id == id).collect();
+        if matches.len() != 1 { return Err(KinforgeError::ImportExport("Missing or ambiguous header submitter".into())); }
+        let (index,record) = matches[0];
+        if record.tag != "SUBM" || record.root_value.is_some() || record.lines.len() != 1 || record.lines[0].level != 1 || record.lines[0].tag != "NAME" || record.lines[0].value.as_deref().is_none_or(|v|v.trim().is_empty()) {
+            return Err(KinforgeError::ImportExport("Unsupported submitter metadata; retain the original file".into()));
+        }
+        if records.iter().any(|r| r.lines.iter().any(|l| extract_xref(l.value.as_deref()).as_deref() == Some(id.as_str()))) {
+            return Err(KinforgeError::ImportExport("Submitter is referenced by genealogy records".into()));
+        }
+        records.remove(index);
     }
     Ok(records)
 }
@@ -817,7 +845,7 @@ fn parse_source_record(rec: &GedcomRecord) -> KinforgeResult<Source> {
                 "NOTE" => {
                     append_text(&mut source.notes, &multiline_value(&rec.lines, i), true);
                 }
-                "DATE" => {
+                "DATE" | "_KF_YEAR" => {
                     if let Some(value) = &line.value {
                         match value.trim().parse::<i32>() {
                             Ok(year) => source.year = Some(year),
@@ -825,7 +853,16 @@ fn parse_source_record(rec: &GedcomRecord) -> KinforgeResult<Source> {
                         }
                     }
                 }
-                "REPO" => source.repository = Some(multiline_value(&rec.lines, i)),
+                "REPO" => {
+                    let mut repository = multiline_value(&rec.lines, i);
+                    for (j,sub) in rec.lines.iter().enumerate().skip(i+1).take_while(|(_,l)| l.level > 1) {
+                        if sub.level == 2 && sub.tag == "NOTE" {
+                            if !repository.is_empty() { repository.push('\n'); }
+                            repository.push_str(&multiline_value(&rec.lines,j));
+                        }
+                    }
+                    source.repository = Some(repository);
+                }
                 _ => {}
             }
         }
@@ -1060,6 +1097,48 @@ fn extract_xref(val: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+
+    #[test]
+    fn standard_envelope_and_repository_note_round_trip() {
+        let data=concat!("0 HEAD\n1 SOUR External\n1 SUBM @U1@\n1 GEDC\n2 VERS 5.5.1\n2 FORM LINEAGE-LINKED\n1 CHAR UTF-8\n",
+            "0 @U1@ SUBM\n1 NAME Anonymous compiler\n0 @I1@ INDI\n1 NAME Test /Person/\n1 BIRT\n2 SOUR @S1@\n3 PAGE 7\n",
+            "0 @S1@ SOUR\n1 TITL Register\n1 REPO\n2 NOTE Archive @@ shelf\n3 CONT folio 42\n1 _KF_YEAR 1837\n0 TRLR\n");
+        let db=Database::open_in_memory().unwrap();
+        import_gedcom(data,&db).unwrap();
+        let check=|db:&Database| {
+            assert_eq!(db.list_people().unwrap().len(),1);
+            let source=db.list_sources().unwrap().remove(0);
+            assert_eq!(source.repository.as_deref(),Some("Archive @ shelf\nfolio 42"));
+            assert_eq!(source.year,Some(1837));
+        };
+        check(&db);
+        let mut output=Vec::new();
+        super::super::export_gedcom(&db,&mut output).unwrap();
+        let text=std::str::from_utf8(&output).unwrap();
+        assert!(text.contains("1 SUBM @SUBMITTER@\n"));
+        assert!(text.contains("0 @SUBMITTER@ SUBM\n1 NAME Not specified\n"));
+        assert!(text.contains("1 REPO\n2 NOTE Archive @@ shelf\n3 CONT folio 42\n"));
+        assert!(text.contains("1 _KF_YEAR 1837\n"));
+        assert!(!text.contains("Anonymous compiler"));
+        let restored=Database::open_in_memory().unwrap();
+        import_gedcom(text,&restored).unwrap();
+        check(&restored);
+    }
+
+    #[test]
+    fn invalid_header_submitter_and_form_are_rejected_atomically() {
+        for extra in [
+            "1 SUBM @MISSING@\n",
+            "1 GEDC\n2 VERS 5.5.1\n2 FORM INVALID\n",
+            "1 GEDC\n2 FORM LINEAGE-LINKED\n2 FORM LINEAGE-LINKED\n",
+            "1 SUBM @I1@\n",
+        ] {
+            let data=format!("0 HEAD\n{extra}0 @I1@ INDI\n1 NAME Test /Person/\n0 TRLR\n");
+            let db=Database::open_in_memory().unwrap();
+            assert!(import_gedcom(&data,&db).is_err(),"{data}");
+            assert!(db.list_people().unwrap().is_empty());
+        }
+    }
 
     #[test]
     fn distinct_historical_event_types_and_calendar_expressions_round_trip() {
