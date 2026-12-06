@@ -248,7 +248,8 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
 
 fn write_event<W: Write>(writer: &mut W, db: &Database, source_gid: &HashMap<String,String>, event: &Event) -> KinforgeResult<()> {
             let tag = event_type_to_gedcom_tag(&event.event_type);
-            writeln!(writer, "1 {}", tag)?;
+            if let Some(description) = &event.description { write_text(writer,1,tag,description)?; }
+            else { writeln!(writer, "1 {}", tag)?; }
             if let EventType::Other(label) = &event.event_type {
                 if label.trim().is_empty() { return Err(KinforgeError::ImportExport("Empty custom event classification".into())); }
                 write_text(writer,2,"TYPE",label)?;

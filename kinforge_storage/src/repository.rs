@@ -421,8 +421,8 @@ impl Database {
         let (date_kind, date_val, date_val2) = decompose_date(&event.date);
         self.conn
             .execute(
-                "INSERT INTO events (id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO events (id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id, description)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     event.id.as_str(),
                     event.person_id.as_str(),
@@ -434,6 +434,7 @@ impl Database {
                     event.notes,
                     event.partner_id.as_ref().map(|p| p.as_str()),
                     event.additional_parent_id.as_ref().map(|p| p.as_str()),
+                    event.description,
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -447,7 +448,7 @@ impl Database {
             .conn
             .execute(
                 "UPDATE events SET event_type = ?2, date_kind = ?3, date_value = ?4,
-                 date_value2 = ?5, place_id = ?6, notes = ?7, partner_id = ?8, additional_parent_id = ?9 WHERE id = ?1",
+                 date_value2 = ?5, place_id = ?6, notes = ?7, partner_id = ?8, additional_parent_id = ?9, description = ?10 WHERE id = ?1",
                 params![
                     event.id.as_str(),
                     event.event_type.to_string(),
@@ -458,6 +459,7 @@ impl Database {
                     event.notes,
                     event.partner_id.as_ref().map(|p| p.as_str()),
                     event.additional_parent_id.as_ref().map(|p| p.as_str()),
+                    event.description,
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -473,7 +475,7 @@ impl Database {
     pub fn get_event(&self, id: &EventId) -> KinforgeResult<Event> {
         self.conn
             .query_row(
-                "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id
+                "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id, description
                  FROM events WHERE id = ?1",
                 params![id.as_str()],
                 row_to_event,
@@ -491,7 +493,7 @@ impl Database {
     pub fn list_events_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Event>> {
         fetch_event_rows(
             &self.conn,
-            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id
+            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id, description
              FROM events WHERE person_id = ?1 OR partner_id = ?1 OR additional_parent_id = ?1 ORDER BY rowid",
             Some(&person_id.as_str()),
         )
@@ -504,7 +506,7 @@ impl Database {
     pub fn list_all_events(&self) -> KinforgeResult<Vec<Event>> {
         fetch_event_rows(
             &self.conn,
-            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id
+            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id, description
              FROM events ORDER BY rowid",
             None,
         )
@@ -1186,7 +1188,8 @@ impl Database {
         self.conn
             .execute_batch(
                 "INSERT INTO fts_index(body, entity_type, entity_id)
-                 SELECT notes, 'event', id FROM events WHERE notes IS NOT NULL",
+                 SELECT notes, 'event', id FROM events WHERE notes IS NOT NULL
+                 UNION ALL SELECT description, 'event', id FROM events WHERE description IS NOT NULL",
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
 
@@ -1621,6 +1624,7 @@ type EventRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 // ── Standalone query helpers (stmt fully scoped inside each fn) ───────────────
@@ -1715,11 +1719,12 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
         row.get(7)?,
         row.get(8)?,
         row.get(9)?,
+        row.get(10)?,
     ))
 }
 
 fn assemble_event(
-    (id_str, pid_str, et_str, dk, dv, dv2, place_str, notes, partner_str, additional_parent_str): EventRow,
+    (id_str, pid_str, et_str, dk, dv, dv2, place_str, notes, partner_str, additional_parent_str, description): EventRow,
 ) -> KinforgeResult<Event> {
     let eid = EventId::from_str(&id_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let pid = PersonId::from_str(&pid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -1743,6 +1748,7 @@ fn assemble_event(
         date,
         place_id,
         notes,
+        description,
     })
 }
 

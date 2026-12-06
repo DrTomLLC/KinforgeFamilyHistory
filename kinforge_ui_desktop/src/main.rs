@@ -864,6 +864,7 @@ impl KinforgeApp {
                         Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
                     }
                 }
+                edit_optional(ui, "Event description / attribute value", &mut edit.draft.description, true);
                 edit_optional(ui, "Notes", &mut edit.draft.notes, true);
                 ui.horizontal(|ui| {
                     save = ui.button("Save changes").clicked();
@@ -1040,7 +1041,7 @@ impl KinforgeApp {
                                 }).unwrap_or_else(||"—".into());
                                 ui.label(place);
                                 ui.label(
-                                    egui::RichText::new(ev.notes.as_deref().unwrap_or(""))
+                                    egui::RichText::new([ev.description.as_deref(), ev.notes.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n"))
                                         .small()
                                         .color(egui::Color32::GRAY),
                                 );

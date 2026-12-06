@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 11;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 12;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -86,9 +86,15 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
         tx.execute_batch(MIGRATION_11)?;
         tx.execute("INSERT INTO schema_version (version) VALUES (11)", [])?;
     }
+    if version < 12 {
+        tx.execute_batch(MIGRATION_12)?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (12)", [])?;
+    }
     tx.commit()?;
     Ok(())
 }
+
+const MIGRATION_12: &str = "ALTER TABLE events ADD COLUMN description TEXT;";
 
 const MIGRATION_11: &str = "
 ALTER TABLE events ADD COLUMN additional_parent_id TEXT REFERENCES people(id) ON DELETE RESTRICT CHECK(additional_parent_id IS NULL OR (event_type = 'Adoption' AND partner_id IS NOT NULL AND additional_parent_id <> person_id AND additional_parent_id <> partner_id));
@@ -350,7 +356,7 @@ mod safety_tests {
         }
         conn.execute_batch("INSERT INTO people(id) VALUES('p1'),('p2'); INSERT INTO events(id,person_id,event_type,notes) VALUES('e1','p1','Marriage','Original record');").unwrap();
         run_migrations(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 11);
+        assert_eq!(schema_version(&conn).unwrap(), 12);
         let stored: (String,Option<String>) = conn.query_row("SELECT notes,partner_id FROM events WHERE id='e1'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(stored,("Original record".to_owned(),None));
         assert!(conn.execute("UPDATE events SET partner_id='p1' WHERE id='e1'", []).is_err());
@@ -359,7 +365,7 @@ mod safety_tests {
         assert!(conn.execute("DELETE FROM people WHERE id='p1'", []).is_err());
         assert!(conn.execute("DELETE FROM people WHERE id='p2'", []).is_err());
         run_migrations(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(),11);
+        assert_eq!(schema_version(&conn).unwrap(),12);
     }
 
     #[test]

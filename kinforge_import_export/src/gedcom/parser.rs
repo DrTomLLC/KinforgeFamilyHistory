@@ -25,7 +25,7 @@ fn validate_record_fields(records: &[GedcomRecord]) -> KinforgeResult<()> {
         }
         let mut path: Vec<&str> = vec![rec.tag.as_str()];
         let mut singleton_fields = std::collections::HashSet::new();
-        for (i,line) in rec.lines.iter().enumerate() {
+        for line in &rec.lines {
             let level = usize::from(line.level);
             path.truncate(level);
             let parent = path.last().copied().unwrap_or("");
@@ -38,8 +38,8 @@ fn validate_record_fields(records: &[GedcomRecord]) -> KinforgeResult<()> {
                 ["INDI","FAMC"] => matches!(tag,"PEDI"|"STAT"),
                 ["INDI","_KF_REL"] => matches!(tag,"TYPE"|"NOTE"),
                 ["INDI",event] if *event == "ADOP" || gedcom_tag_to_event_type(event).is_some() =>
-                    matches!(tag,"DATE"|"PLAC"|"NOTE"|"SOUR"|"TYPE") || (*event == "ADOP" && tag == "FAMC"),
-                ["FAM","MARR"|"DIV"|"DIVF"] => matches!(tag,"DATE"|"PLAC"|"NOTE"|"SOUR"),
+                    matches!(tag,"DATE"|"PLAC"|"NOTE"|"SOUR"|"TYPE"|"CONT"|"CONC") || (*event == "ADOP" && tag == "FAMC"),
+                ["FAM","MARR"|"DIV"|"DIVF"] => matches!(tag,"DATE"|"PLAC"|"NOTE"|"SOUR"|"CONT"|"CONC"),
                 ["INDI","ADOP","FAMC"] => tag == "ADOP",
                 ["INDI"|"FAM",_,"SOUR"] => matches!(tag,"PAGE"|"NOTE"|"QUAY"|"_KF_CONFIDENCE"|"DATA"|"CONT"|"CONC"),
                 ["INDI"|"FAM",_,"SOUR","DATA"] => tag == "TEXT",
@@ -55,13 +55,6 @@ fn validate_record_fields(records: &[GedcomRecord]) -> KinforgeResult<()> {
             if (level == 1 && ((rec.tag == "SOUR" && matches!(tag,"TITL"|"AUTH"|"PUBL"|"DATE"|"REPO")) || (rec.tag == "INDI" && tag == "SEX")))
                 && !singleton_fields.insert(tag) {
                 return Err(KinforgeError::ImportExport(format!("Repeated GEDCOM field {}.{} in @{}@",rec.tag,tag,rec.xref_id)));
-            }
-            if level == 1 && (rec.tag == "FAM" && matches!(tag,"MARR"|"DIV"|"DIVF") || rec.tag == "INDI" && (tag == "ADOP" || gedcom_tag_to_event_type(tag).is_some())) {
-                if line.value.as_deref().is_some_and(|v| !v.trim().is_empty() && v.trim() != "Y") {
-                    // Generic events can carry a description, and attributes can
-                    // carry their own value. Do not silently throw either away.
-                    return Err(KinforgeError::ImportExport(format!("Unsupported GEDCOM event value at {}.{} in @{}@ (line {})",rec.tag,tag,rec.xref_id,i+1)));
-                }
             }
             path.push(tag);
         }
@@ -114,8 +107,105 @@ fn resolve_relationship_extensions(records: &[GedcomRecord], people: &HashMap<St
     Ok(extended)
 }
 
+// Resolve supported shared text records before ordinary field validation. Native
+// records store text, not shared NOTE/REPO identities; copy the original content
+// into every referencing record and reject unreferenced or unsupported records.
+fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<GedcomRecord>> {
+    use std::collections::{HashMap,HashSet};
+    let mut ids = HashSet::new();
+    let mut notes = HashMap::new();
+    let mut repositories = HashMap::new();
+    for rec in &records {
+        if !ids.insert(rec.xref_id.clone()) {
+            return Err(KinforgeError::ImportExport(format!("Duplicate GEDCOM identifier {}",rec.xref_id)));
+        }
+        if rec.tag == "NOTE" {
+            let mut value = rec.root_value.clone().unwrap_or_default();
+            for line in &rec.lines {
+                match (line.level,line.tag.as_str()) {
+                    (1,"CONT") => { value.push('\n'); value.push_str(line.value.as_deref().unwrap_or_default()); }
+                    (1,"CONC") => value.push_str(line.value.as_deref().unwrap_or_default()),
+                    _ => return Err(KinforgeError::ImportExport(format!("Unsupported shared NOTE field {}",line.tag))),
+                }
+            }
+            notes.insert(rec.xref_id.clone(),value);
+        } else if rec.tag == "REPO" {
+            if rec.root_value.is_some() { return Err(KinforgeError::ImportExport("Unsupported REPO root value".into())); }
+            let mut fields = Vec::new();
+            let mut name = None;
+            let mut parent = "";
+            for (i,line) in rec.lines.iter().enumerate() {
+                let tag=line.tag.as_str();
+                if line.level == 1 { parent = tag; }
+                let allowed = match (line.level,tag) {
+                    (1,"NAME"|"ADDR"|"PHON"|"EMAIL"|"FAX"|"WWW"|"NOTE") => true,
+                    (2,"ADR1"|"ADR2"|"ADR3"|"CITY"|"STAE"|"POST"|"CTRY") if parent == "ADDR" => true,
+                    (2,"CONT"|"CONC") if matches!(parent,"NAME"|"ADDR"|"NOTE"|"PHON"|"EMAIL"|"FAX"|"WWW") => true,
+                    (3,"CONT"|"CONC") if parent == "ADDR" => true,
+                    _ => false,
+                };
+                if !allowed { return Err(KinforgeError::ImportExport(format!("Unsupported repository field {}",tag))); }
+                if matches!(tag,"CONT"|"CONC") { continue; }
+                if tag == "NOTE" && extract_xref(line.value.as_deref()).is_some() {
+                    return Err(KinforgeError::ImportExport("Nested shared repository NOTE not supported".into()));
+                }
+                let value = multiline_value(&rec.lines,i);
+                if tag=="NAME" {
+                    if name.replace(value).is_some() { return Err(KinforgeError::ImportExport("Repeated repository NAME".into())); }
+                } else { fields.push(format!("{tag}: {value}")); }
+            }
+            let mut value=name.filter(|n| !n.trim().is_empty()).ok_or_else(|| KinforgeError::ImportExport("Repository NAME is required".into()))?;
+            for field in fields { value.push('\n'); value.push_str(&field); }
+            repositories.insert(rec.xref_id.clone(),value);
+        } else if rec.root_value.as_deref().is_some_and(|s| !s.is_empty()) {
+            return Err(KinforgeError::ImportExport(format!("Unsupported root value for {}",rec.tag)));
+        }
+    }
+    let mut used=HashSet::new();
+    for rec in records.iter_mut().filter(|r| !matches!(r.tag.as_str(),"NOTE"|"REPO")) {
+        let mut resolved=Vec::new();
+        let mut i=0;
+        while i<rec.lines.len() {
+            let line=&rec.lines[i];
+            if let Some(id)=extract_xref(line.value.as_deref()).filter(|_| matches!(line.tag.as_str(),"NOTE"|"REPO")) {
+                let end=rec.lines.iter().enumerate().skip(i+1).find(|(_,l)| l.level<=line.level).map(|(j,_)|j).unwrap_or(rec.lines.len());
+                let value=if line.tag=="NOTE" {
+                    if end!=i+1 { return Err(KinforgeError::ImportExport("Unsupported subfields on shared NOTE pointer".into())); }
+                    notes.get(&id).cloned().ok_or_else(|| KinforgeError::ImportExport(format!("Unresolved shared NOTE {id}")))?
+                } else {
+                    let mut value=repositories.get(&id).cloned().ok_or_else(|| KinforgeError::ImportExport(format!("Unresolved REPO {id}")))?;
+                    let mut previous_call_number=false;
+                    for (j,sub) in rec.lines.iter().enumerate().take(end).skip(i+1) {
+                        let offset=sub.level-line.level;
+                        match (offset,sub.tag.as_str()) {
+                            (1,"CALN") => { value.push_str("\nCALN: "); value.push_str(&multiline_value(&rec.lines,j)); previous_call_number=true; }
+                            (2,"MEDI") if previous_call_number => { value.push_str("\nMEDI: "); value.push_str(&multiline_value(&rec.lines,j)); }
+                            (2,"CONT"|"CONC") if previous_call_number => {}
+                            _ => return Err(KinforgeError::ImportExport(format!("Unsupported source repository field {}",sub.tag))),
+                        }
+                    }
+                    // Internal multiline_value decodes GEDCOM escapes.
+                    value.replace('@',"@@")
+                };
+                used.insert(id);
+                resolved.push(GedcomLine { level:line.level, tag:line.tag.clone(), value:Some(value) });
+                i=end;
+            } else {
+                resolved.push(line.clone());
+                i+=1;
+            }
+        }
+        rec.lines=resolved;
+    }
+    for id in notes.keys().chain(repositories.keys()) {
+        if !used.contains(id) { return Err(KinforgeError::ImportExport(format!("Unreferenced shared GEDCOM record {id}; retain original file"))); }
+    }
+    records.retain(|r| !matches!(r.tag.as_str(),"NOTE"|"REPO"));
+    Ok(records)
+}
+
 fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportStats> {
-    let records = parse_top_level(content)?;
+    let records = resolve_shared_records(parse_top_level(content)?)?;
     validate_record_fields(&records)?;
     let mut stats = ImportStats::default();
 
@@ -170,6 +260,7 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
                 let end = rec.lines.iter().enumerate().skip(i + 1).find(|(_, l)| l.level <= 1).map(|(j, _)| j).unwrap_or(rec.lines.len());
                 let kind = gedcom_tag_to_event_type(&line.tag).ok_or_else(|| KinforgeError::ImportExport("Unsupported family event".into()))?;
                 let mut pending = parse_event_sublines(kind, person.clone(), &rec.lines[i + 1..end])?;
+                pending.event.description = event_description(&rec.lines,i);
                 pending.event.partner_id = Some(partner.clone());
                 events.push(pending);
             }
@@ -194,6 +285,7 @@ struct GedcomRecord {
     xref_id: String,
     /// Tag, e.g. "INDI", "FAM", "SOUR"
     tag: String,
+    root_value: Option<String>,
     /// All lines belonging to this record (level ≥ 0)
     lines: Vec<GedcomLine>,
 }
@@ -256,6 +348,7 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
             current = Some(GedcomRecord {
                 xref_id: xref,
                 tag,
+                root_value: gl.value,
                 lines: Vec::new(),
             });
         } else if current.is_none() && records.is_empty() {
@@ -482,7 +575,8 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
                             sub_end += 1;
                         }
                         let sub = &rec.lines[sub_start..sub_end];
-                        let pe = parse_event_sublines(etype, person.id.clone(), sub)?;
+                        let mut pe = parse_event_sublines(etype, person.id.clone(), sub)?;
+                        pe.event.description = event_description(&rec.lines,i);
                         events.push(pe);
                         i = sub_end;
                         continue;
@@ -493,6 +587,11 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
         i += 1;
     }
     Ok((person, events))
+}
+
+fn event_description(lines: &[GedcomLine], index: usize) -> Option<String> {
+    let value = multiline_value(lines,index);
+    if value.is_empty() { None } else { Some(value) }
 }
 
 fn parse_event_sublines(
@@ -788,6 +887,7 @@ fn resolve_adoptions(records: &[GedcomRecord], people: &HashMap<String, PersonId
             let end = rec.lines.iter().enumerate().skip(i+1).find(|(_,l)| l.level <= 1).map(|(j,_)| j).unwrap_or(rec.lines.len());
             let sub = &rec.lines[i+1..end];
             let mut pending = parse_event_sublines(EventType::Adoption, child.clone(), sub)?;
+            pending.event.description = event_description(&rec.lines,i);
             let links: Vec<_> = sub.iter().enumerate().filter(|(_,l)| l.level == 2 && l.tag == "FAMC").collect();
             if links.len() > 1 { return Err(KinforgeError::ImportExport("Adoption contains multiple family pointers".into())); }
             if let Some((j, link)) = links.first() {
@@ -957,6 +1057,65 @@ mod safety_tests {
     use super::*;
 
     #[test]
+    fn shared_notes_repositories_and_attribute_values_survive_round_trip() {
+        let data=concat!("0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR UTF-8\n",
+            "0 @I1@ INDI\n1 NAME Johann /Meyer/\n1 NOTE @N1@\n",
+            "1 OCCU Carpenter @@ guild\n2 CONC  member\n2 DATE 1837\n2 NOTE @N1@\n2 SOUR @S1@\n3 PAGE 42\n3 NOTE @N1@\n",
+            "1 EVEN Estate inventory\n2 TYPE Probate\n2 DATE 1840\n",
+            "0 @S1@ SOUR\n1 TITL Register\n1 REPO @R1@\n2 CALN L 10 Nr. 2257\n3 MEDI book\n1 NOTE @N1@\n",
+            "0 @R1@ REPO\n1 NAME Archives\n1 ADDR Main Street\n2 CITY Kork\n2 CTRY Germany\n1 WWW https://example.invalid\n",
+            "0 @N1@ NOTE First @@ transcription\n1 CONT   second line\n0 TRLR\n");
+        let db=Database::open_in_memory().unwrap();
+        import_gedcom(data,&db).unwrap();
+        let check=|db:&Database| {
+            let expected_note=Some("First @ transcription\n  second line");
+            assert_eq!(db.list_people().unwrap()[0].notes.as_deref(),expected_note);
+            let events=db.list_all_events().unwrap();
+            let occ=events.iter().find(|e|e.event_type==EventType::Occupation).unwrap();
+            assert_eq!(occ.description.as_deref(),Some("Carpenter @ guild member"));
+            assert_eq!(occ.notes.as_deref(),expected_note);
+            let custom=events.iter().find(|e|e.event_type==EventType::Other("Probate".into())).unwrap();
+            assert_eq!(custom.description.as_deref(),Some("Estate inventory"));
+            let sources=db.list_sources().unwrap();
+            assert_eq!(sources[0].repository.as_deref(),Some("Archives\nADDR: Main Street\nCITY: Kork\nCTRY: Germany\nWWW: https://example.invalid\nCALN: L 10 Nr. 2257\nMEDI: book"));
+            assert_eq!(sources[0].notes.as_deref(),expected_note);
+            let citations=db.list_citations_for_event(&occ.id).unwrap();
+            assert_eq!(citations[0].notes.as_deref(),expected_note);
+            assert_eq!(citations[0].page.as_deref(),Some("42"));
+        };
+        check(&db);
+        let mut gedcom=Vec::new();
+        super::super::export_gedcom(&db,&mut gedcom).unwrap();
+        let restored=Database::open_in_memory().unwrap();
+        import_gedcom(std::str::from_utf8(&gedcom).unwrap(),&restored).unwrap();
+        check(&restored);
+        let mut archive=Vec::new();
+        crate::export_json(&db,&mut archive).unwrap();
+        assert!(std::str::from_utf8(&archive).unwrap().contains("1.4.0"));
+        let restored=Database::open_in_memory().unwrap();
+        crate::import_json(&restored,&mut archive.as_slice()).unwrap();
+        check(&restored);
+    }
+
+    #[test]
+    fn shared_record_resolution_errors_leave_existing_records_intact() {
+        for data in [
+            "0 HEAD\n0 @I1@ INDI\n1 NOTE @N1@\n0 @N1@ NOTE text\n1 SOUR @S1@\n0 TRLR\n",
+            "0 HEAD\n0 @S1@ SOUR\n1 REPO @MISSING@\n0 TRLR\n",
+            "0 HEAD\n0 @S1@ SOUR\n1 REPO @R1@\n0 @R1@ REPO\n1 NAME Archive\n1 OBJE @O1@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 NOTE @N1@\n0 @N1@ NOTE text\n0 @N1@ REPO\n1 NAME Archive\n0 TRLR\n",
+            "0 HEAD\n0 @N1@ NOTE Unreferenced text\n0 TRLR\n",
+        ] {
+            let db=Database::open_in_memory().unwrap();
+            let existing=Person::new(Sex::Unknown);
+            db.insert_person(&existing).unwrap();
+            assert!(import_gedcom(data,&db).is_err(),"{data}");
+            assert_eq!(db.list_people().unwrap(),vec![existing]);
+            assert!(db.list_sources().unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn custom_events_and_extended_relationships_round_trip_without_losing_notes() {
         let db = Database::open_in_memory().unwrap();
         let a = Person::new(Sex::Male);
@@ -1021,7 +1180,7 @@ mod safety_tests {
             "0 HEAD\n0 @I1@ INDI\n1 BIRT\n2 SOUR @S1@\n3 DATA\n4 DATE 1837\n0 @S1@ SOUR\n1 TITL Archive\n0 TRLR\n",
             "0 HEAD\n0 @I1@ INDI\n1 OBJE @O1@\n0 TRLR\n",
             "0 HEAD\n0 @N1@ NOTE Transcription\n0 TRLR\n",
-            "0 HEAD\n0 @I1@ INDI\n1 OCCU Carpenter\n0 TRLR\n",
+
             "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n2 GIVN First\n2 GIVN Second\n0 TRLR\n",
             "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n2 TYPE UnrepresentedType\n0 TRLR\n",
             "0 HEAD\n0 @I1@ INDI\n1 BIRT\n2 SOUR @S1@\n3 PAGE 1\n3 PAGE 2\n0 @S1@ SOUR\n1 TITL Archive\n0 TRLR\n",

@@ -20,6 +20,9 @@ pub struct Event {
     pub date: Option<EventDate>,
     pub place_id: Option<PlaceId>,
     pub notes: Option<String>,
+    /// Original attribute value or event description, independent of notes and type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 impl Event {
@@ -33,6 +36,7 @@ impl Event {
             date: None,
             place_id: None,
             notes: None,
+            description: None,
         }
     }
 }
