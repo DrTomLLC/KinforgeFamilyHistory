@@ -2693,3 +2693,41 @@ fn backup_policy_probe_preserves_existing_copies_and_rejects_overlap(){
     assert!(a.prepare_backup(false).unwrap().is_none());
     p.automatic_backup_minutes=3;assert!(!a.apply_backup_policy(&p));assert!(a.prepare_backup(false).unwrap().is_none());
 }
+
+#[test]
+fn event_edits_and_reviewed_merges_preserve_all_adoption_participants() {
+    let a=app();
+    let child=a.add_person(Some("Child"),None,Sex::Unknown,None).unwrap();
+    let first=a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
+    let second=a.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
+    let duplicate=a.add_person(Some("Duplicate"),None,Sex::Unknown,None).unwrap();
+    let mut event=kinforge_core::models::Event::new(EventType::Adoption,child.id.clone());
+    event.partner_id=Some(first.id.clone());
+    event.additional_parent_id=Some(second.id.clone());
+    a.database().insert_event(&event).unwrap();
+    for altered in [
+        {let mut e=event.clone();e.person_id=duplicate.id.clone();e},
+        {let mut e=event.clone();e.partner_id=Some(duplicate.id.clone());e},
+        {let mut e=event.clone();e.additional_parent_id=Some(duplicate.id.clone());e},
+        {let mut e=event.clone();e.additional_parent_id=None;e}
+    ] {
+        assert!(a.update_event(altered).is_err());
+        assert_eq!(a.get_event(&event.id).unwrap(),event);
+    }
+    for (source,target) in [(&child.id,&second.id),(&first.id,&second.id),(&second.id,&first.id)] {
+        let review=a.review_person_merge(source,target).unwrap();
+        assert!(review.blockers.iter().any(|s|s.contains("same joint event")));
+        assert!(a.commit_person_merge(&review).is_err());
+        assert_eq!(a.get_event(&event.id).unwrap(),event);
+    }
+    event.description=Some("Reviewed adoption".into());
+    a.update_event(event.clone()).unwrap();
+    assert_eq!(a.get_event(&event.id).unwrap(),event);
+    let review=a.review_person_merge(&second.id,&duplicate.id).unwrap();
+    assert!(review.blockers.is_empty());
+    a.commit_person_merge(&review).unwrap();
+    event.additional_parent_id=Some(duplicate.id.clone());
+    assert_eq!(a.get_event(&event.id).unwrap(),event);
+    assert_eq!(a.list_events_for_person(&duplicate.id).unwrap(),vec![event]);
+    assert_eq!(a.list_people().unwrap().len(),3);
+}

@@ -443,12 +443,17 @@ impl Database {
 
     pub fn update_event(&self, event: &Event) -> KinforgeResult<()> {
         kinforge_core::validation::validate_event(event)?;
+        let original = self.get_event(&event.id)?;
+        if original.person_id != event.person_id || original.partner_id != event.partner_id || original.additional_parent_id != event.additional_parent_id {
+            return Err(kinforge_core::KinforgeError::Validation("Event participants cannot be changed by an ordinary edit; use reviewed person reassignment".into()));
+        }
         let (date_kind, date_val, date_val2) = decompose_date(&event.date);
         let affected = self
             .conn
             .execute(
                 "UPDATE events SET event_type = ?2, date_kind = ?3, date_value = ?4,
-                 date_value2 = ?5, place_id = ?6, notes = ?7, partner_id = ?8, additional_parent_id = ?9, description = ?10 WHERE id = ?1",
+                 date_value2 = ?5, place_id = ?6, notes = ?7, description = ?10 WHERE id = ?1
+                 AND person_id = ?11 AND partner_id IS ?8 AND additional_parent_id IS ?9",
                 params![
                     event.id.as_str(),
                     event.event_type.to_string(),
@@ -460,6 +465,7 @@ impl Database {
                     event.partner_id.as_ref().map(|p| p.as_str()),
                     event.additional_parent_id.as_ref().map(|p| p.as_str()),
                     event.description,
+                    event.person_id.as_str(),
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;

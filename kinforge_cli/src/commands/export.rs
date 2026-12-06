@@ -3,7 +3,7 @@ use clap::Subcommand;
 use colored::Colorize;
 use kinforge_app::Application;
 use kinforge_core::models::{EventDate, EventType, RelationshipType};
-use kinforge_import_export::{export_gedcom_file, export_json_file};
+use kinforge_import_export::{export_gedcom_file_report, export_json_file};
 use kinforge_reports::html_export;
 use std::io::{BufWriter, Write};
 
@@ -54,7 +54,8 @@ pub enum ExportCommands {
 pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
     match cmd {
         ExportCommands::Gedcom { output } => {
-            export_gedcom_file(app.database(), std::path::Path::new(&output))?;
+            let coverage = export_gedcom_file_report(app.database(), std::path::Path::new(&output))?;
+            eprintln!("{coverage}");
             println!(
                 "{} {}",
                 "Exported GEDCOM \u{2192}".green().bold(),

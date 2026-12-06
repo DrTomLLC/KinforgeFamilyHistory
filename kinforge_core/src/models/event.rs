@@ -11,7 +11,7 @@ pub struct Event {
     pub id: EventId,
     pub event_type: EventType,
     pub person_id: PersonId,
-    /// Second participant in a documented joint marriage or divorce event.
+    /// Other participant in a joint marriage/divorce event, or first identified adoptive parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partner_id: Option<PersonId>,
     /// Second identified adoptive parent when the adoption involves both parents.

@@ -8,7 +8,7 @@ use eframe::egui;
 use kinforge_app::{Application, BackupReceipt, BackupRequest, NotesMatch};
 use kinforge_config::Config;
 use kinforge_core::models::*;
-use kinforge_import_export::export_gedcom_file;
+use kinforge_import_export::export_gedcom_file_report;
 use kinforge_reports::{
     ancestor_report, descendant_report, family_group_sheet, individual_report, people_list_report,
 };
@@ -2022,6 +2022,7 @@ impl KinforgeApp {
             // Export
             ui.group(|ui| {
                 ui.label(egui::RichText::new("Export GEDCOM (.ged)").strong());
+                ui.label("For sharing genealogy, not backup. Media, original documents, research tasks, evidence claims and some place metadata are not included. Keep a native backup.");
                 ui.add_space(4.0);
                 egui::Grid::new("export_grid")
                     .num_columns(2)
@@ -2081,8 +2082,8 @@ impl KinforgeApp {
     fn do_export_gedcom(&mut self) {
         let path = self.export_path_str.trim().to_string();
         if let Some(app) = &self.app {
-            match export_gedcom_file(app.database(), std::path::Path::new(&path)) {
-                Ok(()) => self.ie_status = format!("Exported GEDCOM to {}", path),
+            match export_gedcom_file_report(app.database(), std::path::Path::new(&path)) {
+                Ok(coverage) => self.ie_status = format!("Exported GEDCOM to {}. {}", path, coverage),
                 Err(e) => self.ie_status = format!("Export error: {}", e),
             }
         }
