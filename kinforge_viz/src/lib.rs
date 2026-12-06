@@ -59,9 +59,7 @@ fn render_ancestor_node(
         let rels = db.list_relationships_for_person(person_id)?;
         let mut parents: Vec<&PersonId> = rels
             .iter()
-            .filter(|r| {
-                r.rel_type == RelationshipType::ParentChild && r.person2_id == *person_id
-            })
+            .filter(|r| r.rel_type == RelationshipType::ParentChild && r.person2_id == *person_id)
             .map(|r| &r.person1_id)
             .collect();
 
@@ -216,7 +214,9 @@ fn year_from_date(date: &EventDate) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kinforge_core::models::{NameType, Person, PersonName, Relationship, RelationshipType, Sex};
+    use kinforge_core::models::{
+        NameType, Person, PersonName, Relationship, RelationshipType, Sex,
+    };
     use kinforge_storage::Database;
 
     fn make_person(db: &Database, given: &str, surname: &str, sex: Sex) -> Person {
@@ -237,7 +237,11 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let parent = make_person(&db, "Adam", "Jones", Sex::Male);
         let child = make_person(&db, "Beth", "Jones", Sex::Female);
-        let rel = Relationship::new(RelationshipType::ParentChild, parent.id.clone(), child.id.clone());
+        let rel = Relationship::new(
+            RelationshipType::ParentChild,
+            parent.id.clone(),
+            child.id.clone(),
+        );
         db.insert_relationship(&rel).unwrap();
 
         let tree = ascii_family_tree(&db, &parent.id, 2).unwrap();
@@ -253,8 +257,16 @@ mod tests {
         let father = make_person(&db, "Henry", "Smith", Sex::Male);
         let subject = make_person(&db, "John", "Smith", Sex::Male);
 
-        let r1 = Relationship::new(RelationshipType::ParentChild, grandpa.id.clone(), father.id.clone());
-        let r2 = Relationship::new(RelationshipType::ParentChild, father.id.clone(), subject.id.clone());
+        let r1 = Relationship::new(
+            RelationshipType::ParentChild,
+            grandpa.id.clone(),
+            father.id.clone(),
+        );
+        let r2 = Relationship::new(
+            RelationshipType::ParentChild,
+            father.id.clone(),
+            subject.id.clone(),
+        );
         db.insert_relationship(&r1).unwrap();
         db.insert_relationship(&r2).unwrap();
 

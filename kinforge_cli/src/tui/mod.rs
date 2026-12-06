@@ -34,10 +34,7 @@ pub fn handle(app: &Application) -> Result<()> {
     run(&mut terminal, app)
 }
 
-fn run(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    app: &Application,
-) -> Result<()> {
+fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &Application) -> Result<()> {
     let mut state = state::TuiState::new(app)?;
 
     loop {
@@ -50,18 +47,25 @@ fn run(
 
                     events::Action::OpenPersonDetail(pid) => {
                         let evts = app.list_events_for_person(&pid).unwrap_or_default();
-                        state.detail_event_places = evts.iter()
-                            .map(|e| e.place_id.as_ref()
-                                .and_then(|pid| app.get_place(pid).ok())
-                                .map(|pl| pl.name))
+                        state.detail_event_places = evts
+                            .iter()
+                            .map(|e| {
+                                e.place_id
+                                    .as_ref()
+                                    .and_then(|pid| app.get_place(pid).ok())
+                                    .map(|pl| pl.name)
+                            })
                             .collect();
                         state.detail_events = evts;
-                        state.detail_rel_rows =
-                            build_person_rel_rows(app, &pid, &state.people);
-                        state.detail_notes = app.get_person(&pid).ok()
+                        state.detail_rel_rows = build_person_rel_rows(app, &pid, &state.people);
+                        state.detail_notes = app
+                            .get_person(&pid)
+                            .ok()
                             .and_then(|p| p.notes.filter(|n| !n.is_empty()));
-                        state.detail_media_count =
-                            app.list_media_for_person(&pid).map(|v| v.len()).unwrap_or(0);
+                        state.detail_media_count = app
+                            .list_media_for_person(&pid)
+                            .map(|v| v.len())
+                            .unwrap_or(0);
                         state.detail_person_id = Some(pid);
                         state.detail_open = true;
                         state.detail_scroll = 0;
@@ -69,8 +73,7 @@ fn run(
                     }
 
                     events::Action::OpenSourceDetail(sid) => {
-                        state.source_detail_citations =
-                            build_source_citation_rows(app, &sid);
+                        state.source_detail_citations = build_source_citation_rows(app, &sid);
                         state.source_detail_open = true;
                         state.source_detail_scroll = 0;
                     }
@@ -105,21 +108,50 @@ fn run(
                     }
 
                     events::Action::CreatePerson(given, surname, sex) => {
-                        let g = if given.is_empty() { None } else { Some(given.as_str()) };
-                        let s = if surname.is_empty() { None } else { Some(surname.as_str()) };
+                        let g = if given.is_empty() {
+                            None
+                        } else {
+                            Some(given.as_str())
+                        };
+                        let s = if surname.is_empty() {
+                            None
+                        } else {
+                            Some(surname.as_str())
+                        };
                         let _ = app.add_person(g, s, sex, None);
                         state.reload_people(app);
                     }
 
                     events::Action::EditPerson(pid, given, surname) => {
-                        let g = if given.is_empty() { None } else { Some(Some(given.clone())) };
-                        let s = if surname.is_empty() { None } else { Some(Some(surname.clone())) };
+                        let g = if given.is_empty() {
+                            None
+                        } else {
+                            Some(Some(given.clone()))
+                        };
+                        let s = if surname.is_empty() {
+                            None
+                        } else {
+                            Some(Some(surname.clone()))
+                        };
                         if let Ok(p) = app.get_person(&pid) {
                             if p.names.is_empty() {
                                 // No names yet — add one
-                                let gv = if given.is_empty() { None } else { Some(given.as_str()) };
-                                let sv = if surname.is_empty() { None } else { Some(surname.as_str()) };
-                                let _ = app.add_name_to_person(&pid, gv, sv, kinforge_core::models::NameType::Birth);
+                                let gv = if given.is_empty() {
+                                    None
+                                } else {
+                                    Some(given.as_str())
+                                };
+                                let sv = if surname.is_empty() {
+                                    None
+                                } else {
+                                    Some(surname.as_str())
+                                };
+                                let _ = app.add_name_to_person(
+                                    &pid,
+                                    gv,
+                                    sv,
+                                    kinforge_core::models::NameType::Birth,
+                                );
                             } else {
                                 // Edit primary (index 0)
                                 let _ = app.update_name_on_person(&pid, 0, g, s, None);
@@ -129,7 +161,11 @@ fn run(
                     }
 
                     events::Action::CreateSource(title, author) => {
-                        let a = if author.is_empty() { None } else { Some(author.as_str()) };
+                        let a = if author.is_empty() {
+                            None
+                        } else {
+                            Some(author.as_str())
+                        };
                         let _ = app.add_source(&title, a, None, None, None, None);
                         state.reload_sources(app);
                     }
@@ -152,13 +188,16 @@ fn run(
                         }
                         state.reload_sources(app);
                         // clamp selection
-                        if state.sources_selected > 0 && state.sources_selected >= state.sources.len() {
+                        if state.sources_selected > 0
+                            && state.sources_selected >= state.sources.len()
+                        {
                             state.sources_selected = state.sources.len().saturating_sub(1);
                         }
                     }
 
                     events::Action::CreateEvent(pid, type_name, date_str, place_str) => {
-                        let event_type: EventType = type_name.parse().unwrap_or(EventType::Other(type_name));
+                        let event_type: EventType =
+                            type_name.parse().unwrap_or(EventType::Other(type_name));
                         let date = if date_str.is_empty() {
                             None
                         } else {
@@ -166,14 +205,22 @@ fn run(
                                 .ok()
                                 .map(EventDate::Exact)
                         };
-                        let place = if place_str.is_empty() { None } else { Some(place_str.as_str()) };
+                        let place = if place_str.is_empty() {
+                            None
+                        } else {
+                            Some(place_str.as_str())
+                        };
                         let _ = app.add_event(pid.clone(), event_type, date, place, None);
                         // Refresh detail panel and stats
                         let evts = app.list_events_for_person(&pid).unwrap_or_default();
-                        state.detail_event_places = evts.iter()
-                            .map(|e| e.place_id.as_ref()
-                                .and_then(|plid| app.get_place(plid).ok())
-                                .map(|pl| pl.name))
+                        state.detail_event_places = evts
+                            .iter()
+                            .map(|e| {
+                                e.place_id
+                                    .as_ref()
+                                    .and_then(|plid| app.get_place(plid).ok())
+                                    .map(|pl| pl.name)
+                            })
                             .collect();
                         state.detail_events = evts;
                         state.reload_top_places(app);
@@ -181,9 +228,9 @@ fn run(
 
                     events::Action::EditEvent(eid, type_name, date_str, place_str) => {
                         if let Ok(mut event) = app.get_event(&eid) {
-                            event.event_type = type_name.parse().unwrap_or(
-                                kinforge_core::models::EventType::Other(type_name)
-                            );
+                            event.event_type = type_name
+                                .parse()
+                                .unwrap_or(kinforge_core::models::EventType::Other(type_name));
                             event.date = if date_str.is_empty() {
                                 None
                             } else {
@@ -202,13 +249,18 @@ fn run(
                             // Refresh detail panel events
                             if let Some(ref pid) = state.detail_person_id.clone() {
                                 let evts = app.list_events_for_person(pid).unwrap_or_default();
-                                state.detail_event_places = evts.iter()
-                                    .map(|e| e.place_id.as_ref()
-                                        .and_then(|plid| app.get_place(plid).ok())
-                                        .map(|pl| pl.name))
+                                state.detail_event_places = evts
+                                    .iter()
+                                    .map(|e| {
+                                        e.place_id
+                                            .as_ref()
+                                            .and_then(|plid| app.get_place(plid).ok())
+                                            .map(|pl| pl.name)
+                                    })
                                     .collect();
                                 state.detail_events = evts;
-                                state.detail_event_cursor = state.detail_event_cursor
+                                state.detail_event_cursor = state
+                                    .detail_event_cursor
                                     .min(state.detail_events.len().saturating_sub(1));
                             }
                             state.reload_people(app);
@@ -220,13 +272,18 @@ fn run(
                         // Refresh detail panel events
                         if let Some(ref pid) = state.detail_person_id.clone() {
                             let evts = app.list_events_for_person(pid).unwrap_or_default();
-                            state.detail_event_places = evts.iter()
-                                .map(|e| e.place_id.as_ref()
-                                    .and_then(|plid| app.get_place(plid).ok())
-                                    .map(|pl| pl.name))
+                            state.detail_event_places = evts
+                                .iter()
+                                .map(|e| {
+                                    e.place_id
+                                        .as_ref()
+                                        .and_then(|plid| app.get_place(plid).ok())
+                                        .map(|pl| pl.name)
+                                })
                                 .collect();
                             state.detail_events = evts;
-                            state.detail_event_cursor = state.detail_event_cursor
+                            state.detail_event_cursor = state
+                                .detail_event_cursor
                                 .min(state.detail_events.len().saturating_sub(1));
                         }
                         state.reload_people(app);
@@ -246,23 +303,33 @@ fn run(
                     events::Action::EditSource(sid, title, author, year) => {
                         if let Ok(mut source) = app.get_source(&sid) {
                             source.title = title;
-                            source.author = if author.is_empty() { None } else { Some(author) };
+                            source.author = if author.is_empty() {
+                                None
+                            } else {
+                                Some(author)
+                            };
                             source.year = year;
                             let _ = app.update_source(source);
                             state.reload_sources(app);
                             if state.sources_selected >= state.filtered_sources.len() {
-                                state.sources_selected = state.filtered_sources.len().saturating_sub(1);
+                                state.sources_selected =
+                                    state.filtered_sources.len().saturating_sub(1);
                             }
                         }
                     }
 
                     events::Action::UpdatePersonNotes(pid, notes) => {
                         if let Ok(mut person) = app.get_person(&pid) {
-                            person.notes = if notes.is_empty() { None } else { Some(notes.clone()) };
+                            person.notes = if notes.is_empty() {
+                                None
+                            } else {
+                                Some(notes.clone())
+                            };
                             let _ = app.update_person(person);
                             // Refresh detail panel notes if this person is open
                             if state.detail_person_id.as_ref() == Some(&pid) {
-                                state.detail_notes = if notes.is_empty() { None } else { Some(notes) };
+                                state.detail_notes =
+                                    if notes.is_empty() { None } else { Some(notes) };
                             }
                         }
                     }
@@ -278,9 +345,9 @@ fn run(
                     events::Action::DeleteRelationship(rid) => {
                         let _ = app.delete_relationship(&rid);
                         if let Some(ref pid) = state.detail_person_id.clone() {
-                            state.detail_rel_rows =
-                                build_person_rel_rows(app, pid, &state.people);
-                            state.detail_rel_cursor = state.detail_rel_cursor
+                            state.detail_rel_rows = build_person_rel_rows(app, pid, &state.people);
+                            state.detail_rel_cursor = state
+                                .detail_rel_cursor
                                 .min(state.detail_rel_rows.len().saturating_sub(1));
                         }
                     }
@@ -304,7 +371,11 @@ fn run(
                     }
 
                     events::Action::AddCitation(eid, sid, page) => {
-                        let page_opt = if page.is_empty() { None } else { Some(page.as_str()) };
+                        let page_opt = if page.is_empty() {
+                            None
+                        } else {
+                            Some(page.as_str())
+                        };
                         let _ = app.add_citation(
                             sid.clone(),
                             eid,
@@ -350,7 +421,11 @@ fn build_person_rel_rows(
     rels.into_iter()
         .map(|rel| {
             let is_person1 = &rel.person1_id == focused_pid;
-            let other_id = if is_person1 { &rel.person2_id } else { &rel.person1_id };
+            let other_id = if is_person1 {
+                &rel.person2_id
+            } else {
+                &rel.person1_id
+            };
 
             let other_name = people_cache
                 .iter()
@@ -383,9 +458,7 @@ fn build_source_citation_rows(
     app: &Application,
     source_id: &kinforge_core::models::SourceId,
 ) -> Vec<(String, String)> {
-    let citations = app
-        .list_citations_for_source(source_id)
-        .unwrap_or_default();
+    let citations = app.list_citations_for_source(source_id).unwrap_or_default();
 
     citations
         .into_iter()
@@ -411,40 +484,55 @@ fn build_source_citation_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::{KeyCode,KeyEvent,KeyEventKind,KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use kinforge_core::models::Sex;
     use ratatui::backend::TestBackend;
 
     #[test]
     fn upgraded_terminal_backend_renders_and_navigates_all_tabs() {
-        let app=Application::open_in_memory().unwrap();
-        app.add_person(Some("Synthetic"),Some("Ancestor"),Sex::Unknown,None).unwrap();
-        app.add_source("Synthetic Register",None,None,None,None,None).unwrap();
-        let mut state=state::TuiState::new(&app).unwrap();
-        let mut terminal=Terminal::new(TestBackend::new(120,40)).unwrap();
-        let render=|terminal:&mut Terminal<TestBackend>,state:&state::TuiState| {
-            terminal.draw(|frame|ui::draw(frame,state)).unwrap();
-            terminal.backend().buffer().content().iter().map(|cell|cell.symbol()).collect::<String>()
+        let app = Application::open_in_memory().unwrap();
+        app.add_person(Some("Synthetic"), Some("Ancestor"), Sex::Unknown, None)
+            .unwrap();
+        app.add_source("Synthetic Register", None, None, None, None, None)
+            .unwrap();
+        let mut state = state::TuiState::new(&app).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let render = |terminal: &mut Terminal<TestBackend>, state: &state::TuiState| {
+            terminal.draw(|frame| ui::draw(frame, state)).unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
         };
-        let text=render(&mut terminal,&state);
+        let text = render(&mut terminal, &state);
         assert!(text.contains("Kinforge Family History"));
         assert!(text.contains("Synthetic Ancestor"));
-        let key=|code|KeyEvent::new(code,KeyModifiers::NONE);
-        let next=|state:&mut state::TuiState|events::handle_key(state,key(KeyCode::Tab));
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let next = |state: &mut state::TuiState| events::handle_key(state, key(KeyCode::Tab));
         next(&mut state);
-        assert!(state.active_tab==state::Tab::Tasks);
-        assert!(render(&mut terminal,&state).contains("Tasks"));
+        assert!(state.active_tab == state::Tab::Tasks);
+        assert!(render(&mut terminal, &state).contains("Tasks"));
         next(&mut state);
-        assert!(state.active_tab==state::Tab::Sources);
-        assert!(render(&mut terminal,&state).contains("Synthetic Register"));
+        assert!(state.active_tab == state::Tab::Sources);
+        assert!(render(&mut terminal, &state).contains("Synthetic Register"));
         next(&mut state);
-        assert!(state.active_tab==state::Tab::Stats);
-        assert!(render(&mut terminal,&state).contains("People"));
-        let release=KeyEvent::new_with_kind(KeyCode::Tab,KeyModifiers::NONE,KeyEventKind::Release);
-        assert!(matches!(events::handle_key(&mut state,release),events::Action::None));
-        assert!(state.active_tab==state::Tab::Stats);
+        assert!(state.active_tab == state::Tab::Stats);
+        assert!(render(&mut terminal, &state).contains("People"));
+        let release =
+            KeyEvent::new_with_kind(KeyCode::Tab, KeyModifiers::NONE, KeyEventKind::Release);
+        assert!(matches!(
+            events::handle_key(&mut state, release),
+            events::Action::None
+        ));
+        assert!(state.active_tab == state::Tab::Stats);
         next(&mut state);
-        assert!(state.active_tab==state::Tab::People);
-        assert!(matches!(events::handle_key(&mut state,key(KeyCode::Char('q'))),events::Action::Quit));
+        assert!(state.active_tab == state::Tab::People);
+        assert!(matches!(
+            events::handle_key(&mut state, key(KeyCode::Char('q'))),
+            events::Action::Quit
+        ));
     }
 }

@@ -86,9 +86,7 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
                         .parent_id
                         .as_ref()
                         .and_then(|pid| app.get_place(pid).ok())
-                        .map(|parent| {
-                            format!(" {}", format!("in: {}", parent.name).bright_black())
-                        })
+                        .map(|parent| format!(" {}", format!("in: {}", parent.name).bright_black()))
                         .unwrap_or_default();
                     println!(
                         "  {} {}{}{}",
@@ -187,18 +185,17 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
                 place.parent_id = Some(app.resolve_place_id(p)?);
             }
             app.update_place(place)?;
-            println!(
-                "{} {}",
-                "Updated:".green().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Updated:".green().bold(), id.bright_black());
         }
 
         PlaceCommands::Children { id } => {
             let pid = app.resolve_place_id(&id)?;
             let parent = app.get_place(&pid)?;
             let all = app.list_places()?;
-            let children: Vec<_> = all.iter().filter(|p| p.parent_id.as_ref() == Some(&pid)).collect();
+            let children: Vec<_> = all
+                .iter()
+                .filter(|p| p.parent_id.as_ref() == Some(&pid))
+                .collect();
             if children.is_empty() {
                 println!(
                     "{} {}",
@@ -233,11 +230,7 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
         PlaceCommands::Delete { id } => {
             let pid = app.resolve_place_id(&id)?;
             app.delete_place(&pid)?;
-            println!(
-                "{} {}",
-                "Deleted:".yellow().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Deleted:".yellow().bold(), id.bright_black());
         }
     }
     Ok(())

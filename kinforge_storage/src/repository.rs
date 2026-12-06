@@ -46,7 +46,9 @@ impl Database {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!("kf_{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let storage = |e: rusqlite::Error| KinforgeError::Storage(e.to_string());
-        self.conn.execute_batch(&format!("SAVEPOINT {name}")).map_err(storage)?;
+        self.conn
+            .execute_batch(&format!("SAVEPOINT {name}"))
+            .map_err(storage)?;
         struct Rollback<'a> {
             conn: &'a Connection,
             name: String,
@@ -56,46 +58,77 @@ impl Database {
             fn drop(&mut self) {
                 if self.active {
                     let _ = self.conn.execute_batch(&format!(
-                        "ROLLBACK TO {}; RELEASE {}", self.name, self.name
+                        "ROLLBACK TO {}; RELEASE {}",
+                        self.name, self.name
                     ));
                 }
             }
         }
-        let mut guard = Rollback { conn: &self.conn, name, active: true };
+        let mut guard = Rollback {
+            conn: &self.conn,
+            name,
+            active: true,
+        };
         let value = operation()?;
-        self.conn.execute_batch(&format!("RELEASE {}", guard.name)).map_err(storage)?;
+        self.conn
+            .execute_batch(&format!("RELEASE {}", guard.name))
+            .map_err(storage)?;
         guard.active = false;
         Ok(value)
     }
 
     /// Reserve the writer while an independent read connection snapshots
     /// the committed preimage, then commit the protected mutation atomically.
-    pub fn write_reserved<T>(&self,operation:impl FnOnce()->KinforgeResult<T>)->KinforgeResult<T>{
-        if !self.conn.is_autocommit(){
-            return Err(KinforgeError::Validation("Recovery operation requires an outer transaction".into()));
+    pub fn write_reserved<T>(
+        &self,
+        operation: impl FnOnce() -> KinforgeResult<T>,
+    ) -> KinforgeResult<T> {
+        if !self.conn.is_autocommit() {
+            return Err(KinforgeError::Validation(
+                "Recovery operation requires an outer transaction".into(),
+            ));
         }
-        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        struct Rollback<'a>(&'a Connection,bool);
-        impl Drop for Rollback<'_>{fn drop(&mut self){if self.1{let _=self.0.execute_batch("ROLLBACK");}}}
-        let mut guard=Rollback(&self.conn,true);
-        let result=operation()?;
-        self.conn.execute_batch("COMMIT").map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        guard.1=false;
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        struct Rollback<'a>(&'a Connection, bool);
+        impl Drop for Rollback<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    let _ = self.0.execute_batch("ROLLBACK");
+                }
+            }
+        }
+        let mut guard = Rollback(&self.conn, true);
+        let result = operation()?;
+        self.conn
+            .execute_batch("COMMIT")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        guard.1 = false;
         Ok(result)
     }
 
     pub fn is_file_backed(&self) -> bool {
-        self.conn.path().is_some_and(|p| !p.is_empty() && p != ":memory:")
+        self.conn
+            .path()
+            .is_some_and(|p| !p.is_empty() && p != ":memory:")
     }
 
     /// Connection-local change counter plus changes made by other connections.
     /// Never persist or compare across distinct connections.
-    pub fn change_token(&self) -> KinforgeResult<(u64,i64)> {
-        let external=self.conn.query_row("PRAGMA data_version",[],|r|r.get::<_,i64>(0))
-            .map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        let local=self.conn.query_row("SELECT total_changes()",[],|r|r.get::<_,i64>(0))
-            .map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        Ok((u64::try_from(local).map_err(|e|KinforgeError::Storage(e.to_string()))?,external))
+    pub fn change_token(&self) -> KinforgeResult<(u64, i64)> {
+        let external = self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let local = self
+            .conn
+            .query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok((
+            u64::try_from(local).map_err(|e| KinforgeError::Storage(e.to_string()))?,
+            external,
+        ))
     }
 
     /// Create a verified standalone snapshot without replacing an existing file.
@@ -200,7 +233,10 @@ impl Database {
 
         let person_id =
             PersonId::from_str(&row.0).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        let sex: Sex = row.1.parse::<Sex>().map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let sex: Sex = row
+            .1
+            .parse::<Sex>()
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let names = self.get_names_for_person(&person_id)?;
 
         Ok(Person {
@@ -224,7 +260,9 @@ impl Database {
             .query_map(params![person_id.as_str()], |row| {
                 let name_type_str: String = row.get(0)?;
                 Ok(PersonName {
-                    name_type: name_type_str.parse::<NameType>().map_err(|e| invalid_column(0, e))?,
+                    name_type: name_type_str
+                        .parse::<NameType>()
+                        .map_err(|e| invalid_column(0, e))?,
                     given: row.get(1)?,
                     surname: row.get(2)?,
                     prefix: row.get(3)?,
@@ -362,8 +400,7 @@ impl Database {
     pub fn find_citation_by_id_prefix(&self, prefix: &str) -> KinforgeResult<Citation> {
         let matches = self.ids_matching_prefix("citations", prefix)?;
         self.resolve_prefix_match("Citation", prefix, matches, |s| {
-            let cid =
-                CitationId::from_str(s).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            let cid = CitationId::from_str(s).map_err(|e| KinforgeError::Storage(e.to_string()))?;
             self.get_citation(&cid)
         })
     }
@@ -445,7 +482,10 @@ impl Database {
     pub fn update_event(&self, event: &Event) -> KinforgeResult<()> {
         kinforge_core::validation::validate_event(event)?;
         let original = self.get_event(&event.id)?;
-        if original.person_id != event.person_id || original.partner_id != event.partner_id || original.additional_parent_id != event.additional_parent_id {
+        if original.person_id != event.person_id
+            || original.partner_id != event.partner_id
+            || original.additional_parent_id != event.additional_parent_id
+        {
             return Err(kinforge_core::KinforgeError::Validation("Event participants cannot be changed by an ordinary edit; use reviewed person reassignment".into()));
         }
         let (date_kind, date_val, date_val2) = decompose_date(&event.date);
@@ -526,18 +566,24 @@ impl Database {
 
     pub fn delete_event(&self, id: &EventId) -> KinforgeResult<()> {
         self.atomic(|| {
-            self.conn.execute("DELETE FROM media_links WHERE entity_type='Event' AND entity_id=?1", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        let affected = self
-            .conn
-            .execute("DELETE FROM events WHERE id = ?1", params![id.as_str()])
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        if affected == 0 {
-            return Err(KinforgeError::NotFound {
-                entity_type: "Event".to_string(),
-                id: id.as_str(),
-            });
-        }
-        Ok(())        })
+            self.conn
+                .execute(
+                    "DELETE FROM media_links WHERE entity_type='Event' AND entity_id=?1",
+                    params![id.as_str()],
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            let affected = self
+                .conn
+                .execute("DELETE FROM events WHERE id = ?1", params![id.as_str()])
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if affected == 0 {
+                return Err(KinforgeError::NotFound {
+                    entity_type: "Event".to_string(),
+                    id: id.as_str(),
+                });
+            }
+            Ok(())
+        })
     }
 
     // ── Places ───────────────────────────────────────────────────────────────
@@ -609,7 +655,9 @@ impl Database {
                     .map_err(|e| KinforgeError::Storage(e.to_string()))?;
                 let parent_id = parent_str
                     .as_deref()
-                    .map(PlaceId::from_str).transpose().map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                    .map(PlaceId::from_str)
+                    .transpose()
+                    .map_err(|e| KinforgeError::Storage(e.to_string()))?;
                 Ok(Place {
                     id: pid,
                     name,
@@ -776,55 +824,100 @@ impl Database {
     }
 
     // ── Independent evidence claims ──────────────────────────────────────────
-    pub fn insert_claim(&self, claim:&EvidenceClaim)->KinforgeResult<()> {
+    pub fn insert_claim(&self, claim: &EvidenceClaim) -> KinforgeResult<()> {
         claim.validate()?;
-        let payload=serde_json::to_string(claim).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        self.conn.execute("INSERT INTO evidence_claims(id,person_id,source_id,payload) VALUES(?1,?2,?3,?4)",
-            params![claim.id.as_str(),claim.person_id.as_str(),claim.source_id.as_str(),payload])
+        let payload =
+            serde_json::to_string(claim).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        self.conn
+            .execute(
+                "INSERT INTO evidence_claims(id,person_id,source_id,payload) VALUES(?1,?2,?3,?4)",
+                params![
+                    claim.id.as_str(),
+                    claim.person_id.as_str(),
+                    claim.source_id.as_str(),
+                    payload
+                ],
+            )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         Ok(())
     }
 
-    pub fn update_claim(&self, claim:&EvidenceClaim)->KinforgeResult<()> {
+    pub fn update_claim(&self, claim: &EvidenceClaim) -> KinforgeResult<()> {
         claim.validate()?;
-        let payload=serde_json::to_string(claim).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        let n=self.conn.execute("UPDATE evidence_claims SET person_id=?2,source_id=?3,payload=?4 WHERE id=?1",
-            params![claim.id.as_str(),claim.person_id.as_str(),claim.source_id.as_str(),payload])
+        let payload =
+            serde_json::to_string(claim).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let n = self
+            .conn
+            .execute(
+                "UPDATE evidence_claims SET person_id=?2,source_id=?3,payload=?4 WHERE id=?1",
+                params![
+                    claim.id.as_str(),
+                    claim.person_id.as_str(),
+                    claim.source_id.as_str(),
+                    payload
+                ],
+            )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        if n==0 {return Err(KinforgeError::NotFound{entity_type:"Claim".into(),id:claim.id.as_str()});}
-        Ok(())
-    }
-
-    fn read_claim(row:&rusqlite::Row<'_>)->rusqlite::Result<EvidenceClaim> {
-        let id:String=row.get(0)?;
-        let person:String=row.get(1)?;
-        let source:String=row.get(2)?;
-        let payload:String=row.get(3)?;
-        let claim:EvidenceClaim=serde_json::from_str(&payload).map_err(|e|invalid_column(3,e))?;
-        if claim.id.as_str()!=id || claim.person_id.as_str()!=person || claim.source_id.as_str()!=source {
-            return Err(invalid_column(3,"Claim identifiers disagree with stored references"));
+        if n == 0 {
+            return Err(KinforgeError::NotFound {
+                entity_type: "Claim".into(),
+                id: claim.id.as_str(),
+            });
         }
-        claim.validate().map_err(|e|invalid_column(3,e))?;
+        Ok(())
+    }
+
+    fn read_claim(row: &rusqlite::Row<'_>) -> rusqlite::Result<EvidenceClaim> {
+        let id: String = row.get(0)?;
+        let person: String = row.get(1)?;
+        let source: String = row.get(2)?;
+        let payload: String = row.get(3)?;
+        let claim: EvidenceClaim =
+            serde_json::from_str(&payload).map_err(|e| invalid_column(3, e))?;
+        if claim.id.as_str() != id
+            || claim.person_id.as_str() != person
+            || claim.source_id.as_str() != source
+        {
+            return Err(invalid_column(
+                3,
+                "Claim identifiers disagree with stored references",
+            ));
+        }
+        claim.validate().map_err(|e| invalid_column(3, e))?;
         Ok(claim)
     }
 
-    pub fn get_claim(&self,id:&ClaimId)->KinforgeResult<EvidenceClaim> {
-        self.conn.query_row("SELECT id,person_id,source_id,payload FROM evidence_claims WHERE id=?1",
-            params![id.as_str()],Self::read_claim).map_err(|e|KinforgeError::Storage(e.to_string()))
+    pub fn get_claim(&self, id: &ClaimId) -> KinforgeResult<EvidenceClaim> {
+        self.conn
+            .query_row(
+                "SELECT id,person_id,source_id,payload FROM evidence_claims WHERE id=?1",
+                params![id.as_str()],
+                Self::read_claim,
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))
     }
 
-    pub fn list_claims(&self)->KinforgeResult<Vec<EvidenceClaim>> {
-        let mut stmt=self.conn.prepare("SELECT id,person_id,source_id,payload FROM evidence_claims ORDER BY rowid")
-            .map_err(|e|KinforgeError::Storage(e.to_string()))?;
-        let claims=stmt.query_map([],Self::read_claim).map_err(|e|KinforgeError::Storage(e.to_string()))?
-            .collect::<Result<Vec<_>,_>>().map_err(|e|KinforgeError::Storage(e.to_string()))?;
+    pub fn list_claims(&self) -> KinforgeResult<Vec<EvidenceClaim>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id,person_id,source_id,payload FROM evidence_claims ORDER BY rowid")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let claims = stmt
+            .query_map([], Self::read_claim)
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         Ok(claims)
     }
 
-    pub fn reassign_claims(&self,from:&PersonId,to:&PersonId)->KinforgeResult<()> {
-        self.atomic(||{
-            for mut claim in self.list_claims()?.into_iter().filter(|c|c.person_id==*from) {
-                claim.person_id=to.clone();
+    pub fn reassign_claims(&self, from: &PersonId, to: &PersonId) -> KinforgeResult<()> {
+        self.atomic(|| {
+            for mut claim in self
+                .list_claims()?
+                .into_iter()
+                .filter(|c| c.person_id == *from)
+            {
+                claim.person_id = to.clone();
                 self.update_claim(&claim)?;
             }
             Ok(())
@@ -932,18 +1025,24 @@ impl Database {
 
     pub fn delete_source(&self, id: &SourceId) -> KinforgeResult<()> {
         self.atomic(|| {
-            self.conn.execute("DELETE FROM media_links WHERE entity_type='Source' AND entity_id=?1", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        let affected = self
-            .conn
-            .execute("DELETE FROM sources WHERE id = ?1", params![id.as_str()])
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        if affected == 0 {
-            return Err(KinforgeError::NotFound {
-                entity_type: "Source".to_string(),
-                id: id.as_str(),
-            });
-        }
-        Ok(())        })
+            self.conn
+                .execute(
+                    "DELETE FROM media_links WHERE entity_type='Source' AND entity_id=?1",
+                    params![id.as_str()],
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            let affected = self
+                .conn
+                .execute("DELETE FROM sources WHERE id = ?1", params![id.as_str()])
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if affected == 0 {
+                return Err(KinforgeError::NotFound {
+                    entity_type: "Source".to_string(),
+                    id: id.as_str(),
+                });
+            }
+            Ok(())
+        })
     }
 
     // ── Citations ─────────────────────────────────────────────────────────────
@@ -1075,7 +1174,11 @@ impl Database {
     }
 
     /// Keep task and media link identities during a transactional person merge.
-    pub fn reassign_person_attachments(&self, from: &PersonId, to: &PersonId) -> KinforgeResult<()> {
+    pub fn reassign_person_attachments(
+        &self,
+        from: &PersonId,
+        to: &PersonId,
+    ) -> KinforgeResult<()> {
         self.atomic(|| {
             self.conn.execute("UPDATE research_tasks SET person_id=?2 WHERE person_id=?1",
                 params![from.as_str(), to.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -1113,12 +1216,18 @@ impl Database {
         // Never erase recorded links as a side effect of reassignment.
         self.atomic(|| {
             if from == to {
-                return Err(KinforgeError::Validation("Cannot reassign relationships to the same person".into()));
+                return Err(KinforgeError::Validation(
+                    "Cannot reassign relationships to the same person".into(),
+                ));
             }
             self.get_person(to)?;
             for mut rel in self.list_relationships_for_person(from)? {
-                if rel.person1_id == *from { rel.person1_id = to.clone(); }
-                if rel.person2_id == *from { rel.person2_id = to.clone(); }
+                if rel.person1_id == *from {
+                    rel.person1_id = to.clone();
+                }
+                if rel.person2_id == *from {
+                    rel.person2_id = to.clone();
+                }
                 self.update_relationship(&rel)?;
             }
             Ok(())
@@ -1344,7 +1453,9 @@ impl Database {
 
     fn row_to_media(row: &rusqlite::Row<'_>) -> rusqlite::Result<Media> {
         let media_type_str: String = row.get(4)?;
-        let media_type = media_type_str.parse::<MediaType>().map_err(|e| invalid_column(4, e))?;
+        let media_type = media_type_str
+            .parse::<MediaType>()
+            .map_err(|e| invalid_column(4, e))?;
         Ok(Media {
             id: MediaId::from_str(&row.get::<_, String>(0)?).map_err(|e| invalid_column(0, e))?,
             title: row.get(1)?,
@@ -1357,7 +1468,10 @@ impl Database {
     }
 
     /// Store one immutable original per media record. No in-place replacement.
-    pub fn insert_original(&self, original: &crate::originals::ManagedOriginal) -> KinforgeResult<()> {
+    pub fn insert_original(
+        &self,
+        original: &crate::originals::ManagedOriginal,
+    ) -> KinforgeResult<()> {
         original.verify()?;
         self.conn.execute("INSERT INTO managed_originals(media_id, filename, sha256, data) VALUES(?1,?2,?3,?4)",
             params![original.media_id.as_str(), original.filename, original.sha256, original.bytes])
@@ -1368,55 +1482,101 @@ impl Database {
     pub fn list_original_info(&self) -> KinforgeResult<Vec<crate::originals::OriginalInfo>> {
         let mut stmt = self.conn.prepare("SELECT media_id, filename, sha256, length(data) FROM managed_originals ORDER BY media_id")
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
-        }).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         rows.map(|row| {
-            let (id, filename, sha256, size_bytes) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
-            let media_id = MediaId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-            Ok(crate::originals::OriginalInfo { media_id, filename, sha256, size_bytes: u64::try_from(size_bytes).map_err(|e|KinforgeError::Storage(e.to_string()))? })
-        }).collect()
+            let (id, filename, sha256, size_bytes) =
+                row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            let media_id =
+                MediaId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Ok(crate::originals::OriginalInfo {
+                media_id,
+                filename,
+                sha256,
+                size_bytes: u64::try_from(size_bytes)
+                    .map_err(|e| KinforgeError::Storage(e.to_string()))?,
+            })
+        })
+        .collect()
     }
 
     pub fn get_original(&self, id: &MediaId) -> KinforgeResult<crate::originals::ManagedOriginal> {
-        let original = self.conn.query_row("SELECT filename, sha256, data FROM managed_originals WHERE media_id=?1",
-            params![id.as_str()], |row| Ok(crate::originals::ManagedOriginal {
-                media_id:id.clone(), filename:row.get(0)?, sha256:row.get(1)?, bytes:row.get(2)?
-            })).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let original = self
+            .conn
+            .query_row(
+                "SELECT filename, sha256, data FROM managed_originals WHERE media_id=?1",
+                params![id.as_str()],
+                |row| {
+                    Ok(crate::originals::ManagedOriginal {
+                        media_id: id.clone(),
+                        filename: row.get(0)?,
+                        sha256: row.get(1)?,
+                        bytes: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         original.verify()?;
         Ok(original)
     }
 
-    pub fn list_portable_originals(&self) -> KinforgeResult<Vec<crate::originals::ManagedOriginal>> {
+    pub fn list_portable_originals(
+        &self,
+    ) -> KinforgeResult<Vec<crate::originals::ManagedOriginal>> {
         let info = self.list_original_info()?;
-        if info.iter().map(|i| i.size_bytes).sum::<u64>() > crate::originals::MAX_PORTABLE_ORIGINAL_BYTES {
+        if info.iter().map(|i| i.size_bytes).sum::<u64>()
+            > crate::originals::MAX_PORTABLE_ORIGINAL_BYTES
+        {
             return Err(KinforgeError::ImportExport("Managed originals exceed 128 MiB portable archive limit; use a verified SQLite backup instead".into()));
         }
-        info.iter().map(|i| self.get_original(&i.media_id)).collect()
+        info.iter()
+            .map(|i| self.get_original(&i.media_id))
+            .collect()
     }
 
     // ── Media Links ──────────────────────────────────────────────────────────
 
     pub fn insert_media_link(&self, link: &MediaLink) -> KinforgeResult<()> {
         self.atomic(|| {
-        match link.entity_type {
-            MediaEntityType::Person => { self.get_person(&PersonId::from_str(&link.entity_id).map_err(|e| KinforgeError::Validation(format!("Invalid media entity ID: {e}")))?)?; },
-            MediaEntityType::Event => { self.get_event(&EventId::from_str(&link.entity_id).map_err(|e| KinforgeError::Validation(format!("Invalid media entity ID: {e}")))?)?; },
-            MediaEntityType::Source => { self.get_source(&SourceId::from_str(&link.entity_id).map_err(|e| KinforgeError::Validation(format!("Invalid media entity ID: {e}")))?)?; },
-        }
-        self.conn
-            .execute(
-                "INSERT INTO media_links (id, media_id, entity_type, entity_id)
+            match link.entity_type {
+                MediaEntityType::Person => {
+                    self.get_person(&PersonId::from_str(&link.entity_id).map_err(|e| {
+                        KinforgeError::Validation(format!("Invalid media entity ID: {e}"))
+                    })?)?;
+                }
+                MediaEntityType::Event => {
+                    self.get_event(&EventId::from_str(&link.entity_id).map_err(|e| {
+                        KinforgeError::Validation(format!("Invalid media entity ID: {e}"))
+                    })?)?;
+                }
+                MediaEntityType::Source => {
+                    self.get_source(&SourceId::from_str(&link.entity_id).map_err(|e| {
+                        KinforgeError::Validation(format!("Invalid media entity ID: {e}"))
+                    })?)?;
+                }
+            }
+            self.conn
+                .execute(
+                    "INSERT INTO media_links (id, media_id, entity_type, entity_id)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    link.id.as_str(),
-                    link.media_id.as_str(),
-                    link.entity_type.to_string(),
-                    link.entity_id,
-                ],
-            )
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-        Ok(())        })
+                    params![
+                        link.id.as_str(),
+                        link.media_id.as_str(),
+                        link.entity_type.to_string(),
+                        link.entity_id,
+                    ],
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Ok(())
+        })
     }
 
     pub fn delete_media_link(&self, id: &MediaLinkId) -> KinforgeResult<()> {
@@ -1472,8 +1632,10 @@ impl Database {
             .parse::<MediaEntityType>()
             .map_err(|e| invalid_column(2, e))?;
         Ok(MediaLink {
-            id: MediaLinkId::from_str(&row.get::<_, String>(0)?).map_err(|e| invalid_column(0, e))?,
-            media_id: MediaId::from_str(&row.get::<_, String>(1)?).map_err(|e| invalid_column(1, e))?,
+            id: MediaLinkId::from_str(&row.get::<_, String>(0)?)
+                .map_err(|e| invalid_column(0, e))?,
+            media_id: MediaId::from_str(&row.get::<_, String>(1)?)
+                .map_err(|e| invalid_column(1, e))?,
             entity_type,
             entity_id: row.get(3)?,
         })
@@ -1532,7 +1694,10 @@ impl Database {
 
     pub fn delete_task(&self, id: &TaskId) -> KinforgeResult<()> {
         self.conn
-            .execute("DELETE FROM research_tasks WHERE id=?1", params![id.as_str()])
+            .execute(
+                "DELETE FROM research_tasks WHERE id=?1",
+                params![id.as_str()],
+            )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -1600,7 +1765,9 @@ impl Database {
         let person_id_str: Option<String> = row.get(2)?;
         let person_id = person_id_str
             .as_deref()
-            .map(PersonId::from_str).transpose().map_err(|e| invalid_column(2, e))?;
+            .map(PersonId::from_str)
+            .transpose()
+            .map_err(|e| invalid_column(2, e))?;
         Ok(Task {
             id: TaskId::from_str(&row.get::<_, String>(0)?).map_err(|e| invalid_column(0, e))?,
             description: row.get(1)?,
@@ -1615,8 +1782,14 @@ impl Database {
 }
 
 fn invalid_column(index: usize, error: impl std::fmt::Display) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text,
-        Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())))
+    rusqlite::Error::FromSqlConversionFailure(
+        index,
+        rusqlite::types::Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            error.to_string(),
+        )),
+    )
 }
 
 // ── Row helpers ───────────────────────────────────────────────────────────────
@@ -1734,25 +1907,58 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
 }
 
 fn assemble_event(
-    (id_str, pid_str, et_str, dk, dv, dv2, place_str, notes, partner_str, additional_parent_str, description, custom_type): EventRow,
+    (
+        id_str,
+        pid_str,
+        et_str,
+        dk,
+        dv,
+        dv2,
+        place_str,
+        notes,
+        partner_str,
+        additional_parent_str,
+        description,
+        custom_type,
+    ): EventRow,
 ) -> KinforgeResult<Event> {
     let eid = EventId::from_str(&id_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let pid = PersonId::from_str(&pid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-    let event_type: EventType = if custom_type { EventType::Other(et_str) } else { et_str.parse().unwrap_or(EventType::Other(et_str)) };
-    let date = match dk.as_deref() {
-        Some(kind) => Some(EventDate::from_parts(kind, dv.as_deref(), dv2.as_deref())
-            .ok_or_else(|| KinforgeError::Storage(format!("Invalid stored date for event {eid}")))?),
-        None if dv.is_none() && dv2.is_none() => None,
-        None => return Err(KinforgeError::Storage(format!("Missing date kind for event {eid}"))),
+    let event_type: EventType = if custom_type {
+        EventType::Other(et_str)
+    } else {
+        et_str.parse().unwrap_or(EventType::Other(et_str))
     };
-    let place_id = place_str.as_deref().map(PlaceId::from_str).transpose()
+    let date = match dk.as_deref() {
+        Some(kind) => Some(
+            EventDate::from_parts(kind, dv.as_deref(), dv2.as_deref()).ok_or_else(|| {
+                KinforgeError::Storage(format!("Invalid stored date for event {eid}"))
+            })?,
+        ),
+        None if dv.is_none() && dv2.is_none() => None,
+        None => {
+            return Err(KinforgeError::Storage(format!(
+                "Missing date kind for event {eid}"
+            )))
+        }
+    };
+    let place_id = place_str
+        .as_deref()
+        .map(PlaceId::from_str)
+        .transpose()
         .map_err(|e| KinforgeError::Storage(e.to_string()))?;
     Ok(Event {
         id: eid,
         person_id: pid,
-        partner_id: partner_str.as_deref().map(PersonId::from_str).transpose()
+        partner_id: partner_str
+            .as_deref()
+            .map(PersonId::from_str)
+            .transpose()
             .map_err(|e| KinforgeError::Storage(e.to_string()))?,
-        additional_parent_id: additional_parent_str.as_deref().map(PersonId::from_str).transpose()
+        additional_parent_id: additional_parent_str
+            .as_deref()
+            .map(PersonId::from_str)
+            .transpose()
             .map_err(|e| KinforgeError::Storage(e.to_string()))?,
         event_type,
         date,
@@ -1777,7 +1983,9 @@ fn assemble_citation(
     let cid = CitationId::from_str(&id_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let sid = SourceId::from_str(&sid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
     let eid = EventId::from_str(&eid_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-    let confidence: ConfidenceLevel = conf_str.parse::<ConfidenceLevel>().map_err(|e| KinforgeError::Storage(e.to_string()))?;
+    let confidence: ConfidenceLevel = conf_str
+        .parse::<ConfidenceLevel>()
+        .map_err(|e| KinforgeError::Storage(e.to_string()))?;
     Ok(Citation {
         id: cid,
         source_id: sid,
@@ -2063,7 +2271,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod transaction_safety_tests {
     use super::*;
@@ -2087,22 +2294,26 @@ mod transaction_safety_tests {
         let db = Database::open_in_memory().unwrap();
         let mut p = Person::new(Sex::Unknown);
         p.names.push(PersonName {
-            given: Some("Original".into()), surname: None, name_type: NameType::Birth,
-            prefix: None, suffix: None,
+            given: Some("Original".into()),
+            surname: None,
+            name_type: NameType::Birth,
+            prefix: None,
+            suffix: None,
         });
         db.insert_person(&p).unwrap();
         let before = db.get_person(&p.id).unwrap();
-        db.conn.execute_batch(
-            "CREATE TRIGGER reject_name BEFORE INSERT ON person_names
-             BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;"
-        ).unwrap();
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER reject_name BEFORE INSERT ON person_names
+             BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
+            )
+            .unwrap();
         p.names[0].given = Some("Changed".into());
         p.notes = Some("Changed".into());
         assert!(db.update_person(&p).is_err());
         assert_eq!(db.get_person(&p.id).unwrap(), before);
     }
 }
-
 
 #[cfg(test)]
 mod ancestry_and_read_safety_tests {
@@ -2113,19 +2324,38 @@ mod ancestry_and_read_safety_tests {
         let a = Person::new(Sex::Unknown);
         let b = Person::new(Sex::Unknown);
         let c = Person::new(Sex::Unknown);
-        for p in [&a,&b,&c] { db.insert_person(p).unwrap(); }
+        for p in [&a, &b, &c] {
+            db.insert_person(p).unwrap();
+        }
         let ab = Relationship::new(RelationshipType::ParentChild, a.id.clone(), b.id.clone());
         let bc = Relationship::new(RelationshipType::ParentChild, b.id.clone(), c.id.clone());
         db.insert_relationship(&ab).unwrap();
         db.insert_relationship(&bc).unwrap();
-        assert!(db.insert_relationship(&Relationship::new(RelationshipType::ParentChild,c.id.clone(),a.id.clone())).is_err());
+        assert!(db
+            .insert_relationship(&Relationship::new(
+                RelationshipType::ParentChild,
+                c.id.clone(),
+                a.id.clone()
+            ))
+            .is_err());
         let mut changed = ab.clone();
         changed.person1_id = c.id.clone();
         assert!(db.update_relationship(&changed).is_err());
         assert_eq!(db.get_relationship(&ab.id).unwrap(), ab);
         // Marriage between cousins and other non-biological edges are not cycles.
-        db.insert_relationship(&Relationship::new(RelationshipType::Spouse,a.id.clone(),c.id.clone())).unwrap();
-        assert!(db.insert_relationship(&Relationship::new(RelationshipType::Spouse,a.id.clone(),a.id.clone())).is_err());
+        db.insert_relationship(&Relationship::new(
+            RelationshipType::Spouse,
+            a.id.clone(),
+            c.id.clone(),
+        ))
+        .unwrap();
+        assert!(db
+            .insert_relationship(&Relationship::new(
+                RelationshipType::Spouse,
+                a.id.clone(),
+                a.id.clone()
+            ))
+            .is_err());
     }
 
     #[test]
@@ -2133,13 +2363,20 @@ mod ancestry_and_read_safety_tests {
         let db = Database::open_in_memory().unwrap();
         let media = Media::new("Scan", MediaType::Document);
         db.insert_media(&media).unwrap();
-        db.conn.execute("UPDATE media SET id='not-a-uuid'", []).unwrap();
+        db.conn
+            .execute("UPDATE media SET id='not-a-uuid'", [])
+            .unwrap();
         assert!(db.list_media().is_err());
         let p = Person::new(Sex::Unknown);
         db.insert_person(&p).unwrap();
-        let e = Event::new(EventType::Birth,p.id.clone());
+        let e = Event::new(EventType::Birth, p.id.clone());
         db.insert_event(&e).unwrap();
-        db.conn.execute("UPDATE events SET date_kind='exact',date_value='not a date'", []).unwrap();
+        db.conn
+            .execute(
+                "UPDATE events SET date_kind='exact',date_value='not a date'",
+                [],
+            )
+            .unwrap();
         assert!(db.get_event(&e.id).is_err());
     }
 }

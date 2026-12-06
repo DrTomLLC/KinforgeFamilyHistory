@@ -124,7 +124,11 @@ impl EventQuery {
 
     pub fn run(&self, db: &Database) -> KinforgeResult<Vec<Event>> {
         if matches!((self.from_year,self.to_year),(Some(a),Some(b)) if a>b)
-            || [self.from_year,self.to_year].into_iter().flatten().any(|y| chrono::NaiveDate::from_ymd_opt(y,1,1).is_none()) {
+            || [self.from_year, self.to_year]
+                .into_iter()
+                .flatten()
+                .any(|y| chrono::NaiveDate::from_ymd_opt(y, 1, 1).is_none())
+        {
             return Err(KinforgeError::Validation("Invalid event year range".into()));
         }
         let events = if let Some(ref pid) = self.person_id {
@@ -142,7 +146,10 @@ impl EventQuery {
                     }
                 }
                 // Year range filter
-                (self.from_year.is_none() && self.to_year.is_none()) || e.date.as_ref().is_some_and(|date| date.overlaps_years(self.from_year,self.to_year))
+                (self.from_year.is_none() && self.to_year.is_none())
+                    || e.date
+                        .as_ref()
+                        .is_some_and(|date| date.overlaps_years(self.from_year, self.to_year))
             })
             .collect();
 
@@ -306,19 +313,37 @@ mod tests {
 
     #[test]
     fn partial_dates_ranges_and_custom_event_types_match_correctly() {
-        let db=setup();
-        let person=db.list_people().unwrap().remove(0);
-        let mut a=Event::new(EventType::Birth,person.id.clone());
-        a.date=Some(EventDate::Verbatim("BET 1836 AND 1838".into()));
+        let db = setup();
+        let person = db.list_people().unwrap().remove(0);
+        let mut a = Event::new(EventType::Birth, person.id.clone());
+        a.date = Some(EventDate::Verbatim("BET 1836 AND 1838".into()));
         db.insert_event(&a).unwrap();
-        let mut b=Event::new(EventType::Other("Confirmation".into()),person.id.clone());
-        b.date=Some(EventDate::Verbatim("1837".into()));
+        let mut b = Event::new(EventType::Other("Confirmation".into()), person.id.clone());
+        b.date = Some(EventDate::Verbatim("1837".into()));
         db.insert_event(&b).unwrap();
-        let mut c=Event::new(EventType::Other("Probate".into()),person.id.clone());
-        c.date=Some(EventDate::Verbatim("DEC 1837".into()));
+        let mut c = Event::new(EventType::Other("Probate".into()), person.id.clone());
+        c.date = Some(EventDate::Verbatim("DEC 1837".into()));
         db.insert_event(&c).unwrap();
-        assert_eq!(EventQuery::new().from_year(1837).to_year(1837).run(&db).unwrap().len(),3);
-        assert_eq!(EventQuery::new().of_type(EventType::Other("Probate".into())).run(&db).unwrap(),vec![c]);
-        assert!(EventQuery::new().from_year(1840).to_year(1830).run(&db).is_err());
+        assert_eq!(
+            EventQuery::new()
+                .from_year(1837)
+                .to_year(1837)
+                .run(&db)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            EventQuery::new()
+                .of_type(EventType::Other("Probate".into()))
+                .run(&db)
+                .unwrap(),
+            vec![c]
+        );
+        assert!(EventQuery::new()
+            .from_year(1840)
+            .to_year(1830)
+            .run(&db)
+            .is_err());
     }
 }

@@ -73,20 +73,65 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
     let export: KinforgeExport =
         serde_json::from_str(content).map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
     match export.version.as_str() {
-        "0.1.0" => {},
-        "1.0.0" if export.media.is_some() && export.media_links.is_some() && export.tasks.is_some() => {},
-        "1.0.0" => return Err(KinforgeError::ImportExport("Incomplete v1.0.0 archive".into())),
-        "1.1.0" if export.media.is_some() && export.media_links.is_some() && export.tasks.is_some() && export.originals.is_some() => {},
-        "1.1.0" => return Err(KinforgeError::ImportExport("Incomplete v1.1.0 archive".into())),
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" if export.media.is_some() && export.media_links.is_some() && export.tasks.is_some() && export.originals.is_some() && export.claims.is_some()=>{},
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" => return Err(KinforgeError::ImportExport("Incomplete modern archive".into())),
-        other => return Err(KinforgeError::ImportExport(format!("Unsupported archive version {other}"))),
+        "0.1.0" => {}
+        "1.0.0"
+            if export.media.is_some() && export.media_links.is_some() && export.tasks.is_some() => {
+        }
+        "1.0.0" => {
+            return Err(KinforgeError::ImportExport(
+                "Incomplete v1.0.0 archive".into(),
+            ))
+        }
+        "1.1.0"
+            if export.media.is_some()
+                && export.media_links.is_some()
+                && export.tasks.is_some()
+                && export.originals.is_some() => {}
+        "1.1.0" => {
+            return Err(KinforgeError::ImportExport(
+                "Incomplete v1.1.0 archive".into(),
+            ))
+        }
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0"
+            if export.media.is_some()
+                && export.media_links.is_some()
+                && export.tasks.is_some()
+                && export.originals.is_some()
+                && export.claims.is_some() => {}
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" => {
+            return Err(KinforgeError::ImportExport(
+                "Incomplete modern archive".into(),
+            ))
+        }
+        other => {
+            return Err(KinforgeError::ImportExport(format!(
+                "Unsupported archive version {other}"
+            )))
+        }
     }
-    if !matches!(export.version.as_str(), "1.3.0" | "1.4.0" | "1.5.0") && export.events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) {
-        return Err(KinforgeError::ImportExport("Joint and adoption events require archive v1.3.0".into()));
+    if !matches!(export.version.as_str(), "1.3.0" | "1.4.0" | "1.5.0")
+        && export.events.iter().any(|e| {
+            e.partner_id.is_some()
+                || e.additional_parent_id.is_some()
+                || e.event_type == EventType::Adoption
+        })
+    {
+        return Err(KinforgeError::ImportExport(
+            "Joint and adoption events require archive v1.3.0".into(),
+        ));
     }
-    if !matches!(export.version.as_str(), "1.4.0" | "1.5.0") && export.events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) {
-        return Err(KinforgeError::ImportExport("Event descriptions and distinct historical event types require archive v1.4.0".into()));
+    if !matches!(export.version.as_str(), "1.4.0" | "1.5.0")
+        && export.events.iter().any(|e| {
+            e.description.is_some()
+                || matches!(
+                    e.event_type,
+                    EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening
+                )
+        })
+    {
+        return Err(KinforgeError::ImportExport(
+            "Event descriptions and distinct historical event types require archive v1.4.0".into(),
+        ));
     }
     if let Some(originals) = &export.originals {
         let mut size = 0u64;
@@ -94,7 +139,9 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
             original.verify()?;
             size += original.bytes.len() as u64;
             if size > kinforge_storage::originals::MAX_PORTABLE_ORIGINAL_BYTES {
-                return Err(KinforgeError::ImportExport("Portable originals exceed 128 MiB limit".into()));
+                return Err(KinforgeError::ImportExport(
+                    "Portable originals exceed 128 MiB limit".into(),
+                ));
             }
         }
     }
@@ -120,7 +167,9 @@ fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<Impor
             stats.places += 1;
         }
         if remaining.len() == before {
-            return Err(KinforgeError::ImportExport("Unresolved place parent or cycle".into()));
+            return Err(KinforgeError::ImportExport(
+                "Unresolved place parent or cycle".into(),
+            ));
         }
         pending = remaining;
     }
@@ -150,25 +199,35 @@ fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<Impor
     for link in export.media_links.unwrap_or_default() {
         // Validate the polymorphic reference; SQLite cannot enforce it by FK.
         let valid = match link.entity_type {
-            MediaEntityType::Person => PersonId::from_str(&link.entity_id).ok().is_some_and(|id| db.get_person(&id).is_ok()),
-            MediaEntityType::Event => EventId::from_str(&link.entity_id).ok().is_some_and(|id| db.get_event(&id).is_ok()),
-            MediaEntityType::Source => SourceId::from_str(&link.entity_id).ok().is_some_and(|id| db.get_source(&id).is_ok()),
+            MediaEntityType::Person => PersonId::from_str(&link.entity_id)
+                .ok()
+                .is_some_and(|id| db.get_person(&id).is_ok()),
+            MediaEntityType::Event => EventId::from_str(&link.entity_id)
+                .ok()
+                .is_some_and(|id| db.get_event(&id).is_ok()),
+            MediaEntityType::Source => SourceId::from_str(&link.entity_id)
+                .ok()
+                .is_some_and(|id| db.get_source(&id).is_ok()),
         };
         if !valid {
-            return Err(KinforgeError::ImportExport(format!("Unresolved media link {}", link.id)));
+            return Err(KinforgeError::ImportExport(format!(
+                "Unresolved media link {}",
+                link.id
+            )));
         }
         db.insert_media_link(&link)?;
     }
     for original in export.originals.unwrap_or_default() {
         db.insert_original(&original)?;
     }
-    for claim in export.claims.unwrap_or_default() {db.insert_claim(&claim)?;}
+    for claim in export.claims.unwrap_or_default() {
+        db.insert_claim(&claim)?;
+    }
     for task in export.tasks.unwrap_or_default() {
         db.insert_task(&task)?;
     }
     Ok(stats)
 }
-
 
 /// Counts all archive collections, including managed file bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,21 +247,34 @@ pub struct ArchiveCounts {
 
 impl ArchiveCounts {
     pub fn total(&self) -> usize {
-        self.people + self.events + self.places + self.relationships + self.sources +
-        self.citations + self.media + self.media_links + self.tasks + self.originals + self.claims
+        self.people
+            + self.events
+            + self.places
+            + self.relationships
+            + self.sources
+            + self.citations
+            + self.media
+            + self.media_links
+            + self.tasks
+            + self.originals
+            + self.claims
     }
 }
 
 pub fn archive_counts(content: &str) -> KinforgeResult<ArchiveCounts> {
     let a = parse_archive(content)?;
     Ok(ArchiveCounts {
-        people: a.people.len(), events: a.events.len(), places: a.places.len(),
-        relationships: a.relationships.len(), sources: a.sources.len(), citations: a.citations.len(),
+        people: a.people.len(),
+        events: a.events.len(),
+        places: a.places.len(),
+        relationships: a.relationships.len(),
+        sources: a.sources.len(),
+        citations: a.citations.len(),
         media: a.media.as_ref().map_or(0, Vec::len),
         media_links: a.media_links.as_ref().map_or(0, Vec::len),
         tasks: a.tasks.as_ref().map_or(0, Vec::len),
         originals: a.originals.as_ref().map_or(0, Vec::len),
-        claims: a.claims.as_ref().map_or(0,Vec::len),
+        claims: a.claims.as_ref().map_or(0, Vec::len),
     })
 }
 
@@ -215,8 +287,11 @@ pub struct AdditiveMergeStats {
 // Reject duplicate remote IDs, including identical repetitions. A shared UUID
 // with different contents is a conflict, not a duplicate to silently ignore.
 fn filter_new<T: PartialEq>(
-    remote: &mut Vec<T>, local: &[T], kind: &str,
-    id: impl Fn(&T) -> String, stats: &mut AdditiveMergeStats,
+    remote: &mut Vec<T>,
+    local: &[T],
+    kind: &str,
+    id: impl Fn(&T) -> String,
+    stats: &mut AdditiveMergeStats,
 ) -> KinforgeResult<()> {
     use std::collections::{HashMap, HashSet};
     let existing: HashMap<_, _> = local.iter().map(|r| (id(r), r)).collect();
@@ -225,14 +300,21 @@ fn filter_new<T: PartialEq>(
     for record in remote.drain(..) {
         let key = id(&record);
         if !seen.insert(key.clone()) {
-            return Err(KinforgeError::ImportExport(format!("Duplicate {kind} ID in snapshot: {key}")));
+            return Err(KinforgeError::ImportExport(format!(
+                "Duplicate {kind} ID in snapshot: {key}"
+            )));
         }
         match existing.get(&key) {
             Some(old) if *old == &record => stats.identical += 1,
-            Some(_) => return Err(KinforgeError::ImportExport(format!(
-                "Conflicting {kind} record {key}: no records imported; review both versions"
-            ))),
-            None => { additions.push(record); stats.inserted += 1; }
+            Some(_) => {
+                return Err(KinforgeError::ImportExport(format!(
+                    "Conflicting {kind} record {key}: no records imported; review both versions"
+                )))
+            }
+            None => {
+                additions.push(record);
+                stats.inserted += 1;
+            }
         }
     }
     *remote = additions;
@@ -251,23 +333,46 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
         let mut stats = AdditiveMergeStats::default();
         macro_rules! filter {
             ($field:ident) => {
-                filter_new(&mut remote.$field, &local.$field, stringify!($field), |r| r.id.to_string(), &mut stats)?
+                filter_new(
+                    &mut remote.$field,
+                    &local.$field,
+                    stringify!($field),
+                    |r| r.id.to_string(),
+                    &mut stats,
+                )?
             };
         }
-        filter!(people); filter!(places); filter!(sources); filter!(events);
-        filter!(relationships); filter!(citations);
+        filter!(people);
+        filter!(places);
+        filter!(sources);
+        filter!(events);
+        filter!(relationships);
+        filter!(citations);
         macro_rules! optional_filter {
             ($field:ident) => {
                 if let Some(records) = &mut remote.$field {
-                    filter_new(records, local.$field.as_deref().unwrap_or_default(),
-                        stringify!($field), |r| r.id.to_string(), &mut stats)?;
+                    filter_new(
+                        records,
+                        local.$field.as_deref().unwrap_or_default(),
+                        stringify!($field),
+                        |r| r.id.to_string(),
+                        &mut stats,
+                    )?;
                 }
             };
         }
-        optional_filter!(media); optional_filter!(media_links); optional_filter!(tasks); optional_filter!(claims);
+        optional_filter!(media);
+        optional_filter!(media_links);
+        optional_filter!(tasks);
+        optional_filter!(claims);
         if let Some(records) = &mut remote.originals {
-            filter_new(records, local.originals.as_deref().unwrap_or_default(), "originals",
-                |r| r.media_id.to_string(), &mut stats)?;
+            filter_new(
+                records,
+                local.originals.as_deref().unwrap_or_default(),
+                "originals",
+                |r| r.media_id.to_string(),
+                &mut stats,
+            )?;
         }
         insert_archive(db, remote)?;
         Ok(stats)
@@ -283,9 +388,18 @@ mod transaction_tests {
         let db = Database::open_in_memory().unwrap();
         let person = Person::new(Sex::Unknown);
         let export = KinforgeExport {
-            version: "0.1.0".into(), people: vec![person.clone(), person],
-            events: vec![], places: vec![], relationships: vec![], sources: vec![], citations: vec![],
-            media: None, media_links: None, tasks: None, originals: None, claims: None,
+            version: "0.1.0".into(),
+            people: vec![person.clone(), person],
+            events: vec![],
+            places: vec![],
+            relationships: vec![],
+            sources: vec![],
+            citations: vec![],
+            media: None,
+            media_links: None,
+            tasks: None,
+            originals: None,
+            claims: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         assert!(import_json(&db, &mut data.as_slice()).is_err());
@@ -304,7 +418,11 @@ mod transaction_tests {
         let mut media = Media::new("Register scan", MediaType::Document);
         media.path = Some("documents/register.pdf".into());
         db.insert_media(&media).unwrap();
-        let link = MediaLink::new(media.id.clone(), MediaEntityType::Person, person.id.as_str());
+        let link = MediaLink::new(
+            media.id.clone(),
+            MediaEntityType::Person,
+            person.id.as_str(),
+        );
         db.insert_media_link(&link).unwrap();
         let mut data = Vec::new();
         export_json(&db, &mut data).unwrap();
@@ -312,7 +430,10 @@ mod transaction_tests {
         import_json(&restored, &mut data.as_slice()).unwrap();
         assert_eq!(restored.list_tasks().unwrap(), vec![task]);
         assert_eq!(restored.list_media().unwrap(), vec![media.clone()]);
-        assert_eq!(restored.list_media_links_for_media(&media.id).unwrap(), vec![link]);
+        assert_eq!(
+            restored.list_media_links_for_media(&media.id).unwrap(),
+            vec![link]
+        );
         assert_eq!(restored.get_person(&person.id).unwrap(), person);
     }
 
@@ -338,9 +459,18 @@ mod transaction_tests {
         let mut child = Place::new("A child");
         child.parent_id = Some(parent.id.clone());
         let export = KinforgeExport {
-            version: "0.1.0".into(), people: vec![], events: vec![],
-            places: vec![child.clone(), parent], relationships: vec![], sources: vec![], citations: vec![],
-            media: None, media_links: None, tasks: None, originals: None, claims: None,
+            version: "0.1.0".into(),
+            people: vec![],
+            events: vec![],
+            places: vec![child.clone(), parent],
+            relationships: vec![],
+            sources: vec![],
+            citations: vec![],
+            media: None,
+            media_links: None,
+            tasks: None,
+            originals: None,
+            claims: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         import_json(&db, &mut data.as_slice()).unwrap();
@@ -353,7 +483,12 @@ mod transaction_tests {
         let db = Database::open_in_memory().unwrap();
         let media = Media::new("Original register", MediaType::Document);
         db.insert_media(&media).unwrap();
-        let original = ManagedOriginal::new(media.id.clone(), "register.pdf".into(), vec![0,255,10,13,128]).unwrap();
+        let original = ManagedOriginal::new(
+            media.id.clone(),
+            "register.pdf".into(),
+            vec![0, 255, 10, 13, 128],
+        )
+        .unwrap();
         db.insert_original(&original).unwrap();
         let mut data = Vec::new();
         export_json(&db, &mut data).unwrap();
@@ -370,26 +505,32 @@ mod transaction_tests {
 
     #[test]
     fn competing_claims_roundtrip_without_promoting_to_tree() {
-        let db=Database::open_in_memory().unwrap();
-        let p=Person::new(Sex::Unknown);
+        let db = Database::open_in_memory().unwrap();
+        let p = Person::new(Sex::Unknown);
         db.insert_person(&p).unwrap();
-        let a=Source::new("Family record");
-        let b=Source::new("Church register");
-        db.insert_source(&a).unwrap();db.insert_source(&b).unwrap();
-        let mut ca=EvidenceClaim::new(p.id.clone(),a.id.clone());
-        ca.field="Mother".into();ca.proposed_value="First reading".into();
-        ca.transcription=Some("Preserve original spelling".into());ca.source_kind=SourceKind::Original;
-        let mut cb=EvidenceClaim::new(p.id.clone(),b.id.clone());
-        cb.field="Mother".into();cb.proposed_value="Different reading".into();
-        cb.evidence_kind=EvidenceKind::Direct;
-        db.insert_claim(&ca).unwrap();db.insert_claim(&cb).unwrap();
-        let mut data=Vec::new();export_json(&db,&mut data).unwrap();
-        let restored=Database::open_in_memory().unwrap();
-        import_json(&restored,&mut data.as_slice()).unwrap();
-        assert_eq!(restored.list_claims().unwrap(),vec![ca,cb]);
+        let a = Source::new("Family record");
+        let b = Source::new("Church register");
+        db.insert_source(&a).unwrap();
+        db.insert_source(&b).unwrap();
+        let mut ca = EvidenceClaim::new(p.id.clone(), a.id.clone());
+        ca.field = "Mother".into();
+        ca.proposed_value = "First reading".into();
+        ca.transcription = Some("Preserve original spelling".into());
+        ca.source_kind = SourceKind::Original;
+        let mut cb = EvidenceClaim::new(p.id.clone(), b.id.clone());
+        cb.field = "Mother".into();
+        cb.proposed_value = "Different reading".into();
+        cb.evidence_kind = EvidenceKind::Direct;
+        db.insert_claim(&ca).unwrap();
+        db.insert_claim(&cb).unwrap();
+        let mut data = Vec::new();
+        export_json(&db, &mut data).unwrap();
+        let restored = Database::open_in_memory().unwrap();
+        import_json(&restored, &mut data.as_slice()).unwrap();
+        assert_eq!(restored.list_claims().unwrap(), vec![ca, cb]);
         assert!(restored.list_all_relationships().unwrap().is_empty());
         assert!(restored.delete_person(&p.id).is_err());
         assert!(restored.delete_source(&a.id).is_err());
-        assert_eq!(restored.list_claims().unwrap().len(),2);
+        assert_eq!(restored.list_claims().unwrap().len(), 2);
     }
 }

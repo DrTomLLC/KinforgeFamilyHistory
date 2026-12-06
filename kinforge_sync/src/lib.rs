@@ -5,11 +5,14 @@
 //! generation file; divergent UUIDs abort the entire import.
 use chrono::{DateTime, Utc};
 use kinforge_core::{KinforgeError, KinforgeResult};
-use kinforge_import_export::json::{archive_counts, merge_json_additive, ArchiveCounts};
 use kinforge_import_export::export_json;
+use kinforge_import_export::json::{archive_counts, merge_json_additive, ArchiveCounts};
 use kinforge_storage::{backup::publish_new_file, Database};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 /// Legacy filenames, retained only to detect and protect old transfers.
@@ -105,7 +108,6 @@ pub trait SyncBackend: Send + Sync {
     fn status(&self, db: &Database) -> KinforgeResult<SyncStatus>;
 }
 
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bundle {
@@ -118,17 +120,35 @@ fn error(message: impl Into<String>) -> KinforgeError {
 }
 
 fn counts(c: &ArchiveCounts) -> ManifestCounts {
-    ManifestCounts { people:c.people, events:c.events, sources:c.sources,
-        relationships:c.relationships, places:c.places, citations:c.citations,
-        media:c.media, media_links:c.media_links, tasks:c.tasks, originals:c.originals, claims:c.claims }
+    ManifestCounts {
+        people: c.people,
+        events: c.events,
+        sources: c.sources,
+        relationships: c.relationships,
+        places: c.places,
+        citations: c.citations,
+        media: c.media,
+        media_links: c.media_links,
+        tasks: c.tasks,
+        originals: c.originals,
+        claims: c.claims,
+    }
 }
 
 fn generation_name(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return false };
-    let Some(stem) = name.strip_prefix(PREFIX).and_then(|s| s.strip_suffix(".json")) else { return false };
-    let Some((stamp, id)) = stem.split_once('_') else { return false };
-    stamp.len() == 23 && stamp.bytes().all(|c| c.is_ascii_digit())
-        && Uuid::parse_str(id).is_ok()
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(stem) = name
+        .strip_prefix(PREFIX)
+        .and_then(|s| s.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    let Some((stamp, id)) = stem.split_once('_') else {
+        return false;
+    };
+    stamp.len() == 23 && stamp.bytes().all(|c| c.is_ascii_digit()) && Uuid::parse_str(id).is_ok()
 }
 
 pub struct FileSyncBackend {
@@ -138,22 +158,32 @@ pub struct FileSyncBackend {
 
 impl FileSyncBackend {
     pub fn new(sync_dir: impl Into<PathBuf>) -> Self {
-        Self { sync_dir: sync_dir.into(), device_id: Uuid::new_v4().to_string() }
+        Self {
+            sync_dir: sync_dir.into(),
+            device_id: Uuid::new_v4().to_string(),
+        }
     }
 
     pub fn with_device_id(sync_dir: impl Into<PathBuf>, device_id: impl Into<String>) -> Self {
-        Self { sync_dir: sync_dir.into(), device_id: device_id.into() }
+        Self {
+            sync_dir: sync_dir.into(),
+            device_id: device_id.into(),
+        }
     }
 
     fn latest_path(&self) -> KinforgeResult<Option<PathBuf>> {
         // Explicit file selection is supported for older/conflicting generations.
         if self.sync_dir.is_file() {
             if !generation_name(&self.sync_dir) {
-                return Err(error("Select a Kinforge snapshot generation, not a legacy JSON file"));
+                return Err(error(
+                    "Select a Kinforge snapshot generation, not a legacy JSON file",
+                ));
             }
             return Ok(Some(self.sync_dir.clone()));
         }
-        if !self.sync_dir.try_exists()? { return Ok(None); }
+        if !self.sync_dir.try_exists()? {
+            return Ok(None);
+        }
         let mut paths = Vec::new();
         for entry in fs::read_dir(&self.sync_dir)? {
             let entry = entry?;
@@ -165,19 +195,31 @@ impl FileSyncBackend {
             }
         }
         paths.sort();
-        if let Some(path) = paths.pop() { return Ok(Some(path)); }
-        if self.sync_dir.join(EXPORT_FILE).try_exists()? || self.sync_dir.join(MANIFEST_FILE).try_exists()? {
+        if let Some(path) = paths.pop() {
+            return Ok(Some(path));
+        }
+        if self.sync_dir.join(EXPORT_FILE).try_exists()?
+            || self.sync_dir.join(MANIFEST_FILE).try_exists()?
+        {
             return Err(error("Legacy sync files are preserved but cannot be safely auto-merged. Review and import the legacy archive explicitly into a separate database, then push a new generation."));
         }
         Ok(None)
     }
 
     fn read_bundle(&self) -> KinforgeResult<Option<(PathBuf, Bundle, String)>> {
-        let Some(path) = self.latest_path()? else { return Ok(None) };
+        let Some(path) = self.latest_path()? else {
+            return Ok(None);
+        };
         let bundle: Bundle = serde_json::from_reader(fs::File::open(&path)?)
             .map_err(|e| error(format!("Invalid snapshot {}: {e}", path.display())))?;
-        if bundle.manifest.export_version != VERSION && bundle.manifest.export_version != "2.0.0" && bundle.manifest.export_version != "2.1.0" {
-            return Err(error(format!("Unsupported sync version {}", bundle.manifest.export_version)));
+        if bundle.manifest.export_version != VERSION
+            && bundle.manifest.export_version != "2.0.0"
+            && bundle.manifest.export_version != "2.1.0"
+        {
+            return Err(error(format!(
+                "Unsupported sync version {}",
+                bundle.manifest.export_version
+            )));
         }
         let content = serde_json::to_string(&bundle.archive).map_err(|e| error(e.to_string()))?;
         if counts(&archive_counts(&content)?) != bundle.manifest.counts {
@@ -192,7 +234,9 @@ impl FileSyncBackend {
 }
 
 impl SyncBackend for FileSyncBackend {
-    fn name(&self) -> &str { "file-snapshot" }
+    fn name(&self) -> &str {
+        "file-snapshot"
+    }
 
     fn push(&self, db: &Database) -> KinforgeResult<SyncResult> {
         fs::create_dir_all(&self.sync_dir)?;
@@ -201,32 +245,57 @@ impl SyncBackend for FileSyncBackend {
         let content = std::str::from_utf8(&data).map_err(|e| error(e.to_string()))?;
         let c = archive_counts(content)?;
         let now = Utc::now();
-        let manifest = SyncManifest { device_id:self.device_id.clone(), pushed_at:now,
-            export_version:VERSION.into(), counts:counts(&c) };
+        let manifest = SyncManifest {
+            device_id: self.device_id.clone(),
+            pushed_at: now,
+            export_version: VERSION.into(),
+            counts: counts(&c),
+        };
         let archive = serde_json::from_slice(&data).map_err(|e| error(e.to_string()))?;
         let bundle = Bundle { manifest, archive };
-        let path = self.sync_dir.join(format!("{PREFIX}{}_{}.json", now.format("%Y%m%d%H%M%S%9f"), Uuid::new_v4()));
+        let path = self.sync_dir.join(format!(
+            "{PREFIX}{}_{}.json",
+            now.format("%Y%m%d%H%M%S%9f"),
+            Uuid::new_v4()
+        ));
         publish_new_file(&path, |file| {
             serde_json::to_writer(file, &bundle).map_err(|e| error(e.to_string()))
         })?;
-        Ok(SyncResult { records_pushed:c.total(), snapshot_path:Some(path), ..Default::default() })
+        Ok(SyncResult {
+            records_pushed: c.total(),
+            snapshot_path: Some(path),
+            ..Default::default()
+        })
     }
 
     fn pull(&self, db: &Database) -> KinforgeResult<SyncResult> {
-        let (path, _, content) = self.read_bundle()?.ok_or_else(|| error("No snapshot generation found"))?;
+        let (path, _, content) = self
+            .read_bundle()?
+            .ok_or_else(|| error("No snapshot generation found"))?;
         let merged = merge_json_additive(db, &content)?;
-        Ok(SyncResult { records_pulled:merged.inserted, duplicates_skipped:merged.identical,
-            snapshot_path:Some(path), ..Default::default() })
+        Ok(SyncResult {
+            records_pulled: merged.inserted,
+            duplicates_skipped: merged.identical,
+            snapshot_path: Some(path),
+            ..Default::default()
+        })
     }
 
     fn status(&self, db: &Database) -> KinforgeResult<SyncStatus> {
         let (local_people, local_events, local_sources, local_relationships) = db.atomic(|| {
-            Ok((db.list_people()?.len(), db.list_all_events()?.len(),
-                db.list_sources()?.len(), db.list_all_relationships()?.len()))
+            Ok((
+                db.list_people()?.len(),
+                db.list_all_events()?.len(),
+                db.list_sources()?.len(),
+                db.list_all_relationships()?.len(),
+            ))
         })?;
         let manifest = self.read_manifest()?;
         Ok(SyncStatus {
-            local_people, local_events, local_sources, local_relationships,
+            local_people,
+            local_events,
+            local_sources,
+            local_relationships,
             remote_people: manifest.as_ref().map_or(0, |m| m.counts.people),
             remote_events: manifest.as_ref().map_or(0, |m| m.counts.events),
             remote_sources: manifest.as_ref().map_or(0, |m| m.counts.sources),
@@ -255,8 +324,17 @@ mod tests {
     use std::env;
 
     struct TestDir(PathBuf);
-    impl Drop for TestDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
-    impl std::ops::Deref for TestDir { type Target = Path; fn deref(&self) -> &Path { &self.0 } }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    impl std::ops::Deref for TestDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
     fn temp_sync_dir() -> TestDir {
         let dir = env::temp_dir()
             .join("kinforge_sync_tests")
@@ -299,7 +377,10 @@ mod tests {
         let backend = FileSyncBackend::with_device_id(sync_dir.to_path_buf(), "device-abc");
         backend.push(a.database()).unwrap();
 
-        let manifest = backend.read_manifest().unwrap().expect("manifest should exist");
+        let manifest = backend
+            .read_manifest()
+            .unwrap()
+            .expect("manifest should exist");
         assert_eq!(manifest.device_id, "device-abc");
         assert_eq!(manifest.counts.people, 1);
     }
@@ -321,7 +402,10 @@ mod tests {
         let dst = app();
         let result = backend.pull(dst.database()).unwrap();
 
-        assert!(result.records_pulled >= 2, "expected at least 2 people pulled");
+        assert!(
+            result.records_pulled >= 2,
+            "expected at least 2 people pulled"
+        );
         let people = dst.list_people().unwrap();
         assert_eq!(people.len(), 2);
     }
@@ -383,12 +467,14 @@ mod tests {
     #[test]
     fn generations_preserve_old_bytes_and_explicit_selection() {
         let src = app();
-        src.add_person(Some("First"), Some("Record"), Sex::Unknown, None).unwrap();
+        src.add_person(Some("First"), Some("Record"), Sex::Unknown, None)
+            .unwrap();
         let dir = temp_sync_dir();
         let backend = FileSyncBackend::new(dir.to_path_buf());
         let first = backend.push(src.database()).unwrap().snapshot_path.unwrap();
         let old = fs::read(&first).unwrap();
-        src.add_person(Some("Second"), Some("Record"), Sex::Unknown, None).unwrap();
+        src.add_person(Some("Second"), Some("Record"), Sex::Unknown, None)
+            .unwrap();
         let second = backend.push(src.database()).unwrap().snapshot_path.unwrap();
         assert_ne!(first, second);
         assert_eq!(fs::read(&first).unwrap(), old);
@@ -404,13 +490,17 @@ mod tests {
     fn full_metadata_and_hierarchical_places_transfer() {
         use kinforge_core::models::*;
         let src = app();
-        let p = src.add_person(Some("Research"), Some("Person"), Sex::Unknown, None).unwrap();
+        let p = src
+            .add_person(Some("Research"), Some("Person"), Sex::Unknown, None)
+            .unwrap();
         let parent = Place::new("Z parent");
         let mut child = Place::new("A child");
         child.parent_id = Some(parent.id.clone());
         src.database().insert_place(&parent).unwrap();
         src.database().insert_place(&child).unwrap();
-        let ev = src.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
+        let ev = src
+            .add_event(p.id.clone(), EventType::Birth, None, None, None)
+            .unwrap();
         let source = Source::new("Register");
         src.database().insert_source(&source).unwrap();
         let cit = Citation::new(source.id.clone(), ev.id.clone());
@@ -432,14 +522,21 @@ mod tests {
         assert_eq!(dst.database().get_place(&child.id).unwrap(), child);
         assert_eq!(dst.database().list_all_citations().unwrap(), vec![cit]);
         assert_eq!(dst.database().list_tasks().unwrap(), vec![task]);
-        assert_eq!(dst.database().list_media_links_for_media(&media.id).unwrap(), vec![link]);
+        assert_eq!(
+            dst.database()
+                .list_media_links_for_media(&media.id)
+                .unwrap(),
+            vec![link]
+        );
         assert_eq!(backend.pull(dst.database()).unwrap().duplicates_skipped, 9);
     }
 
     #[test]
     fn divergent_uuid_aborts_without_importing_other_records() {
         let src = app();
-        let mut p = src.add_person(Some("Original"), Some("Name"), Sex::Unknown, None).unwrap();
+        let mut p = src
+            .add_person(Some("Original"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
         let dir = temp_sync_dir();
         let backend = FileSyncBackend::new(dir.to_path_buf());
         backend.push(src.database()).unwrap();
@@ -447,9 +544,14 @@ mod tests {
         backend.pull(dst.database()).unwrap();
         p.notes = Some("New remote evidence".into());
         src.update_person(p.clone()).unwrap();
-        src.add_person(Some("Additional"), Some("Person"), Sex::Unknown, None).unwrap();
+        src.add_person(Some("Additional"), Some("Person"), Sex::Unknown, None)
+            .unwrap();
         backend.push(src.database()).unwrap();
-        assert!(backend.pull(dst.database()).unwrap_err().to_string().contains("Conflicting"));
+        assert!(backend
+            .pull(dst.database())
+            .unwrap_err()
+            .to_string()
+            .contains("Conflicting"));
         assert_eq!(dst.list_people().unwrap().len(), 1);
         assert_eq!(dst.get_person(&p.id).unwrap().notes, None);
     }
@@ -479,7 +581,12 @@ mod tests {
         let src = app();
         let media = Media::new("Register image", MediaType::Photo);
         src.database().insert_media(&media).unwrap();
-        let original = ManagedOriginal::new(media.id.clone(), "register.png".into(), vec![0,255,13,10,42]).unwrap();
+        let original = ManagedOriginal::new(
+            media.id.clone(),
+            "register.png".into(),
+            vec![0, 255, 13, 10, 42],
+        )
+        .unwrap();
         src.database().insert_original(&original).unwrap();
         let dir = temp_sync_dir();
         let backend = FileSyncBackend::new(dir.to_path_buf());
@@ -501,23 +608,32 @@ mod tests {
     #[test]
     fn independent_claims_transfer_and_divergent_assessment_is_atomic() {
         use kinforge_core::models::*;
-        let src=app();
-        let p=src.add_person(Some("Subject"),None,Sex::Unknown,None).unwrap();
-        let source=src.add_source("Register",None,None,None,None,None).unwrap();
-        let mut c=EvidenceClaim::new(p.id.clone(),source.id.clone());
-        c.field="Mother".into();c.proposed_value="Reading A".into();
+        let src = app();
+        let p = src
+            .add_person(Some("Subject"), None, Sex::Unknown, None)
+            .unwrap();
+        let source = src
+            .add_source("Register", None, None, None, None, None)
+            .unwrap();
+        let mut c = EvidenceClaim::new(p.id.clone(), source.id.clone());
+        c.field = "Mother".into();
+        c.proposed_value = "Reading A".into();
         src.create_claim(c.clone()).unwrap();
-        let dir=temp_sync_dir();let backend=FileSyncBackend::new(dir.to_path_buf());
-        assert_eq!(backend.push(src.database()).unwrap().records_pushed,3);
-        let dst=app();
-        assert_eq!(backend.pull(dst.database()).unwrap().records_pulled,3);
-        assert_eq!(dst.list_claims().unwrap(),vec![c.clone()]);
-        let mut revised=c.clone();revised.status=ClaimStatus::Rejected;revised.rationale=Some("Conflicting original record".into());
-        src.update_claim_checked(&c,revised).unwrap();
-        src.add_person(Some("New"),None,Sex::Unknown,None).unwrap();
+        let dir = temp_sync_dir();
+        let backend = FileSyncBackend::new(dir.to_path_buf());
+        assert_eq!(backend.push(src.database()).unwrap().records_pushed, 3);
+        let dst = app();
+        assert_eq!(backend.pull(dst.database()).unwrap().records_pulled, 3);
+        assert_eq!(dst.list_claims().unwrap(), vec![c.clone()]);
+        let mut revised = c.clone();
+        revised.status = ClaimStatus::Rejected;
+        revised.rationale = Some("Conflicting original record".into());
+        src.update_claim_checked(&c, revised).unwrap();
+        src.add_person(Some("New"), None, Sex::Unknown, None)
+            .unwrap();
         backend.push(src.database()).unwrap();
         assert!(backend.pull(dst.database()).is_err());
-        assert_eq!(dst.list_claims().unwrap(),vec![c]);
-        assert_eq!(dst.list_people().unwrap().len(),1);
+        assert_eq!(dst.list_claims().unwrap(), vec![c]);
+        assert_eq!(dst.list_people().unwrap().len(), 1);
     }
 }

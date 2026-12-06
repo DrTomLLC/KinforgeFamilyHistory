@@ -1,9 +1,9 @@
 mod person_merge;
-pub use person_merge::{MergeReview, MergeResult, MergeSide};
-use kinforge_config::{BackupPolicy,Config};
+use kinforge_config::{BackupPolicy, Config};
 use kinforge_core::{models::*, validation, KinforgeError, KinforgeResult};
 use kinforge_plugin_api::{PluginEvent, PluginRegistry};
 use kinforge_storage::{repository::DatabaseStats, Database, FtsResult};
+pub use person_merge::{MergeResult, MergeReview, MergeSide};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -42,7 +42,7 @@ pub struct Application {
     db: Database,
     pub config: Config,
     plugins: Mutex<PluginRegistry>,
-    last_backup_token: Mutex<Option<(u64,i64)>>,
+    last_backup_token: Mutex<Option<(u64, i64)>>,
     backup_session: std::sync::Arc<()>,
 }
 
@@ -78,16 +78,16 @@ impl Application {
 
 impl Application {
     pub fn open(config: Config) -> KinforgeResult<Self> {
-        Self::open_with_backup_policy(config,false)
+        Self::open_with_backup_policy(config, false)
     }
 
     /// Desktop schedules ordinary startup backups after opening. Migration
     /// recovery remains a mandatory verified barrier before schema changes.
     pub fn open_desktop(config: Config) -> KinforgeResult<Self> {
-        Self::open_with_backup_policy(config,true)
+        Self::open_with_backup_policy(config, true)
     }
 
-    fn open_with_backup_policy(mut config: Config,defer_ordinary:bool) -> KinforgeResult<Self> {
+    fn open_with_backup_policy(mut config: Config, defer_ordinary: bool) -> KinforgeResult<Self> {
         config.validate()?;
         // Ensure the database parent directory exists.
         if let Some(parent) = config.database_path.parent() {
@@ -98,30 +98,49 @@ impl Application {
 
         // Resolve aliases before opening/backup scoping. For a new database
         // resolve the parent without creating a second database.
-        let path=&config.database_path;
-        config.database_path=if path.try_exists()? {std::fs::canonicalize(path)?} else {
-            let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            std::fs::canonicalize(parent)?.join(path.file_name().ok_or_else(||KinforgeError::Validation("Missing database filename".into()))?)
+        let path = &config.database_path;
+        config.database_path = if path.try_exists()? {
+            std::fs::canonicalize(path)?
+        } else {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            std::fs::canonicalize(parent)?.join(
+                path.file_name()
+                    .ok_or_else(|| KinforgeError::Validation("Missing database filename".into()))?,
+            )
         };
         // Existing databases must have a verified snapshot before migration.
         if config.database_path.try_exists()? {
             let needs_migration = kinforge_storage::backup::needs_migration(&config.database_path)?;
             if needs_migration {
                 // Keep the rollback version outside ordinary retention.
-                let dir=backup_dir_for(&config)?.join("recovery");
+                let dir = backup_dir_for(&config)?.join("recovery");
                 std::fs::create_dir_all(&dir)?;
                 if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
-                    return Err(KinforgeError::Validation("Recovery directory must be a real directory".into()));
+                    return Err(KinforgeError::Validation(
+                        "Recovery directory must be a real directory".into(),
+                    ));
                 }
-                kinforge_storage::backup::snapshot_file(&config.database_path,&kinforge_storage::backup::new_snapshot_path(&dir))?;
+                kinforge_storage::backup::snapshot_file(
+                    &config.database_path,
+                    &kinforge_storage::backup::new_snapshot_path(&dir),
+                )?;
             }
             if (!defer_ordinary && config.backup_on_open) || needs_migration {
-                create_backup(&config, None,false)?;
+                create_backup(&config, None, false)?;
             }
         }
 
         let db = Database::open(&config.database_path)?;
-        Ok(Self { db, config, plugins: Mutex::new(PluginRegistry::new()), last_backup_token:Mutex::new(None), backup_session:std::sync::Arc::new(()) })
+        Ok(Self {
+            db,
+            config,
+            plugins: Mutex::new(PluginRegistry::new()),
+            last_backup_token: Mutex::new(None),
+            backup_session: std::sync::Arc::new(()),
+        })
     }
 
     pub fn open_in_memory() -> KinforgeResult<Self> {
@@ -131,7 +150,7 @@ impl Application {
             config: Config::default(),
             plugins: Mutex::new(PluginRegistry::new()),
             last_backup_token: Mutex::new(None),
-            backup_session:std::sync::Arc::new(()),
+            backup_session: std::sync::Arc::new(()),
         })
     }
 
@@ -163,7 +182,9 @@ impl Application {
         person.notes = notes.map(|s| s.to_string());
         validation::validate_person(&person)?;
         self.db.insert_person(&person)?;
-        self.fire(PluginEvent::PersonAdded { name: person.display_name() });
+        self.fire(PluginEvent::PersonAdded {
+            name: person.display_name(),
+        });
         Ok(person)
     }
 
@@ -175,18 +196,18 @@ impl Application {
         surname: Option<&str>,
         name_type: NameType,
     ) -> KinforgeResult<Person> {
-        self.protected_atomic(true,||{
-        let mut person = self.db.get_person(person_id)?;
-        person.names.push(PersonName {
-            given: given.map(|s| s.to_string()),
-            surname: surname.map(|s| s.to_string()),
-            name_type,
-            prefix: None,
-            suffix: None,
-        });
-        validation::validate_person(&person)?;
-        self.db.update_person(&person)?;
-        Ok(person)
+        self.protected_atomic(true, || {
+            let mut person = self.db.get_person(person_id)?;
+            person.names.push(PersonName {
+                given: given.map(|s| s.to_string()),
+                surname: surname.map(|s| s.to_string()),
+                name_type,
+                prefix: None,
+                suffix: None,
+            });
+            validation::validate_person(&person)?;
+            self.db.update_person(&person)?;
+            Ok(person)
         })
     }
 
@@ -202,26 +223,27 @@ impl Application {
         surname: Option<Option<String>>,
         name_type: Option<NameType>,
     ) -> KinforgeResult<Person> {
-        self.protected_atomic(true,||{
-        let mut person = self.db.get_person(person_id)?;
-        let entry = person.names.get_mut(index).ok_or_else(|| {
-            KinforgeError::InvalidField {
-                field: "name index".to_string(),
-                value: index.to_string(),
+        self.protected_atomic(true, || {
+            let mut person = self.db.get_person(person_id)?;
+            let entry = person
+                .names
+                .get_mut(index)
+                .ok_or_else(|| KinforgeError::InvalidField {
+                    field: "name index".to_string(),
+                    value: index.to_string(),
+                })?;
+            if let Some(g) = given {
+                entry.given = g;
             }
-        })?;
-        if let Some(g) = given {
-            entry.given = g;
-        }
-        if let Some(s) = surname {
-            entry.surname = s;
-        }
-        if let Some(nt) = name_type {
-            entry.name_type = nt;
-        }
-        validation::validate_person(&person)?;
-        self.db.update_person(&person)?;
-        Ok(person)
+            if let Some(s) = surname {
+                entry.surname = s;
+            }
+            if let Some(nt) = name_type {
+                entry.name_type = nt;
+            }
+            validation::validate_person(&person)?;
+            self.db.update_person(&person)?;
+            Ok(person)
         })
     }
 
@@ -234,23 +256,23 @@ impl Application {
         person_id: &PersonId,
         index: usize,
     ) -> KinforgeResult<Person> {
-        self.protected_atomic(true,||{
-        let mut person = self.db.get_person(person_id)?;
-        if person.names.len() <= 1 && index == 0 {
-            return Err(KinforgeError::InvalidField {
-                field: "name index".to_string(),
-                value: "cannot delete the only name; delete the person instead".to_string(),
-            });
-        }
-        if index >= person.names.len() {
-            return Err(KinforgeError::InvalidField {
-                field: "name index".to_string(),
-                value: format!("{} (person has {} name(s))", index, person.names.len()),
-            });
-        }
-        person.names.remove(index);
-        self.db.update_person(&person)?;
-        Ok(person)
+        self.protected_atomic(true, || {
+            let mut person = self.db.get_person(person_id)?;
+            if person.names.len() <= 1 && index == 0 {
+                return Err(KinforgeError::InvalidField {
+                    field: "name index".to_string(),
+                    value: "cannot delete the only name; delete the person instead".to_string(),
+                });
+            }
+            if index >= person.names.len() {
+                return Err(KinforgeError::InvalidField {
+                    field: "name index".to_string(),
+                    value: format!("{} (person has {} name(s))", index, person.names.len()),
+                });
+            }
+            person.names.remove(index);
+            self.db.update_person(&person)?;
+            Ok(person)
         })
     }
 
@@ -292,13 +314,22 @@ impl Application {
 
     pub fn update_person(&self, person: Person) -> KinforgeResult<Person> {
         validation::validate_person(&person)?;
-        self.protected_atomic(true,||{self.db.update_person(&person)?;Ok(person)})
+        self.protected_atomic(true, || {
+            self.db.update_person(&person)?;
+            Ok(person)
+        })
     }
 
     /// Reject stale desktop edits instead of silently overwriting other changes.
-    pub fn update_person_checked(&self, original: &Person, updated: Person) -> KinforgeResult<Person> {
+    pub fn update_person_checked(
+        &self,
+        original: &Person,
+        updated: Person,
+    ) -> KinforgeResult<Person> {
         if original.id != updated.id {
-            return Err(KinforgeError::Validation("Person editor cannot change identity".into()));
+            return Err(KinforgeError::Validation(
+                "Person editor cannot change identity".into(),
+            ));
         }
         validation::validate_person(&updated)?;
         self.protected_atomic(original!=&updated,|| {
@@ -319,7 +350,7 @@ impl Application {
     }
 
     pub fn delete_person(&self, id: &PersonId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_person(id))
+        self.protected_atomic(true, || self.db.delete_person(id))
     }
 
     // ── ID resolution (full UUID or unambiguous prefix) ────────────────────
@@ -353,9 +384,7 @@ impl Application {
         if let Ok(rid) = RelationshipId::from_str(input) {
             return Ok(rid);
         }
-        self.db
-            .find_relationship_by_id_prefix(input)
-            .map(|r| r.id)
+        self.db.find_relationship_by_id_prefix(input).map(|r| r.id)
     }
 
     /// Resolve a source ID from a full UUID string or a short unambiguous prefix.
@@ -407,8 +436,12 @@ impl Application {
     }
 
     /// Explicit caller-selected merge using the same checked transaction as the desktop.
-    pub fn merge_person(&self,source_id:&PersonId,target_id:&PersonId)->KinforgeResult<Person>{
-        let review=self.review_person_merge(source_id,target_id)?;
+    pub fn merge_person(
+        &self,
+        source_id: &PersonId,
+        target_id: &PersonId,
+    ) -> KinforgeResult<Person> {
+        let review = self.review_person_merge(source_id, target_id)?;
         Ok(self.commit_person_merge(&review)?.person)
     }
 
@@ -422,7 +455,10 @@ impl Application {
         let mut children = std::collections::HashMap::<PersonId, Vec<PersonId>>::new();
         for r in &relationships {
             if r.rel_type == RelationshipType::ParentChild {
-                children.entry(r.person1_id.clone()).or_default().push(r.person2_id.clone());
+                children
+                    .entry(r.person1_id.clone())
+                    .or_default()
+                    .push(r.person2_id.clone());
             }
         }
         for r in &relationships {
@@ -431,14 +467,27 @@ impl Application {
                 let mut todo = vec![r.person2_id.clone()];
                 let mut visited = std::collections::HashSet::new();
                 while let Some(id) = todo.pop() {
-                    if id == r.person1_id { cyclic = true; break; }
+                    if id == r.person1_id {
+                        cyclic = true;
+                        break;
+                    }
                     if visited.insert(id.clone()) {
-                        if let Some(next) = children.get(&id) { todo.extend(next.iter().cloned()); }
+                        if let Some(next) = children.get(&id) {
+                            todo.extend(next.iter().cloned());
+                        }
                     }
                 }
             }
-            if cyclic { issues.push(IntegrityIssue { severity:"error",entity_type:"Relationship".into(),
-                id:r.id.to_string(),message:"Self relationship or biological ancestry cycle; review supporting evidence".into() }); }
+            if cyclic {
+                issues.push(IntegrityIssue {
+                    severity: "error",
+                    entity_type: "Relationship".into(),
+                    id: r.id.to_string(),
+                    message:
+                        "Self relationship or biological ancestry cycle; review supporting evidence"
+                            .into(),
+                });
+            }
         }
 
         // People with no names
@@ -544,7 +593,12 @@ impl Application {
                 // Only flag duplicates for singleton event types
                 let singleton = matches!(
                     event.event_type,
-                    EventType::Birth | EventType::Death | EventType::Burial | EventType::Baptism | EventType::Christening | EventType::AdultChristening
+                    EventType::Birth
+                        | EventType::Death
+                        | EventType::Burial
+                        | EventType::Baptism
+                        | EventType::Christening
+                        | EventType::AdultChristening
                 );
                 if singleton && !seen_types.insert(key.clone()) {
                     issues.push(IntegrityIssue {
@@ -586,16 +640,8 @@ impl Application {
             let mut name_map: HashMap<String, Vec<String>> = HashMap::new();
             for person in &all {
                 if let Some(name) = person.names.first() {
-                    let given = name
-                        .given
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase();
-                    let surname = name
-                        .surname
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase();
+                    let given = name.given.as_deref().unwrap_or("").to_lowercase();
+                    let surname = name.surname.as_deref().unwrap_or("").to_lowercase();
                     if !given.is_empty() || !surname.is_empty() {
                         let key = format!("{}|{}", given, surname);
                         name_map.entry(key).or_default().push(person.id.to_string());
@@ -644,11 +690,15 @@ impl Application {
                 validation::validate_place(&place)?;
                 self.db.insert_place(&place)?;
                 Some(place.id)
-            } else { None };
+            } else {
+                None
+            };
             self.db.insert_event(&event)?;
             Ok(event)
         })?;
-        let person_name = self.db.get_person(&event.person_id)
+        let person_name = self
+            .db
+            .get_person(&event.person_id)
             .map(|p| p.display_name())
             .unwrap_or_default();
         self.fire(PluginEvent::EventAdded {
@@ -659,31 +709,51 @@ impl Application {
     }
 
     /// Select an existing place by identity; never create an ambiguous duplicate.
-    pub fn add_event_at_place(&self, person_id: PersonId, event_type: EventType,
-        date: Option<EventDate>, place_id: Option<PlaceId>, notes: Option<&str>) -> KinforgeResult<Event> {
-        let event=self.db.atomic(||{
+    pub fn add_event_at_place(
+        &self,
+        person_id: PersonId,
+        event_type: EventType,
+        date: Option<EventDate>,
+        place_id: Option<PlaceId>,
+        notes: Option<&str>,
+    ) -> KinforgeResult<Event> {
+        let event = self.db.atomic(|| {
             self.db.get_person(&person_id)?;
-            if let Some(id)=&place_id {self.db.get_place(id)?;}
-            let mut event=Event::new(event_type,person_id);
-            event.date=date;
-            event.place_id=place_id;
-            event.notes=notes.map(str::to_owned);
+            if let Some(id) = &place_id {
+                self.db.get_place(id)?;
+            }
+            let mut event = Event::new(event_type, person_id);
+            event.date = date;
+            event.place_id = place_id;
+            event.notes = notes.map(str::to_owned);
             self.db.insert_event(&event)?;
             Ok(event)
         })?;
-        let person_name=self.db.get_person(&event.person_id)?.display_name();
-        self.fire(PluginEvent::EventAdded{event_type:event.event_type.to_string(),person_name});
+        let person_name = self.db.get_person(&event.person_id)?.display_name();
+        self.fire(PluginEvent::EventAdded {
+            event_type: event.event_type.to_string(),
+            person_name,
+        });
         Ok(event)
     }
 
     pub fn update_event(&self, event: Event) -> KinforgeResult<Event> {
         validation::validate_event(&event)?;
-        self.protected_atomic(true,||{self.db.update_event(&event)?;Ok(event)})
+        self.protected_atomic(true, || {
+            self.db.update_event(&event)?;
+            Ok(event)
+        })
     }
 
     pub fn update_event_checked(&self, original: &Event, updated: Event) -> KinforgeResult<Event> {
-        if original.id != updated.id || original.person_id != updated.person_id || original.partner_id != updated.partner_id || original.additional_parent_id != updated.additional_parent_id {
-            return Err(KinforgeError::Validation("Event editor cannot change event or person identity".into()));
+        if original.id != updated.id
+            || original.person_id != updated.person_id
+            || original.partner_id != updated.partner_id
+            || original.additional_parent_id != updated.additional_parent_id
+        {
+            return Err(KinforgeError::Validation(
+                "Event editor cannot change event or person identity".into(),
+            ));
         }
         validation::validate_event(&updated)?;
         self.protected_atomic(original!=&updated,|| {
@@ -696,7 +766,7 @@ impl Application {
     }
 
     pub fn delete_event(&self, id: &EventId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_event(id))
+        self.protected_atomic(true, || self.db.delete_event(id))
     }
 
     pub fn list_events_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Event>> {
@@ -731,23 +801,34 @@ impl Application {
 
     pub fn update_place(&self, place: Place) -> KinforgeResult<Place> {
         validation::validate_place(&place)?;
-        self.protected_atomic(true,||{self.db.update_place(&place)?;Ok(place)})
+        self.protected_atomic(true, || {
+            self.db.update_place(&place)?;
+            Ok(place)
+        })
     }
 
-    pub fn update_place_checked(&self, original:&Place, updated:Place)->KinforgeResult<Place> {
-        if original.id!=updated.id {return Err(KinforgeError::Validation("Place identity cannot change".into()));}
+    pub fn update_place_checked(&self, original: &Place, updated: Place) -> KinforgeResult<Place> {
+        if original.id != updated.id {
+            return Err(KinforgeError::Validation(
+                "Place identity cannot change".into(),
+            ));
+        }
         validation::validate_place(&updated)?;
-        self.protected_atomic(original!=&updated,|| {
-            if self.db.get_place(&original.id)?!=*original {
-                return Err(KinforgeError::Validation("Place changed since editing began; reopen and review".into()));
+        self.protected_atomic(original != &updated, || {
+            if self.db.get_place(&original.id)? != *original {
+                return Err(KinforgeError::Validation(
+                    "Place changed since editing began; reopen and review".into(),
+                ));
             }
-            if original!=&updated {self.db.update_place(&updated)?;}
+            if original != &updated {
+                self.db.update_place(&updated)?;
+            }
             Ok(updated)
         })
     }
 
     pub fn delete_place(&self, id: &PlaceId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_place(id))
+        self.protected_atomic(true, || self.db.delete_place(id))
     }
 
     pub fn list_places(&self) -> KinforgeResult<Vec<Place>> {
@@ -783,12 +864,14 @@ impl Application {
         rel.notes = notes.map(|s| s.to_string());
         validation::validate_relationship(&rel)?;
         self.db.insert_relationship(&rel)?;
-        self.fire(PluginEvent::RelationshipAdded { rel_type: rel.rel_type.to_string() });
+        self.fire(PluginEvent::RelationshipAdded {
+            rel_type: rel.rel_type.to_string(),
+        });
         Ok(rel)
     }
 
     pub fn delete_relationship(&self, id: &RelationshipId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_relationship(id))
+        self.protected_atomic(true, || self.db.delete_relationship(id))
     }
 
     pub fn get_relationship(&self, id: &RelationshipId) -> KinforgeResult<Relationship> {
@@ -797,17 +880,33 @@ impl Application {
 
     pub fn update_relationship(&self, rel: Relationship) -> KinforgeResult<Relationship> {
         validation::validate_relationship(&rel)?;
-        self.protected_atomic(true,||{self.db.update_relationship(&rel)?;Ok(rel)})
+        self.protected_atomic(true, || {
+            self.db.update_relationship(&rel)?;
+            Ok(rel)
+        })
     }
 
-    pub fn update_relationship_checked(&self, original: &Relationship, updated: Relationship) -> KinforgeResult<Relationship> {
-        if original.id != updated.id { return Err(KinforgeError::Validation("Relationship identity cannot change".into())); }
+    pub fn update_relationship_checked(
+        &self,
+        original: &Relationship,
+        updated: Relationship,
+    ) -> KinforgeResult<Relationship> {
+        if original.id != updated.id {
+            return Err(KinforgeError::Validation(
+                "Relationship identity cannot change".into(),
+            ));
+        }
         validation::validate_relationship(&updated)?;
-        self.protected_atomic(original!=&updated,|| {
+        self.protected_atomic(original != &updated, || {
             if self.db.get_relationship(&original.id)? != *original {
-                return Err(KinforgeError::Validation("Relationship changed since editing began. Reopen and review both versions.".into()));
+                return Err(KinforgeError::Validation(
+                    "Relationship changed since editing began. Reopen and review both versions."
+                        .into(),
+                ));
             }
-            if original != &updated { self.db.update_relationship(&updated)?; }
+            if original != &updated {
+                self.db.update_relationship(&updated)?;
+            }
             Ok(updated)
         })
     }
@@ -821,25 +920,38 @@ impl Application {
 
     // ── Sources ─────────────────────────────────────────────────────────────
 
-    pub fn create_claim(&self, claim: EvidenceClaim)->KinforgeResult<EvidenceClaim> {
+    pub fn create_claim(&self, claim: EvidenceClaim) -> KinforgeResult<EvidenceClaim> {
         self.db.insert_claim(&claim)?;
         Ok(claim)
     }
 
-    pub fn list_claims(&self)->KinforgeResult<Vec<EvidenceClaim>> {
+    pub fn list_claims(&self) -> KinforgeResult<Vec<EvidenceClaim>> {
         self.db.list_claims()
     }
 
-    pub fn update_claim_checked(&self,original:&EvidenceClaim,updated:EvidenceClaim)->KinforgeResult<EvidenceClaim> {
-        if original.id!=updated.id || original.person_id!=updated.person_id || original.source_id!=updated.source_id {
-            return Err(KinforgeError::Validation("Claim identity, person and source cannot change; add a separate claim".into()));
+    pub fn update_claim_checked(
+        &self,
+        original: &EvidenceClaim,
+        updated: EvidenceClaim,
+    ) -> KinforgeResult<EvidenceClaim> {
+        if original.id != updated.id
+            || original.person_id != updated.person_id
+            || original.source_id != updated.source_id
+        {
+            return Err(KinforgeError::Validation(
+                "Claim identity, person and source cannot change; add a separate claim".into(),
+            ));
         }
         updated.validate()?;
-        self.protected_atomic(original!=&updated,|| {
-            if self.db.get_claim(&original.id)?!=*original {
-                return Err(KinforgeError::Validation("Claim changed since editing began; reopen and review".into()));
+        self.protected_atomic(original != &updated, || {
+            if self.db.get_claim(&original.id)? != *original {
+                return Err(KinforgeError::Validation(
+                    "Claim changed since editing began; reopen and review".into(),
+                ));
             }
-            if original!=&updated {self.db.update_claim(&updated)?;}
+            if original != &updated {
+                self.db.update_claim(&updated)?;
+            }
             Ok(updated)
         })
     }
@@ -866,23 +978,38 @@ impl Application {
 
     pub fn update_source(&self, source: Source) -> KinforgeResult<Source> {
         validation::validate_source(&source)?;
-        self.protected_atomic(true,||{self.db.update_source(&source)?;Ok(source)})
+        self.protected_atomic(true, || {
+            self.db.update_source(&source)?;
+            Ok(source)
+        })
     }
 
-    pub fn update_source_checked(&self, original: &Source, updated: Source) -> KinforgeResult<Source> {
-        if original.id != updated.id { return Err(KinforgeError::Validation("Source identity cannot change".into())); }
+    pub fn update_source_checked(
+        &self,
+        original: &Source,
+        updated: Source,
+    ) -> KinforgeResult<Source> {
+        if original.id != updated.id {
+            return Err(KinforgeError::Validation(
+                "Source identity cannot change".into(),
+            ));
+        }
         validation::validate_source(&updated)?;
-        self.protected_atomic(original!=&updated,|| {
+        self.protected_atomic(original != &updated, || {
             if self.db.get_source(&original.id)? != *original {
-                return Err(KinforgeError::Validation("Source changed since editing began. Reopen and review both versions.".into()));
+                return Err(KinforgeError::Validation(
+                    "Source changed since editing began. Reopen and review both versions.".into(),
+                ));
             }
-            if original != &updated { self.db.update_source(&updated)?; }
+            if original != &updated {
+                self.db.update_source(&updated)?;
+            }
             Ok(updated)
         })
     }
 
     pub fn delete_source(&self, id: &SourceId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_source(id))
+        self.protected_atomic(true, || self.db.delete_source(id))
     }
 
     pub fn get_source(&self, id: &SourceId) -> KinforgeResult<Source> {
@@ -912,24 +1039,37 @@ impl Application {
     }
 
     pub fn update_citation(&self, citation: Citation) -> KinforgeResult<Citation> {
-        self.protected_atomic(true,||{self.db.update_citation(&citation)?;Ok(citation)})
+        self.protected_atomic(true, || {
+            self.db.update_citation(&citation)?;
+            Ok(citation)
+        })
     }
 
-    pub fn update_citation_checked(&self, original: &Citation, updated: Citation) -> KinforgeResult<Citation> {
+    pub fn update_citation_checked(
+        &self,
+        original: &Citation,
+        updated: Citation,
+    ) -> KinforgeResult<Citation> {
         if original.id != updated.id || original.event_id != updated.event_id {
-            return Err(KinforgeError::Validation("Citation or event identity cannot change".into()));
+            return Err(KinforgeError::Validation(
+                "Citation or event identity cannot change".into(),
+            ));
         }
-        self.protected_atomic(original!=&updated,|| {
+        self.protected_atomic(original != &updated, || {
             if self.db.get_citation(&original.id)? != *original {
-                return Err(KinforgeError::Validation("Citation changed since editing began. Reopen and review both versions.".into()));
+                return Err(KinforgeError::Validation(
+                    "Citation changed since editing began. Reopen and review both versions.".into(),
+                ));
             }
-            if original != &updated { self.db.update_citation(&updated)?; }
+            if original != &updated {
+                self.db.update_citation(&updated)?;
+            }
             Ok(updated)
         })
     }
 
     pub fn delete_citation(&self, id: &CitationId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_citation(id))
+        self.protected_atomic(true, || self.db.delete_citation(id))
     }
 
     pub fn get_citation(&self, id: &CitationId) -> KinforgeResult<Citation> {
@@ -940,10 +1080,7 @@ impl Application {
         self.db.list_citations_for_event(event_id)
     }
 
-    pub fn list_citations_for_source(
-        &self,
-        source_id: &SourceId,
-    ) -> KinforgeResult<Vec<Citation>> {
+    pub fn list_citations_for_source(&self, source_id: &SourceId) -> KinforgeResult<Vec<Citation>> {
         self.db.list_citations_for_source(source_id)
     }
 
@@ -967,46 +1104,69 @@ impl Application {
         m.url = url.map(|s| s.to_string());
         m.description = description.map(|s| s.to_string());
         m.date = date.map(|s| s.to_string());
-        self.create_media(m,None)
+        self.create_media(m, None)
     }
 
     /// Create metadata or an external reference with an optional initial
     /// attachment. A failed attachment must leave no partial record.
-    pub fn create_media(&self,media:Media,link:Option<(MediaEntityType,String)>)->KinforgeResult<Media>{
+    pub fn create_media(
+        &self,
+        media: Media,
+        link: Option<(MediaEntityType, String)>,
+    ) -> KinforgeResult<Media> {
         Self::validate_media(&media)?;
-        self.db.atomic(||{
-            self.db.insert_media(&media)?;
-            if let Some((kind,id))=link{self.db.insert_media_link(&MediaLink::new(media.id.clone(),kind,id))?;}
-            Ok(media)
-        })
-    }
-
-    fn validate_media(media:&Media)->KinforgeResult<()>{
-        if media.title.trim().is_empty(){return Err(KinforgeError::Validation("Media title is required".into()));}
-        Ok(())
-    }
-
-    /// Import an actual document, independently of its original filesystem path.
-    pub fn import_original(&self, title: &str, media_type: MediaType, path: &Path,
-        link: Option<(MediaEntityType, String)>) -> KinforgeResult<Media> {
-        self.preserve_media(Media::new(title,media_type),path,link)
-    }
-
-    /// Preserve exact original bytes alongside metadata and initial attachment.
-    pub fn preserve_media(&self,media:Media,path:&Path,link:Option<(MediaEntityType,String)>)->KinforgeResult<Media>{
-        Self::validate_media(&media)?;
-        let original = kinforge_storage::originals::ManagedOriginal::read_file(media.id.clone(), path)?;
         self.db.atomic(|| {
             self.db.insert_media(&media)?;
-            self.db.insert_original(&original)?;
             if let Some((kind, id)) = link {
-                self.db.insert_media_link(&MediaLink::new(media.id.clone(), kind, id))?;
+                self.db
+                    .insert_media_link(&MediaLink::new(media.id.clone(), kind, id))?;
             }
             Ok(media)
         })
     }
 
-    pub fn list_original_info(&self) -> KinforgeResult<Vec<kinforge_storage::originals::OriginalInfo>> {
+    fn validate_media(media: &Media) -> KinforgeResult<()> {
+        if media.title.trim().is_empty() {
+            return Err(KinforgeError::Validation("Media title is required".into()));
+        }
+        Ok(())
+    }
+
+    /// Import an actual document, independently of its original filesystem path.
+    pub fn import_original(
+        &self,
+        title: &str,
+        media_type: MediaType,
+        path: &Path,
+        link: Option<(MediaEntityType, String)>,
+    ) -> KinforgeResult<Media> {
+        self.preserve_media(Media::new(title, media_type), path, link)
+    }
+
+    /// Preserve exact original bytes alongside metadata and initial attachment.
+    pub fn preserve_media(
+        &self,
+        media: Media,
+        path: &Path,
+        link: Option<(MediaEntityType, String)>,
+    ) -> KinforgeResult<Media> {
+        Self::validate_media(&media)?;
+        let original =
+            kinforge_storage::originals::ManagedOriginal::read_file(media.id.clone(), path)?;
+        self.db.atomic(|| {
+            self.db.insert_media(&media)?;
+            self.db.insert_original(&original)?;
+            if let Some((kind, id)) = link {
+                self.db
+                    .insert_media_link(&MediaLink::new(media.id.clone(), kind, id))?;
+            }
+            Ok(media)
+        })
+    }
+
+    pub fn list_original_info(
+        &self,
+    ) -> KinforgeResult<Vec<kinforge_storage::originals::OriginalInfo>> {
         self.db.list_original_info()
     }
 
@@ -1022,56 +1182,94 @@ impl Application {
 
     pub fn update_media(&self, media: Media) -> KinforgeResult<Media> {
         Self::validate_media(&media)?;
-        self.protected_atomic(true,||{self.db.update_media(&media)?;Ok(media)})
+        self.protected_atomic(true, || {
+            self.db.update_media(&media)?;
+            Ok(media)
+        })
     }
 
-    pub fn update_media_checked(&self,original:&Media,updated:Media)->KinforgeResult<Media>{
-        if original.id!=updated.id{return Err(KinforgeError::Validation("Media identity cannot change".into()));}
+    pub fn update_media_checked(&self, original: &Media, updated: Media) -> KinforgeResult<Media> {
+        if original.id != updated.id {
+            return Err(KinforgeError::Validation(
+                "Media identity cannot change".into(),
+            ));
+        }
         Self::validate_media(&updated)?;
-        self.protected_atomic(original!=&updated,||{
-            if self.db.get_media(&original.id)?!=*original{return Err(KinforgeError::Validation("Media changed since editing began; reopen and review".into()));}
-            if original!=&updated{self.db.update_media(&updated)?;}
+        self.protected_atomic(original != &updated, || {
+            if self.db.get_media(&original.id)? != *original {
+                return Err(KinforgeError::Validation(
+                    "Media changed since editing began; reopen and review".into(),
+                ));
+            }
+            if original != &updated {
+                self.db.update_media(&updated)?;
+            }
             Ok(updated)
         })
     }
 
     /// Add an immutable original to an existing reference. Never replace a
     /// previously preserved original, even when the filename is identical.
-    pub fn preserve_existing_media(&self,expected:&Media,path:&Path)->KinforgeResult<()>{
-        let original=kinforge_storage::originals::ManagedOriginal::read_file(expected.id.clone(),path)?;
-        self.db.write_reserved(||{
-            if self.db.get_media(&expected.id)?!=*expected{return Err(KinforgeError::Validation("Media changed since editing began; reopen and review".into()));}
+    pub fn preserve_existing_media(&self, expected: &Media, path: &Path) -> KinforgeResult<()> {
+        let original =
+            kinforge_storage::originals::ManagedOriginal::read_file(expected.id.clone(), path)?;
+        self.db.write_reserved(|| {
+            if self.db.get_media(&expected.id)? != *expected {
+                return Err(KinforgeError::Validation(
+                    "Media changed since editing began; reopen and review".into(),
+                ));
+            }
             self.db.insert_original(&original)
         })
     }
 
-    pub fn delete_media_checked(&self,expected:&Media,expected_links:&[MediaLink],expected_original:bool)->KinforgeResult<()>{
-        self.protected_atomic(true,||{
-            if self.db.get_media(&expected.id)?!=*expected || self.db.list_media_links_for_media(&expected.id)?!=expected_links
-                || self.db.list_original_info()?.iter().any(|o|o.media_id==expected.id)!=expected_original{
-                return Err(KinforgeError::Validation("Media or attachments changed; review before deletion".into()));
+    pub fn delete_media_checked(
+        &self,
+        expected: &Media,
+        expected_links: &[MediaLink],
+        expected_original: bool,
+    ) -> KinforgeResult<()> {
+        self.protected_atomic(true, || {
+            if self.db.get_media(&expected.id)? != *expected
+                || self.db.list_media_links_for_media(&expected.id)? != expected_links
+                || self
+                    .db
+                    .list_original_info()?
+                    .iter()
+                    .any(|o| o.media_id == expected.id)
+                    != expected_original
+            {
+                return Err(KinforgeError::Validation(
+                    "Media or attachments changed; review before deletion".into(),
+                ));
             }
             self.db.delete_media(&expected.id)
         })
     }
 
-    pub fn detach_media_checked(&self,expected:&MediaLink)->KinforgeResult<()>{
-        self.protected_atomic(true,||{
-            if !self.db.list_media_links_for_media(&expected.media_id)?.contains(expected){
-                return Err(KinforgeError::Validation("Attachment changed; review before detaching".into()));
+    pub fn detach_media_checked(&self, expected: &MediaLink) -> KinforgeResult<()> {
+        self.protected_atomic(true, || {
+            if !self
+                .db
+                .list_media_links_for_media(&expected.media_id)?
+                .contains(expected)
+            {
+                return Err(KinforgeError::Validation(
+                    "Attachment changed; review before detaching".into(),
+                ));
             }
             self.db.delete_media_link(&expected.id)
         })
     }
 
     /// Verify a preserved original without exporting or modifying it.
-    pub fn verify_original(&self,id:&MediaId)->KinforgeResult<()>{
+    pub fn verify_original(&self, id: &MediaId) -> KinforgeResult<()> {
         self.db.get_original(id)?;
         Ok(())
     }
 
     pub fn delete_media(&self, id: &MediaId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_media(id))
+        self.protected_atomic(true, || self.db.delete_media(id))
     }
 
     pub fn get_media(&self, id: &MediaId) -> KinforgeResult<Media> {
@@ -1089,19 +1287,26 @@ impl Application {
         entity_type: MediaEntityType,
         entity_id: &str,
     ) -> KinforgeResult<MediaLink> {
-        self.db.write_reserved(||{
+        self.db.write_reserved(|| {
             self.db.get_media(media_id)?;
-            if self.db.list_media_links_for_media(media_id)?.iter().any(|l|l.entity_type==entity_type&&l.entity_id==entity_id){
-                return Err(KinforgeError::Validation("This record already has that attachment".into()));
+            if self
+                .db
+                .list_media_links_for_media(media_id)?
+                .iter()
+                .any(|l| l.entity_type == entity_type && l.entity_id == entity_id)
+            {
+                return Err(KinforgeError::Validation(
+                    "This record already has that attachment".into(),
+                ));
             }
-            let link=MediaLink::new(media_id.clone(),entity_type,entity_id);
+            let link = MediaLink::new(media_id.clone(), entity_type, entity_id);
             self.db.insert_media_link(&link)?;
             Ok(link)
         })
     }
 
     pub fn detach_media(&self, link_id: &MediaLinkId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_media_link(link_id))
+        self.protected_atomic(true, || self.db.delete_media_link(link_id))
     }
 
     pub fn list_media_for_person(&self, person_id: &PersonId) -> KinforgeResult<Vec<Media>> {
@@ -1110,7 +1315,8 @@ impl Application {
     }
 
     pub fn list_media_for_source(&self, source_id: &SourceId) -> KinforgeResult<Vec<Media>> {
-        self.db.list_media_for_entity(&MediaEntityType::Source, &source_id.as_str())
+        self.db
+            .list_media_for_entity(&MediaEntityType::Source, &source_id.as_str())
     }
 
     pub fn list_media_for_event(&self, event_id: &EventId) -> KinforgeResult<Vec<Media>> {
@@ -1118,10 +1324,7 @@ impl Application {
             .list_media_for_entity(&MediaEntityType::Event, &event_id.as_str())
     }
 
-    pub fn list_media_links_for_media(
-        &self,
-        media_id: &MediaId,
-    ) -> KinforgeResult<Vec<MediaLink>> {
+    pub fn list_media_links_for_media(&self, media_id: &MediaId) -> KinforgeResult<Vec<MediaLink>> {
         self.db.list_media_links_for_media(media_id)
     }
 
@@ -1143,7 +1346,11 @@ impl Application {
             }),
             _ => Err(KinforgeError::InvalidField {
                 field: "media_id".to_string(),
-                value: format!("prefix '{}' is ambiguous ({} matches)", input, matches.len()),
+                value: format!(
+                    "prefix '{}' is ambiguous ({} matches)",
+                    input,
+                    matches.len()
+                ),
             }),
         }
     }
@@ -1182,7 +1389,10 @@ impl Application {
         let mut parent: HashMap<String, (String, RelationshipType, bool)> = HashMap::new();
         let mut queue: VecDeque<PersonId> = VecDeque::new();
 
-        parent.insert(from_id.as_str(), ("".to_string(), RelationshipType::Sibling, false));
+        parent.insert(
+            from_id.as_str(),
+            ("".to_string(), RelationshipType::Sibling, false),
+        );
         queue.push_back(from_id.clone());
         let mut found = false;
 
@@ -1200,7 +1410,11 @@ impl Application {
                 }
                 parent.insert(
                     nkey.clone(),
-                    (current.as_str(), rel.rel_type.clone(), rel.person1_id == current),
+                    (
+                        current.as_str(),
+                        rel.rel_type.clone(),
+                        rel.person1_id == current,
+                    ),
                 );
                 if neighbor == *to_id {
                     found = true;
@@ -1235,8 +1449,8 @@ impl Application {
         // Build RelationshipStep list
         let mut steps: Vec<RelationshipStep> = Vec::new();
         for (id_str, via_rel, p1_was_prev) in path_ids {
-            let pid = PersonId::from_str(&id_str)
-                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            let pid =
+                PersonId::from_str(&id_str).map_err(|e| KinforgeError::Storage(e.to_string()))?;
             let person = self.db.get_person(&pid)?;
             let direction = p1_was_prev.map(|was_p1| {
                 if was_p1 {
@@ -1287,14 +1501,17 @@ impl RelationshipPath {
             if i == 0 {
                 lines.push(step.person.display_name());
             } else {
-                let rel_desc = if let (Some(ref rt), Some(ref dir)) =
-                    (&step.via_rel_type, &step.direction)
-                {
-                    describe_path_rel(rt, dir)
-                } else {
-                    "related to".to_string()
-                };
-                lines.push(format!("  └─ {} → {}", rel_desc, step.person.display_name()));
+                let rel_desc =
+                    if let (Some(ref rt), Some(ref dir)) = (&step.via_rel_type, &step.direction) {
+                        describe_path_rel(rt, dir)
+                    } else {
+                        "related to".to_string()
+                    };
+                lines.push(format!(
+                    "  └─ {} → {}",
+                    rel_desc,
+                    step.person.display_name()
+                ));
             }
         }
         lines
@@ -1349,10 +1566,14 @@ impl Application {
 
     pub fn create_task(&self, task: Task) -> KinforgeResult<Task> {
         if task.description.trim().is_empty() {
-            return Err(KinforgeError::Validation("Research task description is required".into()));
+            return Err(KinforgeError::Validation(
+                "Research task description is required".into(),
+            ));
         }
         self.db.insert_task(&task)?;
-        self.fire(PluginEvent::TaskAdded { description: task.description.clone() });
+        self.fire(PluginEvent::TaskAdded {
+            description: task.description.clone(),
+        });
         Ok(task)
     }
 
@@ -1362,21 +1583,32 @@ impl Application {
 
     pub fn update_task(&self, task: Task) -> KinforgeResult<Task> {
         if task.description.trim().is_empty() {
-            return Err(KinforgeError::Validation("Research task description is required".into()));
+            return Err(KinforgeError::Validation(
+                "Research task description is required".into(),
+            ));
         }
-        self.protected_atomic(true,||{self.db.update_task(&task)?;Ok(task)})
+        self.protected_atomic(true, || {
+            self.db.update_task(&task)?;
+            Ok(task)
+        })
     }
 
     pub fn update_task_checked(&self, original: &Task, mut updated: Task) -> KinforgeResult<Task> {
         if original.id != updated.id || original.created != updated.created {
-            return Err(KinforgeError::Validation("Task identity and creation time cannot change".into()));
+            return Err(KinforgeError::Validation(
+                "Task identity and creation time cannot change".into(),
+            ));
         }
         if updated.description.trim().is_empty() {
-            return Err(KinforgeError::Validation("Research task description is required".into()));
+            return Err(KinforgeError::Validation(
+                "Research task description is required".into(),
+            ));
         }
-        self.protected_atomic(original!=&updated,|| {
+        self.protected_atomic(original != &updated, || {
             if self.db.get_task(&original.id)? != *original {
-                return Err(KinforgeError::Validation("Task changed since editing began. Reopen and review both versions.".into()));
+                return Err(KinforgeError::Validation(
+                    "Task changed since editing began. Reopen and review both versions.".into(),
+                ));
             }
             if original != &updated {
                 updated.touch();
@@ -1387,7 +1619,7 @@ impl Application {
     }
 
     pub fn delete_task(&self, id: &TaskId) -> KinforgeResult<()> {
-        self.protected_atomic(true,|| self.db.delete_task(id))
+        self.protected_atomic(true, || self.db.delete_task(id))
     }
 
     pub fn list_tasks(&self) -> KinforgeResult<Vec<Task>> {
@@ -1400,12 +1632,12 @@ impl Application {
 
     /// Mark a task as Done and touch its updated timestamp.
     pub fn complete_task(&self, id: &TaskId) -> KinforgeResult<Task> {
-        self.protected_atomic(true,||{
-        let mut t = self.db.get_task(id)?;
-        t.status = TaskStatus::Done;
-        t.touch();
-        self.db.update_task(&t)?;
-        Ok(t)
+        self.protected_atomic(true, || {
+            let mut t = self.db.get_task(id)?;
+            t.status = TaskStatus::Done;
+            t.touch();
+            self.db.update_task(&t)?;
+            Ok(t)
         })
     }
 
@@ -1427,7 +1659,11 @@ impl Application {
             }),
             _ => Err(KinforgeError::InvalidField {
                 field: "task_id".to_string(),
-                value: format!("prefix '{}' is ambiguous ({} matches)", input, matches.len()),
+                value: format!(
+                    "prefix '{}' is ambiguous ({} matches)",
+                    input,
+                    matches.len()
+                ),
             }),
         }
     }
@@ -1435,16 +1671,28 @@ impl Application {
 
 // ── Backup ────────────────────────────────────────────────────────────────────
 
-fn create_backup(config: &Config, db: Option<&Database>, independent:bool) -> KinforgeResult<std::path::PathBuf> {
+fn create_backup(
+    config: &Config,
+    db: Option<&Database>,
+    independent: bool,
+) -> KinforgeResult<std::path::PathBuf> {
     let dir = backup_dir_for(config)?;
     std::fs::create_dir_all(&dir)?;
     if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
-        return Err(KinforgeError::Validation("Backup path must be a real directory".into()));
+        return Err(KinforgeError::Validation(
+            "Backup path must be a real directory".into(),
+        ));
     }
     // Coordinate retention across concurrent processes using this database.
-    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true)
-        .truncate(false).open(dir.join(".backup.lock"))?;
-    lock.try_lock().map_err(|e| KinforgeError::Storage(format!("Backup already active or locking unavailable: {e}")))?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".backup.lock"))?;
+    lock.try_lock().map_err(|e| {
+        KinforgeError::Storage(format!("Backup already active or locking unavailable: {e}"))
+    })?;
     let path = kinforge_storage::backup::new_snapshot_path(&dir);
     match db {
         Some(db) => db.snapshot(&path)?,
@@ -1469,49 +1717,80 @@ fn create_backup(config: &Config, db: Option<&Database>, independent:bool) -> Ki
     // Keep the primary retention lock until its independent copy finishes.
     // Otherwise another process could rotate away the source mid-copy.
     if independent {
-        let primary=&path;
-        if let Some(dir)=&config.secondary_backup_dir {
+        let primary = &path;
+        if let Some(dir) = &config.secondary_backup_dir {
             std::fs::create_dir_all(dir)?;
             if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
-                return Err(KinforgeError::Validation("Secondary backup must be a real directory".into()));
+                return Err(KinforgeError::Validation(
+                    "Secondary backup must be a real directory".into(),
+                ));
             }
             if std::fs::canonicalize(dir)? == std::fs::canonicalize(backup_dir_for(config)?)? {
-                return Err(KinforgeError::Validation("Secondary backup must use a separate directory".into()));
+                return Err(KinforgeError::Validation(
+                    "Secondary backup must use a separate directory".into(),
+                ));
             }
             // Copy the *same* verified snapshot to the independent location.
             // Use database-scoped subdirectory and ordinary retention there too.
-            let name=config.database_path.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
+            let name = config
+                .database_path
+                .file_name()
+                .ok_or_else(|| KinforgeError::Validation("Database filename required".into()))?;
             // Independent local namespace also isolates restored copies on
             // different computers. Old unscoped folders are never pruned.
-            let key=kinforge_storage::backup::backup_namespace(&backup_dir_for(config)?)?;
-            let secondary=dir.join(name).join(key);
+            let key = kinforge_storage::backup::backup_namespace(&backup_dir_for(config)?)?;
+            let secondary = dir.join(name).join(key);
             std::fs::create_dir_all(&secondary)?;
             if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir()
-                || std::fs::canonicalize(&secondary)? == std::fs::canonicalize(backup_dir_for(config)?)? {
-                return Err(KinforgeError::Validation("Secondary backup must use a separate database directory".into()));
+                || std::fs::canonicalize(&secondary)?
+                    == std::fs::canonicalize(backup_dir_for(config)?)?
+            {
+                return Err(KinforgeError::Validation(
+                    "Secondary backup must use a separate database directory".into(),
+                ));
             }
-            let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(secondary.join(".backup.lock"))?;
-            lock.try_lock().map_err(|e|KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
-            let destination=secondary.join(primary.file_name().ok_or_else(||KinforgeError::Storage("Snapshot filename missing".into()))?);
-            kinforge_storage::backup::restore_to_new_file(primary,&destination)?;
-            let mut retained=1usize;
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(secondary.join(".backup.lock"))?;
+            lock.try_lock()
+                .map_err(|e| KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
+            let destination = secondary.join(
+                primary
+                    .file_name()
+                    .ok_or_else(|| KinforgeError::Storage("Snapshot filename missing".into()))?,
+            );
+            kinforge_storage::backup::restore_to_new_file(primary, &destination)?;
+            let mut retained = 1usize;
             for entry in scan_backup_dir(&secondary)? {
-                if entry.path==destination {continue;}
+                if entry.path == destination {
+                    continue;
+                }
                 if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
-                    if retained < config.max_backups.max(1) as usize {retained+=1;} else {std::fs::remove_file(entry.path)?;}
+                    if retained < config.max_backups.max(1) as usize {
+                        retained += 1;
+                    } else {
+                        std::fs::remove_file(entry.path)?;
+                    }
                 }
             }
         }
-
     }
     Ok(path)
 }
 
 fn backup_dir_for(config: &Config) -> KinforgeResult<std::path::PathBuf> {
-    let name = config.database_path.file_name().ok_or_else(|| {
-        KinforgeError::Validation("Database must have a filename".into())
-    })?;
-    let parent = config.database_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = config
+        .database_path
+        .file_name()
+        .ok_or_else(|| KinforgeError::Validation("Database must have a filename".into()))?;
+    let parent = config
+        .database_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     Ok(parent.join("backups").join(name))
 }
 
@@ -1527,8 +1806,16 @@ fn scan_backup_dir(dir: &Path) -> KinforgeResult<Vec<BackupInfo>> {
             continue;
         }
         let size_bytes = entry.metadata()?.len();
-        let timestamp = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-        infos.push(BackupInfo { path, size_bytes, timestamp });
+        let timestamp = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        infos.push(BackupInfo {
+            path,
+            size_bytes,
+            timestamp,
+        });
     }
     infos.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
     Ok(infos)
@@ -1536,57 +1823,84 @@ fn scan_backup_dir(dir: &Path) -> KinforgeResult<Vec<BackupInfo>> {
 
 /// Immutable worker request. Contains no live SQLite connection or UI state.
 pub struct BackupRequest {
-    session:std::sync::Arc<()>,
-    config:Config,
-    token:(u64,i64),
+    session: std::sync::Arc<()>,
+    config: Config,
+    token: (u64, i64),
 }
 pub struct BackupReceipt {
-    session:std::sync::Arc<()>,
-    config:Config,
-    token:(u64,i64),
-    pub path:std::path::PathBuf,
+    session: std::sync::Arc<()>,
+    config: Config,
+    token: (u64, i64),
+    pub path: std::path::PathBuf,
 }
 impl BackupRequest {
-    pub fn execute(self)->KinforgeResult<BackupReceipt> {
-        let path=create_backup(&self.config,None,true)?;
-        Ok(BackupReceipt{session:self.session,config:self.config,token:self.token,path})
+    pub fn execute(self) -> KinforgeResult<BackupReceipt> {
+        let path = create_backup(&self.config, None, true)?;
+        Ok(BackupReceipt {
+            session: self.session,
+            config: self.config,
+            token: self.token,
+            path,
+        })
     }
 }
 
 impl Application {
     /// Capture the UI connection's change token before a worker takes its
     /// read-only snapshot. Edits during the copy require a subsequent backup.
-    pub fn prepare_backup(&self,force:bool)->KinforgeResult<Option<BackupRequest>> {
-        if !self.db.is_file_backed(){return Ok(None);}
-        let token=self.db.change_token()?;
-        let previous=*self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?;
-        if !force && previous==Some(token){return Ok(None);}
-        Ok(Some(BackupRequest{session:self.backup_session.clone(),config:self.config.clone(),token}))
+    pub fn prepare_backup(&self, force: bool) -> KinforgeResult<Option<BackupRequest>> {
+        if !self.db.is_file_backed() {
+            return Ok(None);
+        }
+        let token = self.db.change_token()?;
+        let previous = *self
+            .last_backup_token
+            .lock()
+            .map_err(|_| KinforgeError::Storage("Backup state poisoned".into()))?;
+        if !force && previous == Some(token) {
+            return Ok(None);
+        }
+        Ok(Some(BackupRequest {
+            session: self.backup_session.clone(),
+            config: self.config.clone(),
+            token,
+        }))
     }
 
     /// Only a successful receipt for the same database and backup policy can
     /// acknowledge the captured token. Never acknowledge post-snapshot edits.
-    pub fn accept_backup(&self,receipt:BackupReceipt)->KinforgeResult<std::path::PathBuf> {
-        if !std::sync::Arc::ptr_eq(&self.backup_session,&receipt.session) ||
-            self.config.database_path!=receipt.config.database_path ||
-            self.config.secondary_backup_dir!=receipt.config.secondary_backup_dir ||
-            self.config.max_backups!=receipt.config.max_backups {
-            return Err(KinforgeError::Validation("Backup policy changed during copy; retry".into()));
+    pub fn accept_backup(&self, receipt: BackupReceipt) -> KinforgeResult<std::path::PathBuf> {
+        if !std::sync::Arc::ptr_eq(&self.backup_session, &receipt.session)
+            || self.config.database_path != receipt.config.database_path
+            || self.config.secondary_backup_dir != receipt.config.secondary_backup_dir
+            || self.config.max_backups != receipt.config.max_backups
+        {
+            return Err(KinforgeError::Validation(
+                "Backup policy changed during copy; retry".into(),
+            ));
         }
-        *self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?=Some(receipt.token);
+        *self
+            .last_backup_token
+            .lock()
+            .map_err(|_| KinforgeError::Storage("Backup state poisoned".into()))? =
+            Some(receipt.token);
         Ok(receipt.path)
     }
 
     /// Apply a successfully persisted policy without reopening the database.
     /// Invalidate previous backup acknowledgement if the destination or
     /// retention changes, so a new copy is required even for an idle tree.
-    pub fn apply_backup_policy(&mut self,policy:&BackupPolicy)->bool{
-        let changed=self.config.secondary_backup_dir!=policy.secondary_backup_dir||self.config.max_backups!=policy.max_backups;
+    pub fn apply_backup_policy(&mut self, policy: &BackupPolicy) -> bool {
+        let changed = self.config.secondary_backup_dir != policy.secondary_backup_dir
+            || self.config.max_backups != policy.max_backups;
         policy.apply(&mut self.config);
-        if changed{
+        if changed {
             // Poisoning cannot be caused by ordinary use; conservatively
             // reset the inner value even if an earlier worker panicked.
-            *self.last_backup_token.lock().unwrap_or_else(|e|e.into_inner())=None;
+            *self
+                .last_backup_token
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
         }
         changed
     }
@@ -1594,40 +1908,82 @@ impl Application {
     /// Probe the actual namespaced secondary directory using the same
     /// no-overwrite publication primitive and locking as ordinary backups.
     /// Never rotate or remove any existing backup as part of settings review.
-    pub fn validate_backup_policy(database:&Path,policy:&BackupPolicy)->KinforgeResult<()>{
+    pub fn validate_backup_policy(database: &Path, policy: &BackupPolicy) -> KinforgeResult<()> {
         use std::io::Write;
-        let mut cfg=Config{database_path:database.to_path_buf(),..Default::default()};
-        policy.apply(&mut cfg);cfg.validate()?;
-        let Some(dir)=&policy.secondary_backup_dir else{return Ok(());};
-        if !dir.is_absolute(){return Err(KinforgeError::Validation("Secondary backup directory must be an absolute path".into()));}
-        let primary=backup_dir_for(&cfg)?;
+        let mut cfg = Config {
+            database_path: database.to_path_buf(),
+            ..Default::default()
+        };
+        policy.apply(&mut cfg);
+        cfg.validate()?;
+        let Some(dir) = &policy.secondary_backup_dir else {
+            return Ok(());
+        };
+        if !dir.is_absolute() {
+            return Err(KinforgeError::Validation(
+                "Secondary backup directory must be an absolute path".into(),
+            ));
+        }
+        let primary = backup_dir_for(&cfg)?;
         std::fs::create_dir_all(&primary)?;
-        if !std::fs::symlink_metadata(&primary)?.file_type().is_dir(){return Err(KinforgeError::Validation("Primary backup path must be a real directory".into()));}
+        if !std::fs::symlink_metadata(&primary)?.file_type().is_dir() {
+            return Err(KinforgeError::Validation(
+                "Primary backup path must be a real directory".into(),
+            ));
+        }
         // Reject an existing ancestor/descendant alias before creating subdirectories.
         std::fs::create_dir_all(dir)?;
-        if !std::fs::symlink_metadata(dir)?.file_type().is_dir(){return Err(KinforgeError::Validation("Secondary backup path must be a real directory".into()));}
-        let a=std::fs::canonicalize(&primary)?;
-        let b=std::fs::canonicalize(dir)?;
-        if a.starts_with(&b)||b.starts_with(&a){
-            return Err(KinforgeError::Validation("Secondary directory must not overlap the primary backup or recovery tree".into()));
+        if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+            return Err(KinforgeError::Validation(
+                "Secondary backup path must be a real directory".into(),
+            ));
         }
-        let name=database.file_name().ok_or_else(||KinforgeError::Validation("Database filename required".into()))?;
-        let key=kinforge_storage::backup::backup_namespace(&primary)?;
-        let secondary=dir.join(name).join(key);
+        let a = std::fs::canonicalize(&primary)?;
+        let b = std::fs::canonicalize(dir)?;
+        if a.starts_with(&b) || b.starts_with(&a) {
+            return Err(KinforgeError::Validation(
+                "Secondary directory must not overlap the primary backup or recovery tree".into(),
+            ));
+        }
+        let name = database
+            .file_name()
+            .ok_or_else(|| KinforgeError::Validation("Database filename required".into()))?;
+        let key = kinforge_storage::backup::backup_namespace(&primary)?;
+        let secondary = dir.join(name).join(key);
         std::fs::create_dir_all(&secondary)?;
-        if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir(){return Err(KinforgeError::Validation("Secondary database directory must be a real directory".into()));}
-        let resolved=std::fs::canonicalize(&secondary)?;
-        if resolved.starts_with(&a)||a.starts_with(&resolved)||!resolved.starts_with(&b){
-            return Err(KinforgeError::Validation("Secondary database directory overlaps protected storage or escapes its root".into()));
+        if !std::fs::symlink_metadata(&secondary)?.file_type().is_dir() {
+            return Err(KinforgeError::Validation(
+                "Secondary database directory must be a real directory".into(),
+            ));
         }
-        let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(secondary.join(".backup.lock"))?;
-        lock.try_lock().map_err(|e|KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
-        let path=kinforge_storage::backup::new_snapshot_path(&secondary).with_extension("probe");
-        let bytes=b"Kinforge backup destination verification";
-        kinforge_storage::backup::publish_new_file(&path,|f|{f.write_all(bytes)?;Ok(())})?;
-        let read=std::fs::read(&path);
-        let removed=std::fs::remove_file(&path);
-        if read?!=bytes{return Err(KinforgeError::Storage("Secondary destination readback did not match".into()));}
+        let resolved = std::fs::canonicalize(&secondary)?;
+        if resolved.starts_with(&a) || a.starts_with(&resolved) || !resolved.starts_with(&b) {
+            return Err(KinforgeError::Validation(
+                "Secondary database directory overlaps protected storage or escapes its root"
+                    .into(),
+            ));
+        }
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(secondary.join(".backup.lock"))?;
+        lock.try_lock()
+            .map_err(|e| KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
+        let path = kinforge_storage::backup::new_snapshot_path(&secondary).with_extension("probe");
+        let bytes = b"Kinforge backup destination verification";
+        kinforge_storage::backup::publish_new_file(&path, |f| {
+            f.write_all(bytes)?;
+            Ok(())
+        })?;
+        let read = std::fs::read(&path);
+        let removed = std::fs::remove_file(&path);
+        if read? != bytes {
+            return Err(KinforgeError::Storage(
+                "Secondary destination readback did not match".into(),
+            ));
+        }
         removed?;
         Ok(())
     }
@@ -1639,14 +1995,23 @@ impl Application {
 
     fn recovery_snapshot(&self) -> KinforgeResult<()> {
         if self.db.is_file_backed() {
-            kinforge_storage::recovery::capture(&self.config.database_path,&self.recovery_directory()?)?;
+            kinforge_storage::recovery::capture(
+                &self.config.database_path,
+                &self.recovery_directory()?,
+            )?;
         }
         Ok(())
     }
 
-    fn protected_atomic<T>(&self,changed:bool,operation:impl FnOnce()->KinforgeResult<T>)->KinforgeResult<T>{
-        self.db.write_reserved(||{
-            if changed{self.recovery_snapshot()?;}
+    fn protected_atomic<T>(
+        &self,
+        changed: bool,
+        operation: impl FnOnce() -> KinforgeResult<T>,
+    ) -> KinforgeResult<T> {
+        self.db.write_reserved(|| {
+            if changed {
+                self.recovery_snapshot()?;
+            }
             operation()
         })
     }
@@ -1654,37 +2019,49 @@ impl Application {
     /// Create a manual snapshot and return its exact path.
     pub fn backup_now(&self) -> KinforgeResult<std::path::PathBuf> {
         if !self.db.is_file_backed() {
-            return Err(KinforgeError::Validation("In-memory database has no configured backup location".into()));
+            return Err(KinforgeError::Validation(
+                "In-memory database has no configured backup location".into(),
+            ));
         }
         // Capture the token before the copy. Concurrent changes during the
         // snapshot remain eligible for another automatic backup.
-        let token=self.db.change_token()?;
-        let primary=create_backup(&self.config, Some(&self.db),true)?;
-        *self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?=Some(token);
+        let token = self.db.change_token()?;
+        let primary = create_backup(&self.config, Some(&self.db), true)?;
+        *self
+            .last_backup_token
+            .lock()
+            .map_err(|_| KinforgeError::Storage("Backup state poisoned".into()))? = Some(token);
         Ok(primary)
     }
 
     /// No duplicate snapshots on idle timer ticks. A failed backup leaves the
     /// previous token unchanged, so the next check retries it.
-    pub fn backup_if_changed(&self)->KinforgeResult<Option<std::path::PathBuf>> {
-        if !self.db.is_file_backed() {return Ok(None);}
-        let token=self.db.change_token()?;
-        let previous=*self.last_backup_token.lock().map_err(|_|KinforgeError::Storage("Backup state poisoned".into()))?;
-        if previous==Some(token) {return Ok(None);}
+    pub fn backup_if_changed(&self) -> KinforgeResult<Option<std::path::PathBuf>> {
+        if !self.db.is_file_backed() {
+            return Ok(None);
+        }
+        let token = self.db.change_token()?;
+        let previous = *self
+            .last_backup_token
+            .lock()
+            .map_err(|_| KinforgeError::Storage("Backup state poisoned".into()))?;
+        if previous == Some(token) {
+            return Ok(None);
+        }
         self.backup_now().map(Some)
     }
 
     /// Recovery snapshots are never silently pruned. Display their real size.
-    pub fn recovery_usage(&self)->KinforgeResult<(usize,u64)> {
-        let usage=self.recovery_details()?;
-        Ok((usage.points.len(),usage.stored_bytes))
+    pub fn recovery_usage(&self) -> KinforgeResult<(usize, u64)> {
+        let usage = self.recovery_details()?;
+        Ok((usage.points.len(), usage.stored_bytes))
     }
 
-    pub fn recovery_details(&self)->KinforgeResult<kinforge_storage::recovery::RecoveryUsage>{
+    pub fn recovery_details(&self) -> KinforgeResult<kinforge_storage::recovery::RecoveryUsage> {
         kinforge_storage::recovery::usage(&self.recovery_directory()?)
     }
 
-    pub fn collect_recovery_orphans(&self)->KinforgeResult<(usize,u64)>{
+    pub fn collect_recovery_orphans(&self) -> KinforgeResult<(usize, u64)> {
         kinforge_storage::recovery::collect_orphans(&self.recovery_directory()?)
     }
 
@@ -1699,15 +2076,29 @@ impl Application {
     }
 
     /// Import GEDCOM only after obtaining a recovery snapshot for a file-backed DB.
-    pub fn import_gedcom(&self, content: &str) -> KinforgeResult<kinforge_import_export::ImportStats> {
-        if self.db.is_file_backed(){self.backup_now()?;}
-        self.protected_atomic(true,||kinforge_import_export::import_gedcom(content, &self.db))
+    pub fn import_gedcom(
+        &self,
+        content: &str,
+    ) -> KinforgeResult<kinforge_import_export::ImportStats> {
+        if self.db.is_file_backed() {
+            self.backup_now()?;
+        }
+        self.protected_atomic(true, || {
+            kinforge_import_export::import_gedcom(content, &self.db)
+        })
     }
 
     /// Import JSON only after obtaining a recovery snapshot for a file-backed DB.
-    pub fn import_json<R: std::io::Read>(&self, reader: &mut R) -> KinforgeResult<kinforge_import_export::ImportStats> {
-        if self.db.is_file_backed(){self.backup_now()?;}
-        self.protected_atomic(true,||kinforge_import_export::import_json(&self.db, reader))
+    pub fn import_json<R: std::io::Read>(
+        &self,
+        reader: &mut R,
+    ) -> KinforgeResult<kinforge_import_export::ImportStats> {
+        if self.db.is_file_backed() {
+            self.backup_now()?;
+        }
+        self.protected_atomic(true, || {
+            kinforge_import_export::import_json(&self.db, reader)
+        })
     }
 
     /// List verified-format snapshots scoped to this database filename.

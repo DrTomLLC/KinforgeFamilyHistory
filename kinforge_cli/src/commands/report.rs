@@ -111,16 +111,16 @@ pub fn handle(cmd: ReportCommands, app: &Application) -> Result<()> {
                 ("Citations     ", s.citations.to_string()),
             ];
             for (label, value) in rows {
-                println!(
-                    "  {} {}",
-                    label.cyan(),
-                    value.bold().yellow()
-                );
+                println!("  {} {}", label.cyan(), value.bold().yellow());
             }
             println!(
                 "\n  {} {}",
                 "Database:".cyan(),
-                app.config.database_path.display().to_string().bright_black()
+                app.config
+                    .database_path
+                    .display()
+                    .to_string()
+                    .bright_black()
             );
 
             if detailed {
@@ -234,15 +234,26 @@ pub fn handle(cmd: ReportCommands, app: &Application) -> Result<()> {
             let to_id = app.resolve_person_id(&to)?;
             match app.find_relationship_path(&from_id, &to_id)? {
                 None => {
-                    println!("{}", "No relationship path found between these two people.".bright_black());
+                    println!(
+                        "{}",
+                        "No relationship path found between these two people.".bright_black()
+                    );
                 }
                 Some(path) => {
-                    let from_name = app.get_person(&from_id).map(|p| p.display_name()).unwrap_or_default();
-                    let to_name = app.get_person(&to_id).map(|p| p.display_name()).unwrap_or_default();
+                    let from_name = app
+                        .get_person(&from_id)
+                        .map(|p| p.display_name())
+                        .unwrap_or_default();
+                    let to_name = app
+                        .get_person(&to_id)
+                        .map(|p| p.display_name())
+                        .unwrap_or_default();
                     println!(
                         "{}\n",
                         format!("  Path: {} → {}  ", from_name, to_name)
-                            .bold().bright_cyan().on_black()
+                            .bold()
+                            .bright_cyan()
+                            .on_black()
                     );
                     let hops = path.steps.len().saturating_sub(1);
                     for line in path.describe() {

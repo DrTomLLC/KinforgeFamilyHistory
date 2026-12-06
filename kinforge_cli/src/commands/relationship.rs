@@ -66,8 +66,16 @@ pub fn handle(cmd: RelationshipCommands, app: &Application) -> Result<()> {
                 .get_person(&rel.person2_id)
                 .map(|p| p.display_name())
                 .unwrap_or_else(|_| rel.person2_id.to_string());
-            println!("{} {}", "ID:     ".cyan(), rel.id.to_string().bright_black());
-            println!("{} {}", "Type:   ".cyan(), rel.rel_type.to_string().bright_cyan());
+            println!(
+                "{} {}",
+                "ID:     ".cyan(),
+                rel.id.to_string().bright_black()
+            );
+            println!(
+                "{} {}",
+                "Type:   ".cyan(),
+                rel.rel_type.to_string().bright_cyan()
+            );
             println!(
                 "{} {} {}",
                 "Person1:".cyan(),
@@ -164,7 +172,11 @@ pub fn handle(cmd: RelationshipCommands, app: &Application) -> Result<()> {
             }
         }
 
-        RelationshipCommands::Update { id, rel_type, notes } => {
+        RelationshipCommands::Update {
+            id,
+            rel_type,
+            notes,
+        } => {
             let rid = app.resolve_relationship_id(&id)?;
             let mut rel = app.get_relationship(&rid)?;
             if let Some(ref rt) = rel_type {
@@ -174,21 +186,13 @@ pub fn handle(cmd: RelationshipCommands, app: &Application) -> Result<()> {
                 rel.notes = Some(n);
             }
             app.update_relationship(rel)?;
-            println!(
-                "{} {}",
-                "Updated:".green().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Updated:".green().bold(), id.bright_black());
         }
 
         RelationshipCommands::Delete { id } => {
             let rid = app.resolve_relationship_id(&id)?;
             app.delete_relationship(&rid)?;
-            println!(
-                "{} {}",
-                "Deleted:".yellow().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Deleted:".yellow().bold(), id.bright_black());
         }
     }
     Ok(())

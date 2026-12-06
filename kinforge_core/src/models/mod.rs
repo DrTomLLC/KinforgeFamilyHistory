@@ -4,22 +4,24 @@ pub mod event;
 pub mod ids;
 pub mod media;
 pub mod person;
-pub mod task;
 pub mod place;
 pub mod relationship;
 pub mod source;
+pub mod task;
 
 pub use citation::{Citation, ConfidenceLevel};
 pub use date::EventDate;
 pub use event::{Event, EventType};
-pub use ids::{CitationId, EventId, MediaId, MediaLinkId, PersonId, PlaceId, RelationshipId, SourceId, TaskId};
-pub use task::{Task, TaskPriority, TaskStatus};
+pub use ids::{
+    CitationId, EventId, MediaId, MediaLinkId, PersonId, PlaceId, RelationshipId, SourceId, TaskId,
+};
 pub use media::{Media, MediaEntityType, MediaLink, MediaType};
 pub use person::{NameType, Person, PersonName, Sex};
 pub use place::Place;
 pub use relationship::{Relationship, RelationshipType};
 pub use source::Source;
+pub use task::{Task, TaskPriority, TaskStatus};
 
 pub mod claim;
-pub use claim::{EvidenceClaim, SourceKind, InformationKind, EvidenceKind, ClaimStatus};
+pub use claim::{ClaimStatus, EvidenceClaim, EvidenceKind, InformationKind, SourceKind};
 pub use ids::ClaimId;

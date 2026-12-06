@@ -6,7 +6,13 @@ pub fn handle(app: &Application) -> Result<()> {
     let issues = app.check_integrity()?;
 
     if issues.is_empty() {
-        println!("{}", "  No integrity issues found.  ".bold().bright_green().on_black());
+        println!(
+            "{}",
+            "  No integrity issues found.  "
+                .bold()
+                .bright_green()
+                .on_black()
+        );
         return Ok(());
     }
 
@@ -35,7 +41,9 @@ pub fn handle(app: &Application) -> Result<()> {
 
     println!(
         "\n{}",
-        "  Run 'kinforge report stats' to see database totals.".to_string().bright_black()
+        "  Run 'kinforge report stats' to see database totals."
+            .to_string()
+            .bright_black()
     );
 
     Ok(())

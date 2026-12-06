@@ -83,7 +83,11 @@ pub struct MediaLink {
 }
 
 impl MediaLink {
-    pub fn new(media_id: MediaId, entity_type: MediaEntityType, entity_id: impl Into<String>) -> Self {
+    pub fn new(
+        media_id: MediaId,
+        entity_type: MediaEntityType,
+        entity_id: impl Into<String>,
+    ) -> Self {
         Self {
             id: MediaLinkId::new(),
             media_id,

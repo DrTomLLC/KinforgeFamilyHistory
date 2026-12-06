@@ -2,136 +2,292 @@
 use super::*;
 use std::path::Path;
 
-type Target=(MediaEntityType,String);
+type Target = (MediaEntityType, String);
 #[derive(Default)]
-pub(super) struct Library{
-    search:String,
-    selected:Option<MediaId>,
-    filter:Option<Target>,
-    editor:Option<Editor>,
-    attachment:Option<Attachment>,
-    deletion:Option<Deletion>,
-    detach:Option<MediaLink>,
-    preserve:Option<(Media,String)>,
-    extract:Option<(MediaId,String)>,
-    preview:Option<(MediaId,Option<Result<Preview,String>>)>,
+pub(super) struct Library {
+    search: String,
+    selected: Option<MediaId>,
+    filter: Option<Target>,
+    editor: Option<Editor>,
+    attachment: Option<Attachment>,
+    deletion: Option<Deletion>,
+    detach: Option<MediaLink>,
+    preserve: Option<(Media, String)>,
+    extract: Option<(MediaId, String)>,
+    preview: Option<(MediaId, Option<Result<Preview, String>>)>,
     #[cfg(test)]
-    rendered_rows:usize,
+    rendered_rows: usize,
     #[cfg(test)]
-    matching_rows:usize,
+    matching_rows: usize,
 }
-struct Preview{
-    text:String,
-    image:Option<egui::TextureHandle>,
+struct Preview {
+    text: String,
+    image: Option<egui::TextureHandle>,
 }
-fn decode_png(bytes:&[u8])->Result<egui::ColorImage,String>{
+fn decode_png(bytes: &[u8]) -> Result<egui::ColorImage, String> {
     // Explicit dimension and allocation limits before decoding untrusted scans.
-    let mut reader=image::ImageReader::with_format(std::io::Cursor::new(bytes),image::ImageFormat::Png);
-    let mut limits=image::Limits::default();
-    limits.max_image_width=Some(4096);
-    limits.max_image_height=Some(4096);
-    limits.max_alloc=Some(96*1024*1024);
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let decoded=reader.decode().map_err(|e|e.to_string())?;
-    let decoded=if decoded.width()>1400 || decoded.height()>1400{decoded.thumbnail(1400,1400)}else{decoded}.to_rgba8();
-    let size=[decoded.width() as usize,decoded.height() as usize];
-    Ok(egui::ColorImage::from_rgba_unmultiplied(size,decoded.as_raw()))
+    let decoded = reader.decode().map_err(|e| e.to_string())?;
+    let decoded = if decoded.width() > 1400 || decoded.height() > 1400 {
+        decoded.thumbnail(1400, 1400)
+    } else {
+        decoded
+    }
+    .to_rgba8();
+    let size = [decoded.width() as usize, decoded.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        decoded.as_raw(),
+    ))
 }
 
-struct Editor{original:Option<Media>,draft:Media,copy_original:bool,file:String,target:Option<Target>}
-struct Attachment{media:MediaId,kind:MediaEntityType,id:String,search:String}
-struct Deletion{media:Media,links:Vec<MediaLink>,original:bool,confirmed:bool}
+struct Editor {
+    original: Option<Media>,
+    draft: Media,
+    copy_original: bool,
+    file: String,
+    target: Option<Target>,
+}
+struct Attachment {
+    media: MediaId,
+    kind: MediaEntityType,
+    id: String,
+    search: String,
+}
+struct Deletion {
+    media: Media,
+    links: Vec<MediaLink>,
+    original: bool,
+    confirmed: bool,
+}
 
-fn label(app:&Application,target:&Target)->String{
-    let (kind,id)=target;
-    let name=match kind{
-        MediaEntityType::Person=>PersonId::from_str(id).ok().and_then(|id|app.get_person(&id).ok()).map(|p|p.display_name()),
-        MediaEntityType::Source=>SourceId::from_str(id).ok().and_then(|id|app.get_source(&id).ok()).map(|s|s.title),
-        MediaEntityType::Event=>EventId::from_str(id).ok().and_then(|id|app.get_event(&id).ok()).map(|e|{
-            let person=app.get_person(&e.person_id).map(|p|p.display_name()).unwrap_or_else(|_|e.person_id.to_string());
-            format!("{person} — {} {}",e.event_type,e.date.map(|d|d.to_string()).unwrap_or_default())
-        }),
+fn label(app: &Application, target: &Target) -> String {
+    let (kind, id) = target;
+    let name = match kind {
+        MediaEntityType::Person => PersonId::from_str(id)
+            .ok()
+            .and_then(|id| app.get_person(&id).ok())
+            .map(|p| p.display_name()),
+        MediaEntityType::Source => SourceId::from_str(id)
+            .ok()
+            .and_then(|id| app.get_source(&id).ok())
+            .map(|s| s.title),
+        MediaEntityType::Event => EventId::from_str(id)
+            .ok()
+            .and_then(|id| app.get_event(&id).ok())
+            .map(|e| {
+                let person = app
+                    .get_person(&e.person_id)
+                    .map(|p| p.display_name())
+                    .unwrap_or_else(|_| e.person_id.to_string());
+                format!(
+                    "{person} — {} {}",
+                    e.event_type,
+                    e.date.map(|d| d.to_string()).unwrap_or_default()
+                )
+            }),
     };
-    format!("{kind}: {} [{}]",name.unwrap_or_else(||"Missing or unreadable record".into()),id)
+    format!(
+        "{kind}: {} [{}]",
+        name.unwrap_or_else(|| "Missing or unreadable record".into()),
+        id
+    )
 }
-fn candidates(app:&Application,kind:&MediaEntityType)->kinforge_core::KinforgeResult<Vec<Target>>{
-    Ok(match kind{
-        MediaEntityType::Person=>app.list_people()?.into_iter().map(|p|(kind.clone(),p.id.as_str())).collect(),
-        MediaEntityType::Source=>app.list_sources()?.into_iter().map(|s|(kind.clone(),s.id.as_str())).collect(),
-        MediaEntityType::Event=>{
-            let mut targets=Vec::new();
-            for p in app.list_people()?{for e in app.list_events_for_person(&p.id)?{targets.push((kind.clone(),e.id.as_str()));}}
+fn candidates(
+    app: &Application,
+    kind: &MediaEntityType,
+) -> kinforge_core::KinforgeResult<Vec<Target>> {
+    Ok(match kind {
+        MediaEntityType::Person => app
+            .list_people()?
+            .into_iter()
+            .map(|p| (kind.clone(), p.id.as_str()))
+            .collect(),
+        MediaEntityType::Source => app
+            .list_sources()?
+            .into_iter()
+            .map(|s| (kind.clone(), s.id.as_str()))
+            .collect(),
+        MediaEntityType::Event => {
+            let mut targets = Vec::new();
+            for p in app.list_people()? {
+                for e in app.list_events_for_person(&p.id)? {
+                    targets.push((kind.clone(), e.id.as_str()));
+                }
+            }
             targets
         }
     })
 }
-fn error(ui:&mut egui::Ui,msg:impl ToString){ui.colored_label(egui::Color32::RED,msg.to_string());}
-fn path_field(ui:&mut egui::Ui,title:&str,path:&mut String){
+fn error(ui: &mut egui::Ui, msg: impl ToString) {
+    ui.colored_label(egui::Color32::RED, msg.to_string());
+}
+fn path_field(ui: &mut egui::Ui, title: &str, path: &mut String) {
     ui.label(title);
     ui.text_edit_singleline(path);
     ui.label("Paste a full file path, or drop one file onto this window.");
-    let dropped=ui.ctx().input(|i|i.raw.dropped_files.clone());
-    if dropped.len()==1{if let Some(p)=&dropped[0].path{
-        // Dropped files are never opened until the user explicitly saves.
-        *path=p.display().to_string();
-    }}
+    let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
+    if dropped.len() == 1 {
+        if let Some(p) = &dropped[0].path {
+            // Dropped files are never opened until the user explicitly saves.
+            *path = p.display().to_string();
+        }
+    }
 }
-impl Library{
-    pub(super) fn scope(&mut self,kind:MediaEntityType,id:String){
-        self.filter=Some((kind,id));self.selected=None;self.search.clear();
+impl Library {
+    pub(super) fn scope(&mut self, kind: MediaEntityType, id: String) {
+        self.filter = Some((kind, id));
+        self.selected = None;
+        self.search.clear();
     }
-    fn new_editor(&mut self,copy_original:bool){
-        self.editor=Some(Editor{original:None,draft:Media::new("",MediaType::Document),
-            copy_original,file:String::new(),target:self.filter.clone()});
-    }
-    pub(super) fn show(&mut self,ctx:&egui::Context,app:Option<&Application>,status:&mut String){
-        let Some(app)=app else{return;};
-        let records=match &self.filter{
-            Some((MediaEntityType::Person,id))=>PersonId::from_str(id).map_err(|e|kinforge_core::KinforgeError::Validation(e.to_string())).and_then(|id|app.list_media_for_person(&id)),
-            Some((MediaEntityType::Event,id))=>EventId::from_str(id).map_err(|e|kinforge_core::KinforgeError::Validation(e.to_string())).and_then(|id|app.list_media_for_event(&id)),
-            Some((MediaEntityType::Source,id))=>SourceId::from_str(id).map_err(|e|kinforge_core::KinforgeError::Validation(e.to_string())).and_then(|id|app.list_media_for_source(&id)),
-            None=>app.list_media(),
-        };
-        let records=match records{Ok(v)=>v,Err(e)=>{*status=e.to_string();return;}};
-        let originals=match app.list_original_info(){Ok(v)=>v,Err(e)=>{*status=e.to_string();return;}};
-        // Metadata only. Index once per frame rather than scanning all originals for each row.
-        let originals:std::collections::HashMap<_,_>=originals.into_iter().map(|o|(o.media_id.clone(),o)).collect();
-        egui::SidePanel::left("media_list").resizable(true).default_width(310.0).show(ctx,|ui|{
-            ui.heading("Media library");
-            if let Some(target)=&self.filter{ui.label(label(app,target));if ui.button("Show all media").clicked(){self.filter=None;self.selected=None;}}
-            ui.label("Search title, description, date or filename");
-            let search_changed=ui.text_edit_singleline(&mut self.search).changed();
-            if ui.button("Preserve original").clicked()&&self.editor.is_none(){self.new_editor(true);}
-            if ui.button("Add reference").clicked()&&self.editor.is_none(){self.new_editor(false);}
-            ui.separator();
-            let query=self.search.to_lowercase();
-            let matching:Vec<_>=records.iter().filter(|m|{
-                if query.is_empty(){return true;}
-                let original=originals.get(&m.id);
-                let hay=format!("{} {} {} {} {} {}",m.title,m.description.as_deref().unwrap_or(""),m.date.as_deref().unwrap_or(""),m.path.as_deref().unwrap_or(""),m.url.as_deref().unwrap_or(""),original.map(|o|o.filename.as_str()).unwrap_or("")).to_lowercase();
-                hay.contains(&query)
-            }).collect();
-            ui.label(format!("{} of {} records",matching.len(),records.len()));
-            let mut scroll=egui::ScrollArea::vertical();
-            if search_changed{scroll=scroll.vertical_scroll_offset(0.0);}
-            let row_height=ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button)+2.0*ui.spacing().button_padding.y);
-            #[cfg(test)]
-            {self.matching_rows=matching.len();self.rendered_rows=0;}
-            scroll.show_rows(ui,row_height,matching.len(),|ui,range|{
-                #[cfg(test)]
-                {self.rendered_rows=range.len();}
-                for index in range{
-                    let m=matching[index];
-                    let title=format!("{} · {}",m.title,if originals.contains_key(&m.id){"Original"}else{"Reference"});
-                    ui.push_id(m.id.to_string(),|ui|{
-                        let response=ui.add_sized([ui.available_width(),row_height],egui::Button::new(title.clone()).selected(self.selected.as_ref()==Some(&m.id)).truncate()).on_hover_text(title);
-                        #[cfg(test)]
-                        ACTION_RECTS.with(|r|{r.borrow_mut().insert(format!("media-row-{}",m.id),response.rect);});
-                        if response.clicked(){self.selected=Some(m.id.clone());}
-                    });
-                }
-            });
+    fn new_editor(&mut self, copy_original: bool) {
+        self.editor = Some(Editor {
+            original: None,
+            draft: Media::new("", MediaType::Document),
+            copy_original,
+            file: String::new(),
+            target: self.filter.clone(),
         });
+    }
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        app: Option<&Application>,
+        status: &mut String,
+    ) {
+        let Some(app) = app else {
+            return;
+        };
+        let records = match &self.filter {
+            Some((MediaEntityType::Person, id)) => PersonId::from_str(id)
+                .map_err(|e| kinforge_core::KinforgeError::Validation(e.to_string()))
+                .and_then(|id| app.list_media_for_person(&id)),
+            Some((MediaEntityType::Event, id)) => EventId::from_str(id)
+                .map_err(|e| kinforge_core::KinforgeError::Validation(e.to_string()))
+                .and_then(|id| app.list_media_for_event(&id)),
+            Some((MediaEntityType::Source, id)) => SourceId::from_str(id)
+                .map_err(|e| kinforge_core::KinforgeError::Validation(e.to_string()))
+                .and_then(|id| app.list_media_for_source(&id)),
+            None => app.list_media(),
+        };
+        let records = match records {
+            Ok(v) => v,
+            Err(e) => {
+                *status = e.to_string();
+                return;
+            }
+        };
+        let originals = match app.list_original_info() {
+            Ok(v) => v,
+            Err(e) => {
+                *status = e.to_string();
+                return;
+            }
+        };
+        // Metadata only. Index once per frame rather than scanning all originals for each row.
+        let originals: std::collections::HashMap<_, _> = originals
+            .into_iter()
+            .map(|o| (o.media_id.clone(), o))
+            .collect();
+        egui::SidePanel::left("media_list")
+            .resizable(true)
+            .default_width(310.0)
+            .show(ctx, |ui| {
+                ui.heading("Media library");
+                if let Some(target) = &self.filter {
+                    ui.label(label(app, target));
+                    if ui.button("Show all media").clicked() {
+                        self.filter = None;
+                        self.selected = None;
+                    }
+                }
+                ui.label("Search title, description, date or filename");
+                let search_changed = ui.text_edit_singleline(&mut self.search).changed();
+                if ui.button("Preserve original").clicked() && self.editor.is_none() {
+                    self.new_editor(true);
+                }
+                if ui.button("Add reference").clicked() && self.editor.is_none() {
+                    self.new_editor(false);
+                }
+                ui.separator();
+                let query = self.search.to_lowercase();
+                let matching: Vec<_> = records
+                    .iter()
+                    .filter(|m| {
+                        if query.is_empty() {
+                            return true;
+                        }
+                        let original = originals.get(&m.id);
+                        let hay = format!(
+                            "{} {} {} {} {} {}",
+                            m.title,
+                            m.description.as_deref().unwrap_or(""),
+                            m.date.as_deref().unwrap_or(""),
+                            m.path.as_deref().unwrap_or(""),
+                            m.url.as_deref().unwrap_or(""),
+                            original.map(|o| o.filename.as_str()).unwrap_or("")
+                        )
+                        .to_lowercase();
+                        hay.contains(&query)
+                    })
+                    .collect();
+                ui.label(format!("{} of {} records", matching.len(), records.len()));
+                let mut scroll = egui::ScrollArea::vertical();
+                if search_changed {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                let row_height = ui.spacing().interact_size.y.max(
+                    ui.text_style_height(&egui::TextStyle::Button)
+                        + 2.0 * ui.spacing().button_padding.y,
+                );
+                #[cfg(test)]
+                {
+                    self.matching_rows = matching.len();
+                    self.rendered_rows = 0;
+                }
+                scroll.show_rows(ui, row_height, matching.len(), |ui, range| {
+                    #[cfg(test)]
+                    {
+                        self.rendered_rows = range.len();
+                    }
+                    for index in range {
+                        let m = matching[index];
+                        let title = format!(
+                            "{} · {}",
+                            m.title,
+                            if originals.contains_key(&m.id) {
+                                "Original"
+                            } else {
+                                "Reference"
+                            }
+                        );
+                        ui.push_id(m.id.to_string(), |ui| {
+                            let response = ui
+                                .add_sized(
+                                    [ui.available_width(), row_height],
+                                    egui::Button::new(title.clone())
+                                        .selected(self.selected.as_ref() == Some(&m.id))
+                                        .truncate(),
+                                )
+                                .on_hover_text(title);
+                            #[cfg(test)]
+                            ACTION_RECTS.with(|r| {
+                                r.borrow_mut()
+                                    .insert(format!("media-row-{}", m.id), response.rect);
+                            });
+                            if response.clicked() {
+                                self.selected = Some(m.id.clone());
+                            }
+                        });
+                    }
+                });
+            });
         egui::CentralPanel::default().show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
                 let Some(id)=self.selected.clone() else{ui.heading("Documents and photographs");ui.label("Preserve an original or add a reference, then attach it to any person, event or source.");return;};
@@ -178,10 +334,17 @@ impl Library{
         });
     }
 
-    pub(super) fn windows(&mut self,ctx:&egui::Context,app:Option<&Application>,status:&mut String){
-        let Some(app)=app else{return;};
-        if let Some((id,mut result))=self.preview.take(){
-            let mut open=true;
+    pub(super) fn windows(
+        &mut self,
+        ctx: &egui::Context,
+        app: Option<&Application>,
+        status: &mut String,
+    ) {
+        let Some(app) = app else {
+            return;
+        };
+        if let Some((id, mut result)) = self.preview.take() {
+            let mut open = true;
             let contents=result.get_or_insert_with(||{
                 let original=app.database().get_original(&id).map_err(|e|e.to_string())?;
                 // Bounded text-only inspection, no executable rendering.
@@ -201,70 +364,181 @@ impl Library{
                 };
                 Ok(Preview{text,image:None})
             });
-            egui::Window::new("Original inspection").open(&mut open).default_width(550.0).show(ctx,|ui|{
-                match contents{
-                    Ok(preview)=>{egui::ScrollArea::both().max_height(460.0).show(ui,|ui|{
-                        ui.label(&preview.text);
-                        if let Some(texture)=&preview.image{ui.add(egui::Image::new(texture).max_width(520.0).max_height(420.0));}
-                    });}
-                    Err(e)=>error(ui,e.as_str())
-                }
-            });
-            if open{self.preview=Some((id,result));}
-        }
-        if let Some(mut e)=self.editor.take(){
-            let(mut open,mut save,mut cancel)=(true,false,false);
-            egui::Window::new("Media details").open(&mut open).show(ctx,|ui|{
-                egui::ScrollArea::vertical().max_height(460.0).show(ui,|ui|{
-                    ui.label("Title");ui.text_edit_singleline(&mut e.draft.title);
-                    egui::ComboBox::from_id_salt("media_type").selected_text(e.draft.media_type.to_string()).show_ui(ui,|ui|{
-                        for kind in [MediaType::Document,MediaType::Photo,MediaType::Audio,MediaType::Video,MediaType::Other]{ui.selectable_value(&mut e.draft.media_type,kind.clone(),kind.to_string());}
-                    });
-                    edit_optional(ui,"Historical date (as recorded)",&mut e.draft.date,false);
-                    edit_optional(ui,"Description / transcription",&mut e.draft.description,true);
-                    edit_optional(ui,"External path (reference only)",&mut e.draft.path,false);
-                    edit_optional(ui,"External URL (reference only)",&mut e.draft.url,false);
-                    if e.original.is_none(){
-                        ui.checkbox(&mut e.copy_original,"Preserve original bytes");
-                        if e.copy_original{path_field(ui,"Existing original file (maximum 32 MiB)",&mut e.file);}
-                        if let Some(t)=&e.target{ui.label(format!("Attach to {}",label(app,t)));}
+            egui::Window::new("Original inspection")
+                .open(&mut open)
+                .default_width(550.0)
+                .show(ctx, |ui| match contents {
+                    Ok(preview) => {
+                        egui::ScrollArea::both().max_height(460.0).show(ui, |ui| {
+                            ui.label(&preview.text);
+                            if let Some(texture) = &preview.image {
+                                ui.add(
+                                    egui::Image::new(texture).max_width(520.0).max_height(420.0),
+                                );
+                            }
+                        });
                     }
+                    Err(e) => error(ui, e.as_str()),
                 });
-                ui.horizontal(|ui|{save=tracked_action(ui,"Save media").clicked();cancel=tracked_action(ui,"Cancel media").clicked();});
-            });
-            if save{
-                let result=match &e.original{
-                    Some(before)=>app.update_media_checked(before,e.draft.clone()),
-                    None if e.copy_original=>app.preserve_media(e.draft.clone(),Path::new(e.file.trim()),e.target.clone()),
-                    None=>app.create_media(e.draft.clone(),e.target.clone()),
+            if open {
+                self.preview = Some((id, result));
+            }
+        }
+        if let Some(mut e) = self.editor.take() {
+            let (mut open, mut save, mut cancel) = (true, false, false);
+            egui::Window::new("Media details")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(460.0)
+                        .show(ui, |ui| {
+                            ui.label("Title");
+                            ui.text_edit_singleline(&mut e.draft.title);
+                            egui::ComboBox::from_id_salt("media_type")
+                                .selected_text(e.draft.media_type.to_string())
+                                .show_ui(ui, |ui| {
+                                    for kind in [
+                                        MediaType::Document,
+                                        MediaType::Photo,
+                                        MediaType::Audio,
+                                        MediaType::Video,
+                                        MediaType::Other,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut e.draft.media_type,
+                                            kind.clone(),
+                                            kind.to_string(),
+                                        );
+                                    }
+                                });
+                            edit_optional(
+                                ui,
+                                "Historical date (as recorded)",
+                                &mut e.draft.date,
+                                false,
+                            );
+                            edit_optional(
+                                ui,
+                                "Description / transcription",
+                                &mut e.draft.description,
+                                true,
+                            );
+                            edit_optional(
+                                ui,
+                                "External path (reference only)",
+                                &mut e.draft.path,
+                                false,
+                            );
+                            edit_optional(
+                                ui,
+                                "External URL (reference only)",
+                                &mut e.draft.url,
+                                false,
+                            );
+                            if e.original.is_none() {
+                                ui.checkbox(&mut e.copy_original, "Preserve original bytes");
+                                if e.copy_original {
+                                    path_field(
+                                        ui,
+                                        "Existing original file (maximum 32 MiB)",
+                                        &mut e.file,
+                                    );
+                                }
+                                if let Some(t) = &e.target {
+                                    ui.label(format!("Attach to {}", label(app, t)));
+                                }
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Save media").clicked();
+                        cancel = tracked_action(ui, "Cancel media").clicked();
+                    });
+                });
+            if save {
+                let result = match &e.original {
+                    Some(before) => app.update_media_checked(before, e.draft.clone()),
+                    None if e.copy_original => app.preserve_media(
+                        e.draft.clone(),
+                        Path::new(e.file.trim()),
+                        e.target.clone(),
+                    ),
+                    None => app.create_media(e.draft.clone(), e.target.clone()),
                 };
-                match result{Ok(m)=>{self.selected=Some(m.id);*status="Media saved.".into();},Err(err)=>{*status=err.to_string();self.editor=Some(e);}}
-            }else if open&&!cancel{self.editor=Some(e);}
-        }
-        if let Some(mut a)=self.attachment.take(){
-            let(mut open,mut save,mut cancel)=(true,false,false);
-            egui::Window::new("Attach media").open(&mut open).show(ctx,|ui|{
-                let before=a.kind.clone();
-                egui::ComboBox::from_id_salt("attachment_kind").selected_text(a.kind.to_string()).show_ui(ui,|ui|{
-                    for kind in [MediaEntityType::Person,MediaEntityType::Event,MediaEntityType::Source]{ui.selectable_value(&mut a.kind,kind.clone(),kind.to_string());}
-                });
-                if before!=a.kind{a.id.clear();}
-                ui.label("Find record");ui.text_edit_singleline(&mut a.search);
-                match candidates(app,&a.kind){
-                    Ok(targets)=>{egui::ScrollArea::vertical().max_height(260.0).show(ui,|ui|{
-                        for t in targets{let name=label(app,&t);if name.to_lowercase().contains(&a.search.to_lowercase()){ui.selectable_value(&mut a.id,t.1,name);}}
-                    });}
-                    Err(e)=>error(ui,e),
+                match result {
+                    Ok(m) => {
+                        self.selected = Some(m.id);
+                        *status = "Media saved.".into();
+                    }
+                    Err(err) => {
+                        *status = err.to_string();
+                        self.editor = Some(e);
+                    }
                 }
-                ui.horizontal(|ui|{save=tracked_action(ui,"Save attachment").clicked();cancel=tracked_action(ui,"Cancel attachment").clicked();});
-            });
-            if save{
-                if a.id.is_empty(){*status="Select a record first.".into();self.attachment=Some(a);}
-                else{match app.attach_media(&a.media,a.kind.clone(),&a.id){Ok(_)=>*status="Attachment saved.".into(),Err(e)=>{*status=e.to_string();self.attachment=Some(a);}}}
-            }else if open&&!cancel{self.attachment=Some(a);}
+            } else if open && !cancel {
+                self.editor = Some(e);
+            }
         }
-        if let Some(mut d)=self.deletion.take(){
-            let(mut open,mut save,mut cancel)=(true,false,false);
+        if let Some(mut a) = self.attachment.take() {
+            let (mut open, mut save, mut cancel) = (true, false, false);
+            egui::Window::new("Attach media")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    let before = a.kind.clone();
+                    egui::ComboBox::from_id_salt("attachment_kind")
+                        .selected_text(a.kind.to_string())
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                MediaEntityType::Person,
+                                MediaEntityType::Event,
+                                MediaEntityType::Source,
+                            ] {
+                                ui.selectable_value(&mut a.kind, kind.clone(), kind.to_string());
+                            }
+                        });
+                    if before != a.kind {
+                        a.id.clear();
+                    }
+                    ui.label("Find record");
+                    ui.text_edit_singleline(&mut a.search);
+                    match candidates(app, &a.kind) {
+                        Ok(targets) => {
+                            egui::ScrollArea::vertical()
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    for t in targets {
+                                        let name = label(app, &t);
+                                        if name.to_lowercase().contains(&a.search.to_lowercase()) {
+                                            ui.selectable_value(&mut a.id, t.1, name);
+                                        }
+                                    }
+                                });
+                        }
+                        Err(e) => error(ui, e),
+                    }
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Save attachment").clicked();
+                        cancel = tracked_action(ui, "Cancel attachment").clicked();
+                    });
+                });
+            if save {
+                if a.id.is_empty() {
+                    *status = "Select a record first.".into();
+                    self.attachment = Some(a);
+                } else {
+                    match app.attach_media(&a.media, a.kind.clone(), &a.id) {
+                        Ok(_) => *status = "Attachment saved.".into(),
+                        Err(e) => {
+                            *status = e.to_string();
+                            self.attachment = Some(a);
+                        }
+                    }
+                }
+            } else if open && !cancel {
+                self.attachment = Some(a);
+            }
+        }
+        if let Some(mut d) = self.deletion.take() {
+            let (mut open, mut save, mut cancel) = (true, false, false);
             egui::Window::new("Confirm media deletion").open(&mut open).show(ctx,|ui|{
                 ui.label(format!("Delete '{}' and {} attachment(s)?",d.media.title,d.links.len()));
                 if d.original{ui.label("The stored original will be removed from the live tree. A protected recovery point is required.");}
@@ -272,186 +546,390 @@ impl Library{
                 ui.checkbox(&mut d.confirmed,"I have reviewed this deletion");
                 ui.horizontal(|ui|{save=tracked_action(ui,"Confirm delete media").clicked()&&d.confirmed;cancel=tracked_action(ui,"Cancel deletion").clicked();});
             });
-            if save{match app.delete_media_checked(&d.media,&d.links,d.original){Ok(())=>{self.selected=None;*status="Media deleted; external files untouched.".into();},Err(e)=>{*status=e.to_string();self.deletion=Some(d);}}}
-            else if open&&!cancel{self.deletion=Some(d);}
+            if save {
+                match app.delete_media_checked(&d.media, &d.links, d.original) {
+                    Ok(()) => {
+                        self.selected = None;
+                        *status = "Media deleted; external files untouched.".into();
+                    }
+                    Err(e) => {
+                        *status = e.to_string();
+                        self.deletion = Some(d);
+                    }
+                }
+            } else if open && !cancel {
+                self.deletion = Some(d);
+            }
         }
-        if let Some(link)=self.detach.take(){
-            let(mut open,mut save,mut cancel)=(true,false,false);
-            egui::Window::new("Confirm attachment removal").open(&mut open).show(ctx,|ui|{
-                ui.label(label(app,&(link.entity_type.clone(),link.entity_id.clone())));
-                ui.label("Only the link is removed. The media and original remain in the library.");
-                ui.horizontal(|ui|{save=tracked_action(ui,"Confirm detach").clicked();cancel=tracked_action(ui,"Cancel detach").clicked();});
-            });
-            if save{match app.detach_media_checked(&link){Ok(())=>*status="Attachment removed.".into(),Err(e)=>{*status=e.to_string();self.detach=Some(link);}}}
-            else if open&&!cancel{self.detach=Some(link);}
+        if let Some(link) = self.detach.take() {
+            let (mut open, mut save, mut cancel) = (true, false, false);
+            egui::Window::new("Confirm attachment removal")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(label(
+                        app,
+                        &(link.entity_type.clone(), link.entity_id.clone()),
+                    ));
+                    ui.label(
+                        "Only the link is removed. The media and original remain in the library.",
+                    );
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Confirm detach").clicked();
+                        cancel = tracked_action(ui, "Cancel detach").clicked();
+                    });
+                });
+            if save {
+                match app.detach_media_checked(&link) {
+                    Ok(()) => *status = "Attachment removed.".into(),
+                    Err(e) => {
+                        *status = e.to_string();
+                        self.detach = Some(link);
+                    }
+                }
+            } else if open && !cancel {
+                self.detach = Some(link);
+            }
         }
-        if let Some((m,mut path))=self.preserve.take(){
-            let(mut open,mut save,mut cancel)=(true,false,false);
-            egui::Window::new("Preserve existing media original").open(&mut open).show(ctx,|ui|{
-                ui.label(&m.title);path_field(ui,"Existing original file (maximum 32 MiB)",&mut path);
-                ui.horizontal(|ui|{save=tracked_action(ui,"Preserve file").clicked();cancel=tracked_action(ui,"Cancel preserve").clicked();});
-            });
-            if save{match app.preserve_existing_media(&m,Path::new(path.trim())){Ok(())=>*status="Original preserved and verified.".into(),Err(e)=>{*status=e.to_string();self.preserve=Some((m,path));}}}
-            else if open&&!cancel{self.preserve=Some((m,path));}
+        if let Some((m, mut path)) = self.preserve.take() {
+            let (mut open, mut save, mut cancel) = (true, false, false);
+            egui::Window::new("Preserve existing media original")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(&m.title);
+                    path_field(ui, "Existing original file (maximum 32 MiB)", &mut path);
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Preserve file").clicked();
+                        cancel = tracked_action(ui, "Cancel preserve").clicked();
+                    });
+                });
+            if save {
+                match app.preserve_existing_media(&m, Path::new(path.trim())) {
+                    Ok(()) => *status = "Original preserved and verified.".into(),
+                    Err(e) => {
+                        *status = e.to_string();
+                        self.preserve = Some((m, path));
+                    }
+                }
+            } else if open && !cancel {
+                self.preserve = Some((m, path));
+            }
         }
-        if let Some((id,mut path))=self.extract.take(){
-            let(mut open,mut save,mut cancel)=(true,false,false);
-            egui::Window::new("Extract media original").open(&mut open).show(ctx,|ui|{
-                ui.label("New output file (never overwrites)");ui.text_edit_singleline(&mut path);
-                ui.horizontal(|ui|{save=tracked_action(ui,"Extract file").clicked();cancel=tracked_action(ui,"Cancel extraction").clicked();});
-            });
-            if save{match app.extract_original(&id,Path::new(path.trim())){Ok(())=>*status="Verified original extracted.".into(),Err(e)=>{*status=e.to_string();self.extract=Some((id,path));}}}
-            else if open&&!cancel{self.extract=Some((id,path));}
+        if let Some((id, mut path)) = self.extract.take() {
+            let (mut open, mut save, mut cancel) = (true, false, false);
+            egui::Window::new("Extract media original")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label("New output file (never overwrites)");
+                    ui.text_edit_singleline(&mut path);
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Extract file").clicked();
+                        cancel = tracked_action(ui, "Cancel extraction").clicked();
+                    });
+                });
+            if save {
+                match app.extract_original(&id, Path::new(path.trim())) {
+                    Ok(()) => *status = "Verified original extracted.".into(),
+                    Err(e) => {
+                        *status = e.to_string();
+                        self.extract = Some((id, path));
+                    }
+                }
+            } else if open && !cancel {
+                self.extract = Some((id, path));
+            }
         }
     }
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
     struct Temp(PathBuf);
-    impl Drop for Temp{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    fn frame(ctx:&egui::Context,lib:&mut Library,app:&Application,status:&mut String,events:Vec<egui::Event>){
-        let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),events,..Default::default()};
-        let _=ctx.run(input,|ctx|lib.windows(ctx,Some(app),status));
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
-    fn click(ctx:&egui::Context,lib:&mut Library,app:&Application,status:&mut String,label:&str){
-        for _ in 0..4{frame(ctx,lib,app,status,vec![]);}
-        let pos=ACTION_RECTS.with(|r|r.borrow().get(label).expect("visible button").center());
-        frame(ctx,lib,app,status,vec![egui::Event::PointerMoved(pos)]);
-        for pressed in [true,false]{
-            frame(ctx,lib,app,status,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+    fn frame(
+        ctx: &egui::Context,
+        lib: &mut Library,
+        app: &Application,
+        status: &mut String,
+        events: Vec<egui::Event>,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| lib.windows(ctx, Some(app), status));
+    }
+    fn click(
+        ctx: &egui::Context,
+        lib: &mut Library,
+        app: &Application,
+        status: &mut String,
+        label: &str,
+    ) {
+        for _ in 0..4 {
+            frame(ctx, lib, app, status, vec![]);
+        }
+        let pos = ACTION_RECTS.with(|r| r.borrow().get(label).expect("visible button").center());
+        frame(ctx, lib, app, status, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                lib,
+                app,
+                status,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
         }
     }
     #[test]
-    fn large_library_renders_only_visible_rows_and_finds_original_filename(){
-        let app=Application::open_in_memory().unwrap();
-        let db=app.database();
-        let dir=Temp(std::env::temp_dir().join(format!("kf-library-ui-{}",MediaId::new())));
+    fn large_library_renders_only_visible_rows_and_finds_original_filename() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let dir = Temp(std::env::temp_dir().join(format!("kf-library-ui-{}", MediaId::new())));
         std::fs::create_dir(&dir.0).unwrap();
-        let common=dir.0.join("scan.txt");
-        let unique=dir.0.join("Unique-archival-filename.txt");
-        std::fs::write(&common,b"Synthetic scan").unwrap();
-        std::fs::write(&unique,b"Original").unwrap();
-        db.atomic(||{
+        let common = dir.0.join("scan.txt");
+        let unique = dir.0.join("Unique-archival-filename.txt");
+        std::fs::write(&common, b"Synthetic scan").unwrap();
+        std::fs::write(&unique, b"Original").unwrap();
+        db.atomic(|| {
             for n in 0..4800 {
-                db.insert_media(&Media::new(format!("Document {n:05}"),MediaType::Document))?;
+                db.insert_media(&Media::new(format!("Document {n:05}"), MediaType::Document))?;
             }
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         for n in 4800..5000 {
-            app.import_original(&format!("Document {n:05}"),MediaType::Document,&common,None).unwrap();
+            app.import_original(
+                &format!("Document {n:05}"),
+                MediaType::Document,
+                &common,
+                None,
+            )
+            .unwrap();
         }
-        let needle=app.import_original(&"Distant original with a long title ".repeat(20),MediaType::Document,&unique,None).unwrap();
-        let ctx=egui::Context::default();
-        let mut lib=Library::default();
-        let mut status=String::new();
-        let render=|ctx:&egui::Context,lib:&mut Library,status:&mut String,events:Vec<egui::Event>|{
-            let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),events,..Default::default()};
-            let _=ctx.run(input,|ctx|lib.show(ctx,Some(&app),status));
+        let needle = app
+            .import_original(
+                &"Distant original with a long title ".repeat(20),
+                MediaType::Document,
+                &unique,
+                None,
+            )
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut lib = Library::default();
+        let mut status = String::new();
+        let render = |ctx: &egui::Context,
+                      lib: &mut Library,
+                      status: &mut String,
+                      events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| lib.show(ctx, Some(&app), status));
         };
-        render(&ctx,&mut lib,&mut status,vec![]);
-        render(&ctx,&mut lib,&mut status,vec![]);
-        assert_eq!(lib.matching_rows,5001);
-        assert!(lib.rendered_rows>0 && lib.rendered_rows<100,"Rendered {}",lib.rendered_rows);
-        lib.search="UNIQUE-ARCHIVAL-FILENAME".into();
-        render(&ctx,&mut lib,&mut status,vec![]);
-        render(&ctx,&mut lib,&mut status,vec![]);
-        assert_eq!(lib.matching_rows,1);
-        assert_eq!(lib.rendered_rows,1);
-        let pos=ACTION_RECTS.with(|r|r.borrow().get(&format!("media-row-{}",needle.id)).unwrap().center());
-        render(&ctx,&mut lib,&mut status,vec![egui::Event::PointerMoved(pos)]);
-        for pressed in [true,false]{
-            render(&ctx,&mut lib,&mut status,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+        render(&ctx, &mut lib, &mut status, vec![]);
+        render(&ctx, &mut lib, &mut status, vec![]);
+        assert_eq!(lib.matching_rows, 5001);
+        assert!(
+            lib.rendered_rows > 0 && lib.rendered_rows < 100,
+            "Rendered {}",
+            lib.rendered_rows
+        );
+        lib.search = "UNIQUE-ARCHIVAL-FILENAME".into();
+        render(&ctx, &mut lib, &mut status, vec![]);
+        render(&ctx, &mut lib, &mut status, vec![]);
+        assert_eq!(lib.matching_rows, 1);
+        assert_eq!(lib.rendered_rows, 1);
+        let pos = ACTION_RECTS.with(|r| {
+            r.borrow()
+                .get(&format!("media-row-{}", needle.id))
+                .unwrap()
+                .center()
+        });
+        render(
+            &ctx,
+            &mut lib,
+            &mut status,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        for pressed in [true, false] {
+            render(
+                &ctx,
+                &mut lib,
+                &mut status,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
         }
-        assert_eq!(lib.selected,Some(needle.id.clone()));
-        assert!(status.is_empty(),"{status}");
+        assert_eq!(lib.selected, Some(needle.id.clone()));
+        assert!(status.is_empty(), "{status}");
     }
 
     #[test]
-    fn media_editor_preserve_edit_attach_extract_detach_delete_via_pointer_input(){
-        let dir=Temp(std::env::temp_dir().join(format!("kf-media-ui-{}",MediaId::new())));
+    fn media_editor_preserve_edit_attach_extract_detach_delete_via_pointer_input() {
+        let dir = Temp(std::env::temp_dir().join(format!("kf-media-ui-{}", MediaId::new())));
         std::fs::create_dir(&dir.0).unwrap();
-        let input=dir.0.join("scan.txt");std::fs::write(&input,b"Exact transcription").unwrap();
-        let app=Application::open_in_memory().unwrap();
-        let person=app.add_person(Some("Synthetic"),None,Sex::Unknown,None).unwrap();
-        let source=app.add_source("Register",None,None,None,None,None).unwrap();
-        let event=app.add_event(person.id.clone(),EventType::Birth,None,None,None).unwrap();
-        let ctx=egui::Context::default();let mut lib=Library::default();let mut status=String::new();
-        lib.scope(MediaEntityType::Source,source.id.as_str());lib.new_editor(true);
-        let e=lib.editor.as_mut().unwrap();e.draft.title="Original scan".into();e.file=dir.0.join("missing").display().to_string();
-        click(&ctx,&mut lib,&app,&mut status,"Save media");
-        assert!(lib.editor.is_some());assert!(app.list_media().unwrap().is_empty());
-        lib.editor.as_mut().unwrap().file=input.display().to_string();
-        click(&ctx,&mut lib,&app,&mut status,"Save media");
-        assert!(lib.editor.is_none(),"{status}");
-        let id=lib.selected.clone().unwrap();let original=app.get_media(&id).unwrap();
-        assert_eq!(app.list_media_for_source(&source.id).unwrap(),vec![original.clone()]);
-        let mut draft=original.clone();draft.description=Some("Exact historical reading".into());
-        lib.editor=Some(Editor{original:Some(original),draft:draft.clone(),copy_original:false,file:String::new(),target:None});
-        click(&ctx,&mut lib,&app,&mut status,"Save media");
-        assert_eq!(app.get_media(&id).unwrap(),draft);
-        for (kind,target) in [(MediaEntityType::Person,person.id.as_str()),(MediaEntityType::Event,event.id.as_str())]{
-            lib.attachment=Some(Attachment{media:id.clone(),kind,id:target,search:String::new()});
-            click(&ctx,&mut lib,&app,&mut status,"Save attachment");
-            assert!(lib.attachment.is_none(),"{status}");
-        }
-        assert_eq!(app.list_media_links_for_media(&id).unwrap().len(),3);
-        let output=dir.0.join("out.txt");std::fs::write(&output,b"Do not replace").unwrap();
-        lib.extract=Some((id.clone(),output.display().to_string()));
-        click(&ctx,&mut lib,&app,&mut status,"Extract file");
-        assert!(lib.extract.is_some());assert_eq!(std::fs::read(&output).unwrap(),b"Do not replace");
-        std::fs::remove_file(&output).unwrap();
-        click(&ctx,&mut lib,&app,&mut status,"Extract file");
-        assert!(lib.extract.is_none(),"{status}");assert_eq!(std::fs::read(&output).unwrap(),b"Exact transcription");
-        let link=app.list_media_links_for_media(&id).unwrap().remove(0);
-        lib.detach=Some(link);
-        click(&ctx,&mut lib,&app,&mut status,"Confirm detach");
-        assert_eq!(app.list_media_links_for_media(&id).unwrap().len(),2);
-        app.verify_original(&id).unwrap();
-        lib.deletion=Some(Deletion{media:draft.clone(),links:app.list_media_links_for_media(&id).unwrap(),original:true,confirmed:false});
-        click(&ctx,&mut lib,&app,&mut status,"Confirm delete media");
-        assert!(app.get_media(&id).is_ok());
-        lib.deletion.as_mut().unwrap().confirmed=true;
-        click(&ctx,&mut lib,&app,&mut status,"Confirm delete media");
-        assert!(app.get_media(&id).is_err());assert_eq!(std::fs::read(&input).unwrap(),b"Exact transcription");
-    }
-    #[test]
-    fn media_reference_cancel_and_preserve_existing_via_pointer_input(){
-        let dir=Temp(std::env::temp_dir().join(format!("kf-media-ui-{}",MediaId::new())));
-        std::fs::create_dir(&dir.0).unwrap();
-        let input=dir.0.join("scan.txt");std::fs::write(&input,b"Immutable").unwrap();
-        let app=Application::open_in_memory().unwrap();
-        let ctx=egui::Context::default();let mut lib=Library::default();let mut status=String::new();
-        lib.new_editor(false);lib.editor.as_mut().unwrap().draft.title="Cancelled".into();
-        click(&ctx,&mut lib,&app,&mut status,"Cancel media");
+        let input = dir.0.join("scan.txt");
+        std::fs::write(&input, b"Exact transcription").unwrap();
+        let app = Application::open_in_memory().unwrap();
+        let person = app
+            .add_person(Some("Synthetic"), None, Sex::Unknown, None)
+            .unwrap();
+        let source = app
+            .add_source("Register", None, None, None, None, None)
+            .unwrap();
+        let event = app
+            .add_event(person.id.clone(), EventType::Birth, None, None, None)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut lib = Library::default();
+        let mut status = String::new();
+        lib.scope(MediaEntityType::Source, source.id.as_str());
+        lib.new_editor(true);
+        let e = lib.editor.as_mut().unwrap();
+        e.draft.title = "Original scan".into();
+        e.file = dir.0.join("missing").display().to_string();
+        click(&ctx, &mut lib, &app, &mut status, "Save media");
+        assert!(lib.editor.is_some());
         assert!(app.list_media().unwrap().is_empty());
-        lib.new_editor(false);lib.editor.as_mut().unwrap().draft.title="Reference".into();
-        lib.editor.as_mut().unwrap().draft.url=Some("https://example.org/record".into());
-        click(&ctx,&mut lib,&app,&mut status,"Save media");
-        let id=lib.selected.clone().unwrap();let m=app.get_media(&id).unwrap();
-        assert!(app.list_original_info().unwrap().is_empty());
-        lib.preserve=Some((m.clone(),input.display().to_string()));
-        click(&ctx,&mut lib,&app,&mut status,"Preserve file");
-        assert!(lib.preserve.is_none(),"{status}");
+        lib.editor.as_mut().unwrap().file = input.display().to_string();
+        click(&ctx, &mut lib, &app, &mut status, "Save media");
+        assert!(lib.editor.is_none(), "{status}");
+        let id = lib.selected.clone().unwrap();
+        let original = app.get_media(&id).unwrap();
+        assert_eq!(
+            app.list_media_for_source(&source.id).unwrap(),
+            vec![original.clone()]
+        );
+        let mut draft = original.clone();
+        draft.description = Some("Exact historical reading".into());
+        lib.editor = Some(Editor {
+            original: Some(original),
+            draft: draft.clone(),
+            copy_original: false,
+            file: String::new(),
+            target: None,
+        });
+        click(&ctx, &mut lib, &app, &mut status, "Save media");
+        assert_eq!(app.get_media(&id).unwrap(), draft);
+        for (kind, target) in [
+            (MediaEntityType::Person, person.id.as_str()),
+            (MediaEntityType::Event, event.id.as_str()),
+        ] {
+            lib.attachment = Some(Attachment {
+                media: id.clone(),
+                kind,
+                id: target,
+                search: String::new(),
+            });
+            click(&ctx, &mut lib, &app, &mut status, "Save attachment");
+            assert!(lib.attachment.is_none(), "{status}");
+        }
+        assert_eq!(app.list_media_links_for_media(&id).unwrap().len(), 3);
+        let output = dir.0.join("out.txt");
+        std::fs::write(&output, b"Do not replace").unwrap();
+        lib.extract = Some((id.clone(), output.display().to_string()));
+        click(&ctx, &mut lib, &app, &mut status, "Extract file");
+        assert!(lib.extract.is_some());
+        assert_eq!(std::fs::read(&output).unwrap(), b"Do not replace");
+        std::fs::remove_file(&output).unwrap();
+        click(&ctx, &mut lib, &app, &mut status, "Extract file");
+        assert!(lib.extract.is_none(), "{status}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"Exact transcription");
+        let link = app.list_media_links_for_media(&id).unwrap().remove(0);
+        lib.detach = Some(link);
+        click(&ctx, &mut lib, &app, &mut status, "Confirm detach");
+        assert_eq!(app.list_media_links_for_media(&id).unwrap().len(), 2);
         app.verify_original(&id).unwrap();
-        lib.preserve=Some((m,input.display().to_string()));
-        click(&ctx,&mut lib,&app,&mut status,"Preserve file");
-        assert!(lib.preserve.is_some());assert_eq!(app.list_original_info().unwrap().len(),1);
+        lib.deletion = Some(Deletion {
+            media: draft.clone(),
+            links: app.list_media_links_for_media(&id).unwrap(),
+            original: true,
+            confirmed: false,
+        });
+        click(&ctx, &mut lib, &app, &mut status, "Confirm delete media");
+        assert!(app.get_media(&id).is_ok());
+        lib.deletion.as_mut().unwrap().confirmed = true;
+        click(&ctx, &mut lib, &app, &mut status, "Confirm delete media");
+        assert!(app.get_media(&id).is_err());
+        assert_eq!(std::fs::read(&input).unwrap(), b"Exact transcription");
+    }
+    #[test]
+    fn media_reference_cancel_and_preserve_existing_via_pointer_input() {
+        let dir = Temp(std::env::temp_dir().join(format!("kf-media-ui-{}", MediaId::new())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let input = dir.0.join("scan.txt");
+        std::fs::write(&input, b"Immutable").unwrap();
+        let app = Application::open_in_memory().unwrap();
+        let ctx = egui::Context::default();
+        let mut lib = Library::default();
+        let mut status = String::new();
+        lib.new_editor(false);
+        lib.editor.as_mut().unwrap().draft.title = "Cancelled".into();
+        click(&ctx, &mut lib, &app, &mut status, "Cancel media");
+        assert!(app.list_media().unwrap().is_empty());
+        lib.new_editor(false);
+        lib.editor.as_mut().unwrap().draft.title = "Reference".into();
+        lib.editor.as_mut().unwrap().draft.url = Some("https://example.org/record".into());
+        click(&ctx, &mut lib, &app, &mut status, "Save media");
+        let id = lib.selected.clone().unwrap();
+        let m = app.get_media(&id).unwrap();
+        assert!(app.list_original_info().unwrap().is_empty());
+        lib.preserve = Some((m.clone(), input.display().to_string()));
+        click(&ctx, &mut lib, &app, &mut status, "Preserve file");
+        assert!(lib.preserve.is_none(), "{status}");
+        app.verify_original(&id).unwrap();
+        lib.preserve = Some((m, input.display().to_string()));
+        click(&ctx, &mut lib, &app, &mut status, "Preserve file");
+        assert!(lib.preserve.is_some());
+        assert_eq!(app.list_original_info().unwrap().len(), 1);
     }
 
     #[test]
-    fn bounded_png_preview_decodes_valid_image_and_rejects_invalid_data(){
+    fn bounded_png_preview_decodes_valid_image_and_rejects_invalid_data() {
         use image::ImageEncoder;
-        let mut png=Vec::new();
-        image::codecs::png::PngEncoder::new(&mut png).write_image(&[255,0,0,255],1,1,image::ExtendedColorType::Rgba8).unwrap();
-        let preview=decode_png(&png).unwrap();
-        assert_eq!(preview.size,[1,1]);assert_eq!(preview.pixels[0],egui::Color32::RED);
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[255, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let preview = decode_png(&png).unwrap();
+        assert_eq!(preview.size, [1, 1]);
+        assert_eq!(preview.pixels[0], egui::Color32::RED);
         assert!(decode_png(b"not an image").is_err());
         // Modify the IHDR dimensions and CRC using a real encoded oversized
         // image with minimal pixel data, so dimension validation is exercised.
-        let mut wide=Vec::new();
-        image::codecs::png::PngEncoder::new(&mut wide).write_image(&vec![0;4097*4],4097,1,image::ExtendedColorType::Rgba8).unwrap();
+        let mut wide = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut wide)
+            .write_image(&vec![0; 4097 * 4], 4097, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
         assert!(decode_png(&wide).is_err());
     }
 }

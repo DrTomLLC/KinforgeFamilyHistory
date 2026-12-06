@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup_settings;
 mod media_library;
 mod person_merge;
-mod backup_settings;
 
 use eframe::egui;
 use kinforge_app::{Application, BackupReceipt, BackupRequest, NotesMatch};
@@ -17,7 +17,10 @@ use std::path::PathBuf;
 fn main() -> eframe::Result {
     let startup = match parse_startup_args(std::env::args().skip(1)) {
         Ok(value) => value,
-        Err(error) => { eprintln!("Kinforge: {error}"); std::process::exit(2); }
+        Err(error) => {
+            eprintln!("Kinforge: {error}");
+            std::process::exit(2);
+        }
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -62,24 +65,40 @@ struct Startup {
 
 /// Explicit database/view links do not create databases on misspelled paths.
 fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup, String> {
-    let mut startup = Startup { database:None, config:None, tab:Tab::People, source:None };
+    let mut startup = Startup {
+        database: None,
+        config: None,
+        tab: Tab::People,
+        source: None,
+    };
     let mut tab_seen = false;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--config" if startup.config.is_none() => {
-                startup.config=Some(PathBuf::from(args.next().ok_or("--config requires a file path")?));
+                startup.config = Some(PathBuf::from(
+                    args.next().ok_or("--config requires a file path")?,
+                ));
             }
             "--db" if startup.database.is_none() => {
                 let path = args.next().ok_or("--db requires a file path")?;
-                if path.trim().is_empty() { return Err("Database path is empty".into()); }
+                if path.trim().is_empty() {
+                    return Err("Database path is empty".into());
+                }
                 startup.database = Some(path);
             }
             "--tab" if !tab_seen => {
                 let name = args.next().ok_or("--tab requires a view name")?;
                 startup.tab = match name.as_str() {
-                    "people" => Tab::People, "sources" => Tab::Sources, "media" => Tab::Media, "places" => Tab::Places, "tasks" => Tab::Tasks, "evidence" => Tab::Evidence,
-                    "reports" => Tab::Reports, "import-export" => Tab::ImportExport, "settings" => Tab::Settings,
+                    "people" => Tab::People,
+                    "sources" => Tab::Sources,
+                    "media" => Tab::Media,
+                    "places" => Tab::Places,
+                    "tasks" => Tab::Tasks,
+                    "evidence" => Tab::Evidence,
+                    "reports" => Tab::Reports,
+                    "import-export" => Tab::ImportExport,
+                    "settings" => Tab::Settings,
                     _ => return Err(format!("Unknown view {name}")),
                 };
                 tab_seen = true;
@@ -95,7 +114,9 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
         return Err("A view or source link requires --db".into());
     }
     if startup.source.is_some() {
-        if tab_seen && startup.tab != Tab::Sources { return Err("--source requires the sources view".into()); }
+        if tab_seen && startup.tab != Tab::Sources {
+            return Err("--source requires the sources view".into());
+        }
         startup.tab = Tab::Sources;
     }
     Ok(startup)
@@ -121,42 +142,63 @@ struct EventForm {
 }
 
 struct PlaceEdit {
-    original:Option<Place>,
-    draft:Place,
-    lat:String,
-    lon:String,
+    original: Option<Place>,
+    draft: Place,
+    lat: String,
+    lon: String,
 }
 impl PlaceEdit {
-    fn new(original:Option<Place>)->Self {
-        let draft=original.clone().unwrap_or_else(||Place::new(""));
-        let lat=draft.latitude.map(|n|n.to_string()).unwrap_or_default();
-        let lon=draft.longitude.map(|n|n.to_string()).unwrap_or_default();
-        Self{original,draft,lat,lon}
+    fn new(original: Option<Place>) -> Self {
+        let draft = original.clone().unwrap_or_else(|| Place::new(""));
+        let lat = draft.latitude.map(|n| n.to_string()).unwrap_or_default();
+        let lon = draft.longitude.map(|n| n.to_string()).unwrap_or_default();
+        Self {
+            original,
+            draft,
+            lat,
+            lon,
+        }
     }
-    fn updated(&self)->Result<Place,String>{
-        fn number(s:&str)->Result<Option<f64>,String>{
-            if s.trim().is_empty(){return Ok(None);}
-            let n=s.trim().parse::<f64>().map_err(|_|"Invalid coordinate".to_string())?;
-            if !n.is_finite(){return Err("Coordinate must be finite".into());}
+    fn updated(&self) -> Result<Place, String> {
+        fn number(s: &str) -> Result<Option<f64>, String> {
+            if s.trim().is_empty() {
+                return Ok(None);
+            }
+            let n = s
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| "Invalid coordinate".to_string())?;
+            if !n.is_finite() {
+                return Err("Coordinate must be finite".into());
+            }
             Ok(Some(n))
         }
-        let mut draft=self.draft.clone();
-        draft.latitude=number(&self.lat)?;
-        draft.longitude=number(&self.lon)?;
-        kinforge_core::validation::validate_place(&draft).map_err(|e|e.to_string())?;
+        let mut draft = self.draft.clone();
+        draft.latitude = number(&self.lat)?;
+        draft.longitude = number(&self.lon)?;
+        kinforge_core::validation::validate_place(&draft).map_err(|e| e.to_string())?;
         Ok(draft)
     }
 }
 
-fn place_label(places:&[Place],id:&PlaceId)->String{
-    let mut parts=Vec::new();
-    let mut seen=std::collections::HashSet::new();
-    let mut next=Some(id.clone());
-    while let Some(id)=next{
-        if !seen.insert(id.clone()){parts.push("[cycle]".into());break;}
-        match places.iter().find(|p|p.id==id){
-            Some(p)=>{parts.push(p.name.clone());next=p.parent_id.clone();}
-            None=>{parts.push(format!("[missing {id}]"));break;}
+fn place_label(places: &[Place], id: &PlaceId) -> String {
+    let mut parts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut next = Some(id.clone());
+    while let Some(id) = next {
+        if !seen.insert(id.clone()) {
+            parts.push("[cycle]".into());
+            break;
+        }
+        match places.iter().find(|p| p.id == id) {
+            Some(p) => {
+                parts.push(p.name.clone());
+                next = p.parent_id.clone();
+            }
+            None => {
+                parts.push(format!("[missing {id}]"));
+                break;
+            }
         }
     }
     parts.join(", ")
@@ -171,7 +213,11 @@ impl SourceEdit {
     fn new(original: Option<Source>) -> Self {
         let draft = original.clone().unwrap_or_else(|| Source::new(""));
         let year_text = draft.year.map(|y| y.to_string()).unwrap_or_default();
-        Self { original, draft, year_text }
+        Self {
+            original,
+            draft,
+            year_text,
+        }
     }
     fn updated(&self) -> Result<Source, String> {
         let mut source = self.draft.clone();
@@ -181,9 +227,16 @@ impl SourceEdit {
 }
 
 fn parse_source_year(text: &str) -> Result<Option<i32>, String> {
-    if text.trim().is_empty() { return Ok(None); }
-    let year = text.trim().parse::<i32>().map_err(|_| "Source year must be a whole number or blank".to_string())?;
-    if !(1..=2100).contains(&year) { return Err("Source year must be between 1 and 2100".into()); }
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let year = text
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| "Source year must be a whole number or blank".to_string())?;
+    if !(1..=2100).contains(&year) {
+        return Err("Source year must be between 1 and 2100".into());
+    }
     Ok(Some(year))
 }
 
@@ -200,9 +253,13 @@ impl CitationEdit {
         Self {
             source_id: original.as_ref().map(|c| c.source_id.clone()),
             page: original.as_ref().and_then(|c| c.page.clone()),
-            confidence: original.as_ref().map(|c| c.confidence.clone()).unwrap_or_default(),
+            confidence: original
+                .as_ref()
+                .map(|c| c.confidence.clone())
+                .unwrap_or_default(),
             notes: original.as_ref().and_then(|c| c.notes.clone()),
-            original, event_id,
+            original,
+            event_id,
         }
     }
 }
@@ -226,15 +283,29 @@ struct EventEdit {
 
 impl EventEdit {
     fn new(event: Event) -> Self {
-        let date = event.date.as_ref().map(ToString::to_string).unwrap_or_default();
+        let date = event
+            .date
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
         let kind = event.event_type.to_string();
-        Self { draft:event.clone(), original:event, date_text:date.clone(), original_date_text:date,
-            event_type_text:kind.clone(), original_type_text:kind }
+        Self {
+            draft: event.clone(),
+            original: event,
+            date_text: date.clone(),
+            original_date_text: date,
+            event_type_text: kind.clone(),
+            original_type_text: kind,
+        }
     }
     fn updated(&self) -> Event {
         let mut value = self.draft.clone();
-        if self.date_text != self.original_date_text { value.date = parse_date(&self.date_text); }
-        if self.event_type_text != self.original_type_text { value.event_type = parse_event_type(&self.event_type_text); }
+        if self.date_text != self.original_date_text {
+            value.date = parse_date(&self.date_text);
+        }
+        if self.event_type_text != self.original_type_text {
+            value.event_type = parse_event_type(&self.event_type_text);
+        }
         value
     }
 }
@@ -243,8 +314,14 @@ impl EventEdit {
 
 enum BackupWork {
     Ordinary(BackupRequest),
-    Copy {source:PathBuf,destination:PathBuf},
-    Restore {source:PathBuf,destination:PathBuf},
+    Copy {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+    Restore {
+        source: PathBuf,
+        destination: PathBuf,
+    },
     Settings(Box<backup_settings::SaveRequest>),
 }
 enum BackupOutcome {
@@ -254,18 +331,32 @@ enum BackupOutcome {
     Settings(kinforge_config::BackupPolicy),
 }
 impl BackupWork {
-    fn execute(self)->Result<BackupOutcome,String>{
+    fn execute(self) -> Result<BackupOutcome, String> {
         match self {
-            Self::Settings(request)=>(*request).execute().map(BackupOutcome::Settings).map_err(|e|e.to_string()),
-            Self::Ordinary(request)=>request.execute().map(BackupOutcome::Ordinary).map_err(|e|e.to_string()),
-            Self::Copy{source,destination}=>Application::restore_backup_to(&source,&destination)
-                .map(|_|BackupOutcome::Copy(destination)).map_err(|e|e.to_string()),
-            Self::Restore{source,destination}=>Application::restore_backup_to(&source,&destination)
-                .map(|_|BackupOutcome::Restore(destination)).map_err(|e|e.to_string()),
+            Self::Settings(request) => (*request)
+                .execute()
+                .map(BackupOutcome::Settings)
+                .map_err(|e| e.to_string()),
+            Self::Ordinary(request) => request
+                .execute()
+                .map(BackupOutcome::Ordinary)
+                .map_err(|e| e.to_string()),
+            Self::Copy {
+                source,
+                destination,
+            } => Application::restore_backup_to(&source, &destination)
+                .map(|_| BackupOutcome::Copy(destination))
+                .map_err(|e| e.to_string()),
+            Self::Restore {
+                source,
+                destination,
+            } => Application::restore_backup_to(&source, &destination)
+                .map(|_| BackupOutcome::Restore(destination))
+                .map_err(|e| e.to_string()),
         }
     }
 }
-type BackupJob=std::thread::JoinHandle<Result<BackupOutcome,String>>;
+type BackupJob = std::thread::JoinHandle<Result<BackupOutcome, String>>;
 
 struct KinforgeApp {
     app: Option<Application>,
@@ -279,7 +370,7 @@ struct KinforgeApp {
     people_search: String,
     selected_person_id: Option<PersonId>,
     confirm_delete_person: Option<PersonId>,
-    merge_dialog:Option<person_merge::Dialog>,
+    merge_dialog: Option<person_merge::Dialog>,
     edit_person: Option<(Person, Person)>,
     edit_event: Option<EventEdit>,
     edit_relationship: Option<(Relationship, Relationship)>,
@@ -332,8 +423,8 @@ struct KinforgeApp {
     backup_source: String,
     backup_destination: String,
     startup_config: Option<PathBuf>,
-    backup_settings:Option<backup_settings::Editor>,
-    settings_saving:bool,
+    backup_settings: Option<backup_settings::Editor>,
+    settings_saving: bool,
     backup_next_check: std::time::Instant,
     backup_job: Option<BackupJob>,
     backup_on_open_pending: bool,
@@ -354,7 +445,7 @@ impl KinforgeApp {
             people_search: String::new(),
             selected_person_id: None,
             confirm_delete_person: None,
-            merge_dialog:None,
+            merge_dialog: None,
             edit_person: None,
             edit_event: None,
             edit_relationship: None,
@@ -370,9 +461,9 @@ impl KinforgeApp {
             show_add_relationship: false,
             rel_person2_id_str: String::new(),
             rel_type_str: "ParentChild".to_string(),
-            rel_reverse:false,
-            place_edit:None,
-            place_filter:String::new(),
+            rel_reverse: false,
+            place_edit: None,
+            place_filter: String::new(),
             rel_notes: String::new(),
             status_msg: String::new(),
             sources: Vec::new(),
@@ -383,7 +474,7 @@ impl KinforgeApp {
             citation_edit: None,
             original_import: None,
             original_export: None,
-            media_library:media_library::Library::default(),
+            media_library: media_library::Library::default(),
             task_edit: None,
             claim_edit: None,
             claim_filter: String::new(),
@@ -399,25 +490,28 @@ impl KinforgeApp {
             backup_source: String::new(),
             backup_destination: String::new(),
             startup_config: None,
-            backup_settings:None,
-            settings_saving:false,
+            backup_settings: None,
+            settings_saving: false,
             backup_next_check: std::time::Instant::now(),
-            backup_job:None,
-            backup_on_open_pending:false,
-            closing_for_backup:false,
+            backup_job: None,
+            backup_on_open_pending: false,
+            closing_for_backup: false,
             backup_error: None,
-            backup_close_prompt:false,
-            close_without_backup:false,
+            backup_close_prompt: false,
+            close_without_backup: false,
         }
     }
 
     fn apply_startup(&mut self, startup: Startup) {
-        self.startup_config=startup.config;
-        let config=match self.load_configuration() {
-            Ok(config)=>config,
-            Err(e)=>{self.open_error=Some(e.to_string());return;}
+        self.startup_config = startup.config;
+        let config = match self.load_configuration() {
+            Ok(config) => config,
+            Err(e) => {
+                self.open_error = Some(e.to_string());
+                return;
+            }
         };
-        self.db_path_str=config.database_path.display().to_string();
+        self.db_path_str = config.database_path.display().to_string();
         if let Some(database) = startup.database {
             self.db_path_str = database;
             if !std::path::Path::new(&self.db_path_str).is_file() {
@@ -437,29 +531,40 @@ impl KinforgeApp {
         }
     }
 
-    fn load_configuration(&self)->Result<Config,kinforge_core::KinforgeError> {
-        match &self.startup_config {Some(path)=>Config::load(path),None=>Config::load_user()}
+    fn load_configuration(&self) -> Result<Config, kinforge_core::KinforgeError> {
+        match &self.startup_config {
+            Some(path) => Config::load(path),
+            None => Config::load_user(),
+        }
     }
 
     fn open_db(&mut self) {
-        let path=PathBuf::from(self.db_path_str.trim());
+        let path = PathBuf::from(self.db_path_str.trim());
         if self.db_path_str.trim().is_empty() {
-            self.open_error=Some("Database path is required".into());return;
+            self.open_error = Some("Database path is required".into());
+            return;
         }
-        let mut config=match self.load_configuration() {
-            Ok(config)=>config,Err(e)=>{self.open_error=Some(e.to_string());return;}
+        let mut config = match self.load_configuration() {
+            Ok(config) => config,
+            Err(e) => {
+                self.open_error = Some(e.to_string());
+                return;
+            }
         };
-        config.database_path=path;
+        config.database_path = path;
         match Application::open_desktop(config) {
             Ok(a) => {
                 self.open_error = None;
-                self.backup_on_open_pending=a.config.backup_on_open;
-                self.backup_next_check=std::time::Instant::now()+std::time::Duration::from_secs(u64::from(a.config.automatic_backup_minutes.max(1))*60);
-                self.backup_error=None;
-                self.media_library=media_library::Library::default();
-                self.merge_dialog=None;
-                self.backup_settings=None;
-                self.settings_saving=false;
+                self.backup_on_open_pending = a.config.backup_on_open;
+                self.backup_next_check = std::time::Instant::now()
+                    + std::time::Duration::from_secs(
+                        u64::from(a.config.automatic_backup_minutes.max(1)) * 60,
+                    );
+                self.backup_error = None;
+                self.media_library = media_library::Library::default();
+                self.merge_dialog = None;
+                self.backup_settings = None;
+                self.settings_saving = false;
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -474,8 +579,8 @@ impl KinforgeApp {
     fn refresh_people(&mut self) {
         if let Some(app) = &self.app {
             match app.list_people() {
-                Ok(records)=>self.people=records,
-                Err(e)=>self.status_msg=format!("Cannot read people: {e}"),
+                Ok(records) => self.people = records,
+                Err(e) => self.status_msg = format!("Cannot read people: {e}"),
             }
         }
     }
@@ -483,20 +588,23 @@ impl KinforgeApp {
     fn refresh_sources(&mut self) {
         if let Some(app) = &self.app {
             match app.list_sources() {
-                Ok(records)=>self.sources=records,
-                Err(e)=>self.status_msg=format!("Cannot read sources: {e}"),
+                Ok(records) => self.sources = records,
+                Err(e) => self.status_msg = format!("Cannot read sources: {e}"),
             }
         }
     }
 
     fn refresh_selected_person(&mut self) {
         if let (Some(app), Some(pid)) = (&self.app, &self.selected_person_id) {
-            self.person_events.clear();self.person_relationships.clear();
+            self.person_events.clear();
+            self.person_relationships.clear();
             match app.list_events_for_person(pid) {
-                Ok(records)=>self.person_events=records,Err(e)=>self.status_msg=format!("Cannot read events: {e}"),
+                Ok(records) => self.person_events = records,
+                Err(e) => self.status_msg = format!("Cannot read events: {e}"),
             }
             match app.list_relationships_for_person(pid) {
-                Ok(records)=>self.person_relationships=records,Err(e)=>self.status_msg=format!("Cannot read relationships: {e}"),
+                Ok(records) => self.person_relationships = records,
+                Err(e) => self.status_msg = format!("Cannot read relationships: {e}"),
             }
         }
     }
@@ -540,11 +648,18 @@ impl eframe::App for KinforgeApp {
             return;
         }
 
-        if self.automatic_backup(ctx) {return;}
-        if self.backup_job.is_some(){
-            egui::TopBottomPanel::bottom("backup_progress").show(ctx,|ui|{ui.horizontal(|ui|{ui.spinner();ui.label("Verified backup or restore running — you may continue working.");});});
+        if self.automatic_backup(ctx) {
+            return;
         }
-        if let Some(error)=&self.backup_error {
+        if self.backup_job.is_some() {
+            egui::TopBottomPanel::bottom("backup_progress").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Verified backup or restore running — you may continue working.");
+                });
+            });
+        }
+        if let Some(error) = &self.backup_error {
             egui::TopBottomPanel::bottom("backup_warning").show(ctx,|ui|{
                 ui.colored_label(egui::Color32::RED,error);
                 ui.label("Database changes remain saved locally. Check the reported backup or restore error and retry.");
@@ -561,7 +676,11 @@ impl eframe::App for KinforgeApp {
                 ui.selectable_value(&mut self.current_tab, Tab::Tasks, "Research tasks");
                 ui.selectable_value(&mut self.current_tab, Tab::Evidence, "Evidence");
                 ui.selectable_value(&mut self.current_tab, Tab::Reports, "📊  Reports");
-                ui.selectable_value(&mut self.current_tab, Tab::ImportExport, "📂  Import / Export");
+                ui.selectable_value(
+                    &mut self.current_tab,
+                    Tab::ImportExport,
+                    "📂  Import / Export",
+                );
                 ui.selectable_value(&mut self.current_tab, Tab::Settings, "⚙  Settings");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.status_msg.is_empty() {
@@ -578,7 +697,9 @@ impl eframe::App for KinforgeApp {
         match self.current_tab {
             Tab::People => self.tab_people(ctx),
             Tab::Sources => self.tab_sources(ctx),
-            Tab::Media => self.media_library.show(ctx,self.app.as_ref(),&mut self.status_msg),
+            Tab::Media => self
+                .media_library
+                .show(ctx, self.app.as_ref(), &mut self.status_msg),
             Tab::Places => self.tab_places(ctx),
             Tab::Tasks => self.tab_tasks(ctx),
             Tab::Evidence => self.tab_evidence(ctx),
@@ -587,7 +708,8 @@ impl eframe::App for KinforgeApp {
             Tab::Settings => self.tab_settings(ctx),
         }
         self.evidence_windows(ctx);
-        self.media_library.windows(ctx,self.app.as_ref(),&mut self.status_msg);
+        self.media_library
+            .windows(ctx, self.app.as_ref(), &mut self.status_msg);
         self.relationship_windows(ctx);
         self.merge_window(ctx);
         self.backup_settings_window(ctx);
@@ -600,113 +722,178 @@ impl eframe::App for KinforgeApp {
 // ── People tab ────────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
-    fn start_backup_job(&mut self,work:BackupWork)->Result<(),String>{
-        if self.backup_job.is_some(){return Err("A backup or restore is already running".into());}
-        let job=std::thread::Builder::new().name("kinforge-backup".into()).spawn(move||work.execute()).map_err(|e|e.to_string())?;
-        self.backup_job=Some(job);
-        self.backup_status="Backup or restore running…".into();
+    fn start_backup_job(&mut self, work: BackupWork) -> Result<(), String> {
+        if self.backup_job.is_some() {
+            return Err("A backup or restore is already running".into());
+        }
+        let job = std::thread::Builder::new()
+            .name("kinforge-backup".into())
+            .spawn(move || work.execute())
+            .map_err(|e| e.to_string())?;
+        self.backup_job = Some(job);
+        self.backup_status = "Backup or restore running…".into();
         Ok(())
     }
 
-    fn queue_ordinary_backup(&mut self,force:bool)->Result<bool,String>{
-        if self.backup_job.is_some(){return Err("A backup or restore is already running".into());}
-        let Some(app)=&self.app else{return Ok(false);};
-        let request=app.prepare_backup(force).map_err(|e|e.to_string())?;
-        if let Some(request)=request {self.start_backup_job(BackupWork::Ordinary(request))?;Ok(true)}
-        else{Ok(false)}
+    fn queue_ordinary_backup(&mut self, force: bool) -> Result<bool, String> {
+        if self.backup_job.is_some() {
+            return Err("A backup or restore is already running".into());
+        }
+        let Some(app) = &self.app else {
+            return Ok(false);
+        };
+        let request = app.prepare_backup(force).map_err(|e| e.to_string())?;
+        if let Some(request) = request {
+            self.start_backup_job(BackupWork::Ordinary(request))?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
-    fn finish_backup_job(&mut self)->Option<Result<(),String>>{
-        if !self.backup_job.as_ref().is_some_and(|job|job.is_finished()){return None;}
-        let job=self.backup_job.take().expect("finished job");
-        let settings=std::mem::take(&mut self.settings_saving);
-        let result=match job.join(){
-            Ok(Ok(BackupOutcome::Settings(policy)))=>{
-                let app=self.app.as_mut().expect("database open during settings worker");
-                let force=app.apply_backup_policy(&policy);
-                self.backup_on_open_pending=force || (self.backup_on_open_pending&&policy.backup_on_open);
-                self.backup_settings=None;
-                self.backup_status="Backup settings saved and active.".into();
-                if force{self.backup_status.push_str(" A fresh verified backup is queued.");}
+    fn finish_backup_job(&mut self) -> Option<Result<(), String>> {
+        if !self
+            .backup_job
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            return None;
+        }
+        let job = self.backup_job.take().expect("finished job");
+        let settings = std::mem::take(&mut self.settings_saving);
+        let result = match job.join() {
+            Ok(Ok(BackupOutcome::Settings(policy))) => {
+                let app = self
+                    .app
+                    .as_mut()
+                    .expect("database open during settings worker");
+                let force = app.apply_backup_policy(&policy);
+                self.backup_on_open_pending =
+                    force || (self.backup_on_open_pending && policy.backup_on_open);
+                self.backup_settings = None;
+                self.backup_status = "Backup settings saved and active.".into();
+                if force {
+                    self.backup_status
+                        .push_str(" A fresh verified backup is queued.");
+                }
                 Ok(())
             }
-            Ok(Ok(BackupOutcome::Ordinary(receipt)))=>{
-                self.app.as_ref().ok_or_else(||"Database closed during backup".to_string())
-                    .and_then(|app|app.accept_backup(receipt).map_err(|e|e.to_string())).map(|path|{
-                        self.backup_source=path.display().to_string();
-                        self.backup_status=format!("Verified backup: {}",path.display());
-                        self.backup_error=None;
-                    })
+            Ok(Ok(BackupOutcome::Ordinary(receipt))) => self
+                .app
+                .as_ref()
+                .ok_or_else(|| "Database closed during backup".to_string())
+                .and_then(|app| app.accept_backup(receipt).map_err(|e| e.to_string()))
+                .map(|path| {
+                    self.backup_source = path.display().to_string();
+                    self.backup_status = format!("Verified backup: {}", path.display());
+                    self.backup_error = None;
+                }),
+            Ok(Ok(BackupOutcome::Copy(path))) => {
+                self.backup_status = format!("Verified backup: {}", path.display());
+                Ok(())
             }
-            Ok(Ok(BackupOutcome::Copy(path)))=>{self.backup_status=format!("Verified backup: {}",path.display());Ok(())}
-            Ok(Ok(BackupOutcome::Restore(path)))=>{self.backup_status=format!("Verified restore: {}",path.display());Ok(())}
-            Ok(Err(e))=>Err(e),
-            Err(_)=>Err("Backup worker terminated unexpectedly; no successful backup acknowledged".into()),
+            Ok(Ok(BackupOutcome::Restore(path))) => {
+                self.backup_status = format!("Verified restore: {}", path.display());
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(
+                "Backup worker terminated unexpectedly; no successful backup acknowledged".into(),
+            ),
         };
-        if let Err(e)=&result{
-            if settings{
-                if let Some(editor)=&mut self.backup_settings{editor.error=Some(e.clone());}
-                self.backup_status=format!("Settings not saved: {e}");
+        if let Err(e) = &result {
+            if settings {
+                if let Some(editor) = &mut self.backup_settings {
+                    editor.error = Some(e.clone());
+                }
+                self.backup_status = format!("Settings not saved: {e}");
                 // A failed settings edit does not acknowledge any backup.
                 // The old policy remains active and governs shutdown.
                 return Some(Ok(()));
             }
-            self.backup_error=Some(format!("Backup or restore failed: {e}"));
-            self.backup_status=e.clone();
+            self.backup_error = Some(format!("Backup or restore failed: {e}"));
+            self.backup_status = e.clone();
         }
         Some(result)
     }
 
     /// Returns true when normal editing must be suppressed during shutdown.
-    fn automatic_backup(&mut self,ctx:&egui::Context)->bool {
-        let now=std::time::Instant::now();
-        let Some(app)=&self.app else{return false;};
-        let on_close=app.config.backup_on_close;
-        let close=ctx.input(|i|i.viewport().close_requested());
-        if close && self.close_without_backup {return true;}
+    fn automatic_backup(&mut self, ctx: &egui::Context) -> bool {
+        let now = std::time::Instant::now();
+        let Some(app) = &self.app else {
+            return false;
+        };
+        let on_close = app.config.backup_on_close;
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close && self.close_without_backup {
+            return true;
+        }
         if close {
             if self.backup_job.is_some() || on_close || self.backup_on_open_pending {
-                self.closing_for_backup=true;
+                self.closing_for_backup = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }else{return true;}
+            } else {
+                return true;
+            }
         }
-        let completed=self.finish_backup_job();
-        let app=self.app.as_ref().expect("database open");
-        let minutes=app.config.automatic_backup_minutes;
-        let on_close=app.config.backup_on_close;
-        if let Some(result)=completed{
-            self.backup_next_check=now+std::time::Duration::from_secs(if result.is_ok(){u64::from(minutes.max(1))*60}else{60});
-            if result.is_err() && self.closing_for_backup {self.backup_close_prompt=true;}
+        let completed = self.finish_backup_job();
+        let app = self.app.as_ref().expect("database open");
+        let minutes = app.config.automatic_backup_minutes;
+        let on_close = app.config.backup_on_close;
+        if let Some(result) = completed {
+            self.backup_next_check = now
+                + std::time::Duration::from_secs(if result.is_ok() {
+                    u64::from(minutes.max(1)) * 60
+                } else {
+                    60
+                });
+            if result.is_err() && self.closing_for_backup {
+                self.backup_close_prompt = true;
+            }
         }
         if self.backup_job.is_none() && !self.backup_close_prompt {
-            let due=self.backup_on_open_pending || (minutes>0 && now>=self.backup_next_check);
+            let due = self.backup_on_open_pending || (minutes > 0 && now >= self.backup_next_check);
             if due || (self.closing_for_backup && on_close) {
-                let force=self.backup_on_open_pending;
-                self.backup_on_open_pending=false;
-                match self.queue_ordinary_backup(force){
-                    Ok(true)=>{},
-                    Ok(false)=>{self.backup_next_check=now+std::time::Duration::from_secs(u64::from(minutes.max(1))*60);}
-                    Err(e)=>{
-                        self.backup_error=Some(format!("Backup could not start: {e}"));
-                        self.backup_next_check=now+std::time::Duration::from_secs(60);
-                        if self.closing_for_backup{self.backup_close_prompt=true;}
+                let force = self.backup_on_open_pending;
+                self.backup_on_open_pending = false;
+                match self.queue_ordinary_backup(force) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.backup_next_check =
+                            now + std::time::Duration::from_secs(u64::from(minutes.max(1)) * 60);
+                    }
+                    Err(e) => {
+                        self.backup_error = Some(format!("Backup could not start: {e}"));
+                        self.backup_next_check = now + std::time::Duration::from_secs(60);
+                        if self.closing_for_backup {
+                            self.backup_close_prompt = true;
+                        }
                     }
                 }
             }
             if self.closing_for_backup && self.backup_job.is_none() && !self.backup_close_prompt {
                 // No local edits are allowed during the close barrier. The
                 // captured token is rechecked after every completed copy.
-                self.close_without_backup=true;
+                self.close_without_backup = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        if self.backup_job.is_some(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}
-        else if minutes>0{ctx.request_repaint_after(self.backup_next_check.saturating_duration_since(now));}
-        if self.closing_for_backup{
-            egui::CentralPanel::default().show(ctx,|ui|{
+        if self.backup_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else if minutes > 0 {
+            ctx.request_repaint_after(self.backup_next_check.saturating_duration_since(now));
+        }
+        if self.closing_for_backup {
+            egui::CentralPanel::default().show(ctx, |ui| {
                 ui.heading("Closing Kinforge");
-                if self.backup_job.is_some(){ui.spinner();ui.label("Waiting for verified backup or restore to finish.");}
-                if self.backup_job.is_some() && ui.button("Keep working").clicked(){self.closing_for_backup=false;self.backup_close_prompt=false;}
+                if self.backup_job.is_some() {
+                    ui.spinner();
+                    ui.label("Waiting for verified backup or restore to finish.");
+                }
+                if self.backup_job.is_some() && ui.button("Keep working").clicked() {
+                    self.closing_for_backup = false;
+                    self.backup_close_prompt = false;
+                }
             });
             self.backup_failure_window(ctx);
             return true;
@@ -714,9 +901,13 @@ impl KinforgeApp {
         false
     }
 
-    fn backup_failure_window(&mut self,ctx:&egui::Context) {
-        if !self.backup_close_prompt {return;}
-        let mut stay=false;let mut retry=false;let mut exit=false;
+    fn backup_failure_window(&mut self, ctx: &egui::Context) {
+        if !self.backup_close_prompt {
+            return;
+        }
+        let mut stay = false;
+        let mut retry = false;
+        let mut exit = false;
         egui::Window::new("Backup failed — review before closing").collapsible(false).show(ctx,|ui|{
             ui.label(self.backup_error.as_deref().unwrap_or("Backup failed"));
             ui.label("Your committed records are still in the local database. The latest independent backup may be incomplete.");
@@ -724,67 +915,138 @@ impl KinforgeApp {
             if ui.button("Keep working").clicked(){stay=true;}
             if tracked_action(ui,"Close without a new backup").clicked(){exit=true;}
         });
-        if stay {self.backup_close_prompt=false;self.closing_for_backup=false;}
-        if retry {self.backup_close_prompt=false;self.backup_on_open_pending=true;}
-        if exit {self.close_without_backup=true;ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
+        if stay {
+            self.backup_close_prompt = false;
+            self.closing_for_backup = false;
+        }
+        if retry {
+            self.backup_close_prompt = false;
+            self.backup_on_open_pending = true;
+        }
+        if exit {
+            self.close_without_backup = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     fn person_label(&self, id: &PersonId) -> String {
-        self.people.iter().find(|p| &p.id == id).map(|p| p.display_name())
+        self.people
+            .iter()
+            .find(|p| &p.id == id)
+            .map(|p| p.display_name())
             .unwrap_or_else(|| id.to_string())
     }
 
-    fn relationship_windows(&mut self,ctx:&egui::Context) {
-        if let Some((original,mut draft))=self.edit_relationship.take() {
-            let mut open=true;
-            let mut save=false;
-            let mut cancel=false;
-            egui::Window::new("Edit relationship").open(&mut open).show(ctx,|ui|{
-                egui::ComboBox::from_id_salt("edit_rel_type").selected_text(draft.rel_type.to_string()).show_ui(ui,|ui|{
-                    for kind in [RelationshipType::ParentChild,RelationshipType::Spouse,RelationshipType::Sibling,
-                        RelationshipType::AdoptiveParent,RelationshipType::Godparent,RelationshipType::HalfSibling,
-                        RelationshipType::StepParent,RelationshipType::Foster] {
-                        ui.selectable_value(&mut draft.rel_type,kind.clone(),kind.to_string());
-                    }
+    fn relationship_windows(&mut self, ctx: &egui::Context) {
+        if let Some((original, mut draft)) = self.edit_relationship.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Edit relationship")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    egui::ComboBox::from_id_salt("edit_rel_type")
+                        .selected_text(draft.rel_type.to_string())
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                RelationshipType::ParentChild,
+                                RelationshipType::Spouse,
+                                RelationshipType::Sibling,
+                                RelationshipType::AdoptiveParent,
+                                RelationshipType::Godparent,
+                                RelationshipType::HalfSibling,
+                                RelationshipType::StepParent,
+                                RelationshipType::Foster,
+                            ] {
+                                ui.selectable_value(
+                                    &mut draft.rel_type,
+                                    kind.clone(),
+                                    kind.to_string(),
+                                );
+                            }
+                        });
+                    ui.label("First person (parent for parent-type relationships)");
+                    egui::ComboBox::from_id_salt("rel_first")
+                        .selected_text(self.person_label(&draft.person1_id))
+                        .show_ui(ui, |ui| {
+                            for p in &self.people {
+                                ui.selectable_value(
+                                    &mut draft.person1_id,
+                                    p.id.clone(),
+                                    p.display_name(),
+                                );
+                            }
+                        });
+                    ui.label("Second person (child for parent-type relationships)");
+                    egui::ComboBox::from_id_salt("rel_second")
+                        .selected_text(self.person_label(&draft.person2_id))
+                        .show_ui(ui, |ui| {
+                            for p in &self.people {
+                                ui.selectable_value(
+                                    &mut draft.person2_id,
+                                    p.id.clone(),
+                                    p.display_name(),
+                                );
+                            }
+                        });
+                    edit_optional(ui, "Relationship evidence notes", &mut draft.notes, true);
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Save relationship").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
-                ui.label("First person (parent for parent-type relationships)");
-                egui::ComboBox::from_id_salt("rel_first").selected_text(self.person_label(&draft.person1_id)).show_ui(ui,|ui|{
-                    for p in &self.people { ui.selectable_value(&mut draft.person1_id,p.id.clone(),p.display_name()); }
-                });
-                ui.label("Second person (child for parent-type relationships)");
-                egui::ComboBox::from_id_salt("rel_second").selected_text(self.person_label(&draft.person2_id)).show_ui(ui,|ui|{
-                    for p in &self.people { ui.selectable_value(&mut draft.person2_id,p.id.clone(),p.display_name()); }
-                });
-                edit_optional(ui,"Relationship evidence notes",&mut draft.notes,true);
-                ui.horizontal(|ui|{save=tracked_action(ui,"Save relationship").clicked();cancel=ui.button("Cancel").clicked();});
-            });
             if save {
-                match self.app.as_ref().map(|a|a.update_relationship_checked(&original,draft.clone())) {
-                    Some(Ok(_))=>{self.refresh_selected_person();self.status_msg="Relationship saved.".into();}
-                    Some(Err(e))=>{self.status_msg=e.to_string();self.edit_relationship=Some((original,draft));}
-                    None=>{}
+                match self
+                    .app
+                    .as_ref()
+                    .map(|a| a.update_relationship_checked(&original, draft.clone()))
+                {
+                    Some(Ok(_)) => {
+                        self.refresh_selected_person();
+                        self.status_msg = "Relationship saved.".into();
+                    }
+                    Some(Err(e)) => {
+                        self.status_msg = e.to_string();
+                        self.edit_relationship = Some((original, draft));
+                    }
+                    None => {}
                 }
-            } else if open&&!cancel {self.edit_relationship=Some((original,draft));}
+            } else if open && !cancel {
+                self.edit_relationship = Some((original, draft));
+            }
         }
-        if let Some(rel)=self.delete_relationship.take() {
-            let mut open=true;
-            let mut delete=false;
-            let mut cancel=false;
+        if let Some(rel) = self.delete_relationship.take() {
+            let mut open = true;
+            let mut delete = false;
+            let mut cancel = false;
             egui::Window::new("Remove relationship?").open(&mut open).show(ctx,|ui|{
                 ui.label(format!("{} — {} — {}",self.person_label(&rel.person1_id),rel.rel_type,self.person_label(&rel.person2_id)));
                 ui.label("A verified recovery snapshot is required. People and their other records are retained.");
                 ui.horizontal(|ui|{delete=ui.button("Confirm removal").clicked();cancel=ui.button("Cancel").clicked();});
             });
             if delete {
-                match self.app.as_ref().map(|a|a.get_relationship(&rel.id).and_then(|current|{
-                    if current != rel {return Err(kinforge_core::KinforgeError::Validation("Relationship changed; review before removal".into()));}
-                    a.delete_relationship(&rel.id)
-                })) {
-                    Some(Ok(()))=>{self.refresh_selected_person();self.status_msg="Relationship removed.".into();}
-                    Some(Err(e))=>{self.status_msg=e.to_string();}
-                    None=>{}
+                match self.app.as_ref().map(|a| {
+                    a.get_relationship(&rel.id).and_then(|current| {
+                        if current != rel {
+                            return Err(kinforge_core::KinforgeError::Validation(
+                                "Relationship changed; review before removal".into(),
+                            ));
+                        }
+                        a.delete_relationship(&rel.id)
+                    })
+                }) {
+                    Some(Ok(())) => {
+                        self.refresh_selected_person();
+                        self.status_msg = "Relationship removed.".into();
+                    }
+                    Some(Err(e)) => {
+                        self.status_msg = e.to_string();
+                    }
+                    None => {}
                 }
-            } else if open&&!cancel {self.delete_relationship=Some(rel);}
+            } else if open && !cancel {
+                self.delete_relationship = Some(rel);
+            }
         }
     }
 
@@ -793,92 +1055,174 @@ impl KinforgeApp {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("Edit Person").open(&mut open).resizable(true).show(ctx, |ui| {
-                ui.label(format!("Editing {} ({})", original.display_name(), original.id));
-                egui::ComboBox::from_id_salt("edit_person_sex").selected_text(draft.sex.to_string())
-                    .show_ui(ui, |ui| { for sex in [Sex::Unknown, Sex::Male, Sex::Female] {
-                        ui.selectable_value(&mut draft.sex, sex.clone(), sex.to_string());
-                    }});
-                egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
-                    let mut remove = None;
-                    for (i, name) in draft.names.iter_mut().enumerate() {
-                        ui.push_id(i, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(format!("Name {}", i + 1));
-                                if ui.button("Remove name").clicked() { remove = Some(i); }
-                            });
-                            edit_optional(ui, "Given", &mut name.given, false);
-                            edit_optional(ui, "Surname", &mut name.surname, false);
-                            edit_optional(ui, "Prefix", &mut name.prefix, false);
-                            edit_optional(ui, "Suffix", &mut name.suffix, false);
-                            egui::ComboBox::from_id_salt("name_type").selected_text(name.name_type.to_string())
-                                .show_ui(ui, |ui| {
-                                    for kind in [NameType::Birth, NameType::Married, NameType::AlsoKnownAs, NameType::Nickname, NameType::Other] {
-                                        ui.selectable_value(&mut name.name_type, kind.clone(), kind.to_string());
-                                    }
-                                });
-                            ui.separator();
+            egui::Window::new("Edit Person")
+                .open(&mut open)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "Editing {} ({})",
+                        original.display_name(),
+                        original.id
+                    ));
+                    egui::ComboBox::from_id_salt("edit_person_sex")
+                        .selected_text(draft.sex.to_string())
+                        .show_ui(ui, |ui| {
+                            for sex in [Sex::Unknown, Sex::Male, Sex::Female] {
+                                ui.selectable_value(&mut draft.sex, sex.clone(), sex.to_string());
+                            }
                         });
-                    }
-                    if let Some(i) = remove { draft.names.remove(i); }
-                    if ui.button("Add name variant").clicked() {
-                        draft.names.push(PersonName { given:None, surname:None, prefix:None, suffix:None, name_type:NameType::Other });
-                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(350.0)
+                        .show(ui, |ui| {
+                            let mut remove = None;
+                            for (i, name) in draft.names.iter_mut().enumerate() {
+                                ui.push_id(i, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!("Name {}", i + 1));
+                                        if ui.button("Remove name").clicked() {
+                                            remove = Some(i);
+                                        }
+                                    });
+                                    edit_optional(ui, "Given", &mut name.given, false);
+                                    edit_optional(ui, "Surname", &mut name.surname, false);
+                                    edit_optional(ui, "Prefix", &mut name.prefix, false);
+                                    edit_optional(ui, "Suffix", &mut name.suffix, false);
+                                    egui::ComboBox::from_id_salt("name_type")
+                                        .selected_text(name.name_type.to_string())
+                                        .show_ui(ui, |ui| {
+                                            for kind in [
+                                                NameType::Birth,
+                                                NameType::Married,
+                                                NameType::AlsoKnownAs,
+                                                NameType::Nickname,
+                                                NameType::Other,
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut name.name_type,
+                                                    kind.clone(),
+                                                    kind.to_string(),
+                                                );
+                                            }
+                                        });
+                                    ui.separator();
+                                });
+                            }
+                            if let Some(i) = remove {
+                                draft.names.remove(i);
+                            }
+                            if ui.button("Add name variant").clicked() {
+                                draft.names.push(PersonName {
+                                    given: None,
+                                    surname: None,
+                                    prefix: None,
+                                    suffix: None,
+                                    name_type: NameType::Other,
+                                });
+                            }
+                        });
+                    edit_optional(ui, "Research notes", &mut draft.notes, true);
+                    ui.horizontal(|ui| {
+                        save = ui.button("Save changes").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
-                edit_optional(ui, "Research notes", &mut draft.notes, true);
-                ui.horizontal(|ui| {
-                    save = ui.button("Save changes").clicked();
-                    cancel = ui.button("Cancel").clicked();
-                });
-            });
             if save {
-                let result = self.app.as_ref().map(|app| app.update_person_checked(&original, draft.clone()));
+                let result = self
+                    .app
+                    .as_ref()
+                    .map(|app| app.update_person_checked(&original, draft.clone()));
                 match result {
-                    Some(Ok(_)) => { self.status_msg = "Person saved.".into(); self.refresh_people(); self.refresh_selected_person(); }
-                    Some(Err(e)) => { self.status_msg = e.to_string(); self.edit_person = Some((original, draft)); }
+                    Some(Ok(_)) => {
+                        self.status_msg = "Person saved.".into();
+                        self.refresh_people();
+                        self.refresh_selected_person();
+                    }
+                    Some(Err(e)) => {
+                        self.status_msg = e.to_string();
+                        self.edit_person = Some((original, draft));
+                    }
                     None => {}
                 }
-            } else if open && !cancel { self.edit_person = Some((original, draft)); }
+            } else if open && !cancel {
+                self.edit_person = Some((original, draft));
+            }
         }
         if let Some(mut edit) = self.edit_event.take() {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("Edit Event").open(&mut open).show(ctx, |ui| {
-                ui.label(format!("For: {}", self.person_label(&edit.original.person_id)));
-                ui.label("Event type"); ui.text_edit_singleline(&mut edit.event_type_text);
-                ui.label("Date / original date expression"); ui.text_edit_singleline(&mut edit.date_text);
-                if let Some(app) = &self.app {
-                    match app.list_places() {
-                        Ok(places) => {
-                            let label = places.iter().find(|p| Some(&p.id) == edit.draft.place_id.as_ref())
-                                .map(|p| p.name.clone()).unwrap_or_else(|| "No place".into());
-                            egui::ComboBox::from_id_salt("edit_event_place").selected_text(label)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut edit.draft.place_id, None, "No place");
-                                    for place in places {
-                                        ui.selectable_value(&mut edit.draft.place_id, Some(place.id.clone()), format!("{} ({})", place.name, place.id));
-                                    }
-                                });
+            egui::Window::new("Edit Event")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "For: {}",
+                        self.person_label(&edit.original.person_id)
+                    ));
+                    ui.label("Event type");
+                    ui.text_edit_singleline(&mut edit.event_type_text);
+                    ui.label("Date / original date expression");
+                    ui.text_edit_singleline(&mut edit.date_text);
+                    if let Some(app) = &self.app {
+                        match app.list_places() {
+                            Ok(places) => {
+                                let label = places
+                                    .iter()
+                                    .find(|p| Some(&p.id) == edit.draft.place_id.as_ref())
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_else(|| "No place".into());
+                                egui::ComboBox::from_id_salt("edit_event_place")
+                                    .selected_text(label)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut edit.draft.place_id,
+                                            None,
+                                            "No place",
+                                        );
+                                        for place in places {
+                                            ui.selectable_value(
+                                                &mut edit.draft.place_id,
+                                                Some(place.id.clone()),
+                                                format!("{} ({})", place.name, place.id),
+                                            );
+                                        }
+                                    });
+                            }
+                            Err(e) => {
+                                ui.colored_label(egui::Color32::RED, e.to_string());
+                            }
                         }
-                        Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
                     }
-                }
-                edit_optional(ui, "Event description / attribute value", &mut edit.draft.description, true);
-                edit_optional(ui, "Notes", &mut edit.draft.notes, true);
-                ui.horizontal(|ui| {
-                    save = ui.button("Save changes").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    edit_optional(
+                        ui,
+                        "Event description / attribute value",
+                        &mut edit.draft.description,
+                        true,
+                    );
+                    edit_optional(ui, "Notes", &mut edit.draft.notes, true);
+                    ui.horizontal(|ui| {
+                        save = ui.button("Save changes").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
-            });
             if save {
-                let result = self.app.as_ref().map(|app| app.update_event_checked(&edit.original, edit.updated()));
+                let result = self
+                    .app
+                    .as_ref()
+                    .map(|app| app.update_event_checked(&edit.original, edit.updated()));
                 match result {
-                    Some(Ok(_)) => { self.status_msg = "Event saved.".into(); self.refresh_selected_person(); }
-                    Some(Err(e)) => { self.status_msg = e.to_string(); self.edit_event = Some(edit); }
+                    Some(Ok(_)) => {
+                        self.status_msg = "Event saved.".into();
+                        self.refresh_selected_person();
+                    }
+                    Some(Err(e)) => {
+                        self.status_msg = e.to_string();
+                        self.edit_event = Some(edit);
+                    }
                     None => {}
                 }
-            } else if open && !cancel { self.edit_event = Some(edit); }
+            } else if open && !cancel {
+                self.edit_event = Some(edit);
+            }
         }
     }
 
@@ -912,7 +1256,15 @@ impl KinforgeApp {
                     .filter(|p| {
                         search_lower.is_empty()
                             || p.display_name().to_lowercase().contains(&search_lower)
-                            || p.names.iter().any(|n|format!("{} {}",n.given.as_deref().unwrap_or(""),n.surname.as_deref().unwrap_or("")).to_lowercase().contains(&search_lower))
+                            || p.names.iter().any(|n| {
+                                format!(
+                                    "{} {}",
+                                    n.given.as_deref().unwrap_or(""),
+                                    n.surname.as_deref().unwrap_or("")
+                                )
+                                .to_lowercase()
+                                .contains(&search_lower)
+                            })
                     })
                     .cloned()
                     .collect();
@@ -929,8 +1281,7 @@ impl KinforgeApp {
                     .show(ui, |ui| {
                         for person in &filtered {
                             let name = person.display_name();
-                            let selected =
-                                self.selected_person_id.as_ref() == Some(&person.id);
+                            let selected = self.selected_person_id.as_ref() == Some(&person.id);
                             let sex_col = sex_color(&person.sex);
                             let label = egui::RichText::new(&name).color(if selected {
                                 egui::Color32::WHITE
@@ -1188,7 +1539,10 @@ impl KinforgeApp {
                     if ui.button("Save").clicked() {
                         let sex: Sex = match self.person_form.sex.trim().parse() {
                             Ok(value) => value,
-                            Err(error) => { self.status_msg = error.to_string(); return; }
+                            Err(error) => {
+                                self.status_msg = error.to_string();
+                                return;
+                            }
                         };
                         let given = opt_str(&self.person_form.given);
                         let surname = opt_str(&self.person_form.surname);
@@ -1234,21 +1588,43 @@ impl KinforgeApp {
                                 ui.text_edit_singleline(&mut self.event_form.date_str);
                                 ui.end_row();
                                 ui.label("Existing place:");
-                                if let Some(app)=&self.app{
-                                    match app.list_places(){
-                                        Ok(places)=>{
-                                            let label=self.event_form.place_id.as_ref().map(|id|place_label(&places,id)).unwrap_or_else(||"No place selected".into());
-                                            egui::ComboBox::from_id_salt("new_event_place").selected_text(label).show_ui(ui,|ui|{
-                                                ui.selectable_value(&mut self.event_form.place_id,None,"No existing place");
-                                                for p in &places{ui.selectable_value(&mut self.event_form.place_id,Some(p.id.clone()),place_label(&places,&p.id));}
-                                            });
+                                if let Some(app) = &self.app {
+                                    match app.list_places() {
+                                        Ok(places) => {
+                                            let label = self
+                                                .event_form
+                                                .place_id
+                                                .as_ref()
+                                                .map(|id| place_label(&places, id))
+                                                .unwrap_or_else(|| "No place selected".into());
+                                            egui::ComboBox::from_id_salt("new_event_place")
+                                                .selected_text(label)
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut self.event_form.place_id,
+                                                        None,
+                                                        "No existing place",
+                                                    );
+                                                    for p in &places {
+                                                        ui.selectable_value(
+                                                            &mut self.event_form.place_id,
+                                                            Some(p.id.clone()),
+                                                            place_label(&places, &p.id),
+                                                        );
+                                                    }
+                                                });
                                         }
-                                        Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
+                                        Err(e) => {
+                                            ui.colored_label(egui::Color32::RED, e.to_string());
+                                        }
                                     }
                                 }
                                 ui.end_row();
                                 ui.label("Or new place:");
-                                ui.add_enabled(self.event_form.place_id.is_none(),egui::TextEdit::singleline(&mut self.event_form.new_place));
+                                ui.add_enabled(
+                                    self.event_form.place_id.is_none(),
+                                    egui::TextEdit::singleline(&mut self.event_form.new_place),
+                                );
                                 ui.end_row();
                                 ui.label("Notes:");
                                 ui.text_edit_multiline(&mut self.event_form.notes);
@@ -1270,9 +1646,18 @@ impl KinforgeApp {
                             let notes = opt_str(&self.event_form.notes);
                             let mut saved = false;
                             if let Some(app) = &self.app {
-                                let result=if self.event_form.place_id.is_some() || place.is_none(){
-                                    app.add_event_at_place(pid.clone(),et,date,self.event_form.place_id.clone(),notes)
-                                }else{app.add_event(pid.clone(),et,date,place,notes)};
+                                let result =
+                                    if self.event_form.place_id.is_some() || place.is_none() {
+                                        app.add_event_at_place(
+                                            pid.clone(),
+                                            et,
+                                            date,
+                                            self.event_form.place_id.clone(),
+                                            notes,
+                                        )
+                                    } else {
+                                        app.add_event(pid.clone(), et, date, place, notes)
+                                    };
                                 match result {
                                     Ok(_) => {
                                         self.status_msg = "Event added.".to_string();
@@ -1302,26 +1687,61 @@ impl KinforgeApp {
                     .resizable(false)
                     .show(ctx, |ui| {
                         ui.label(format!("From: {}", self.person_label(&pid)));
-                        ui.label("For parent-type relationships choose which person is the parent.");
+                        ui.label(
+                            "For parent-type relationships choose which person is the parent.",
+                        );
                         egui::Grid::new("add_rel_grid")
                             .num_columns(2)
                             .spacing([8.0, 6.0])
                             .show(ui, |ui| {
                                 ui.label("Other person:");
-                                let label=self.people.iter().find(|p|p.id.as_str()==self.rel_person2_id_str).map(|p|p.display_name()).unwrap_or_else(||"Select person".into());
-                                egui::ComboBox::from_id_salt("relationship_person").selected_text(label).show_ui(ui,|ui|{
-                                    for p in &self.people{if p.id!=pid{ui.selectable_value(&mut self.rel_person2_id_str,p.id.as_str(),p.display_name());}}
-                                });
+                                let label = self
+                                    .people
+                                    .iter()
+                                    .find(|p| p.id.as_str() == self.rel_person2_id_str)
+                                    .map(|p| p.display_name())
+                                    .unwrap_or_else(|| "Select person".into());
+                                egui::ComboBox::from_id_salt("relationship_person")
+                                    .selected_text(label)
+                                    .show_ui(ui, |ui| {
+                                        for p in &self.people {
+                                            if p.id != pid {
+                                                ui.selectable_value(
+                                                    &mut self.rel_person2_id_str,
+                                                    p.id.as_str(),
+                                                    p.display_name(),
+                                                );
+                                            }
+                                        }
+                                    });
                                 ui.end_row();
                                 ui.label("Type:");
-                                egui::ComboBox::from_id_salt("relationship_kind").selected_text(&self.rel_type_str).show_ui(ui,|ui|{
-                                    for kind in [RelationshipType::ParentChild,RelationshipType::Spouse,RelationshipType::Sibling,RelationshipType::AdoptiveParent,RelationshipType::Godparent,RelationshipType::HalfSibling,RelationshipType::StepParent,RelationshipType::Foster]{
-                                        ui.selectable_value(&mut self.rel_type_str,kind.to_string(),kind.to_string());
-                                    }
-                                });
+                                egui::ComboBox::from_id_salt("relationship_kind")
+                                    .selected_text(&self.rel_type_str)
+                                    .show_ui(ui, |ui| {
+                                        for kind in [
+                                            RelationshipType::ParentChild,
+                                            RelationshipType::Spouse,
+                                            RelationshipType::Sibling,
+                                            RelationshipType::AdoptiveParent,
+                                            RelationshipType::Godparent,
+                                            RelationshipType::HalfSibling,
+                                            RelationshipType::StepParent,
+                                            RelationshipType::Foster,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut self.rel_type_str,
+                                                kind.to_string(),
+                                                kind.to_string(),
+                                            );
+                                        }
+                                    });
                                 ui.end_row();
                                 ui.label("Direction:");
-                                ui.checkbox(&mut self.rel_reverse,"Other person is parent (for parent-type links)");
+                                ui.checkbox(
+                                    &mut self.rel_reverse,
+                                    "Other person is parent (for parent-type links)",
+                                );
                                 ui.end_row();
                                 ui.label("Notes:");
                                 ui.text_edit_multiline(&mut self.rel_notes);
@@ -1336,10 +1756,12 @@ impl KinforgeApp {
                         if ui.button("Save").clicked() {
                             let rt = match self.rel_type_str.trim().parse::<RelationshipType>() {
                                 Ok(value) => value,
-                                Err(error) => { self.status_msg = error.to_string(); return; }
+                                Err(error) => {
+                                    self.status_msg = error.to_string();
+                                    return;
+                                }
                             };
-                            let p2_result =
-                                PersonId::from_str(self.rel_person2_id_str.trim());
+                            let p2_result = PersonId::from_str(self.rel_person2_id_str.trim());
                             match p2_result {
                                 Err(_) => {
                                     self.status_msg =
@@ -1349,11 +1771,14 @@ impl KinforgeApp {
                                     let notes = opt_str(&self.rel_notes);
                                     let mut saved = false;
                                     if let Some(app) = &self.app {
-                                        let (first,second)=if self.rel_reverse{(p2,pid.clone())}else{(pid.clone(),p2)};
+                                        let (first, second) = if self.rel_reverse {
+                                            (p2, pid.clone())
+                                        } else {
+                                            (pid.clone(), p2)
+                                        };
                                         match app.add_relationship(rt, first, second, notes) {
                                             Ok(_) => {
-                                                self.status_msg =
-                                                    "Relationship added.".to_string();
+                                                self.status_msg = "Relationship added.".to_string();
                                                 saved = true;
                                             }
                                             Err(e) => self.status_msg = e.to_string(),
@@ -1379,22 +1804,33 @@ impl KinforgeApp {
 
 impl KinforgeApp {
     fn tab_sources(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("sources_list").resizable(true).default_width(300.0).show(ctx, |ui| {
-            ui.heading("Sources");
-            ui.text_edit_singleline(&mut self.sources_search);
-            if ui.button("Add source").clicked() && self.source_edit.is_none() {
-                self.source_edit = Some(SourceEdit::new(None));
-            }
-            let query = self.sources_search.to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for source in &self.sources {
-                    if !source.title.to_lowercase().contains(&query) { continue; }
-                    if ui.selectable_label(self.selected_source.as_ref() == Some(&source.id), &source.title).clicked() {
-                        self.selected_source = Some(source.id.clone());
-                    }
+        egui::SidePanel::left("sources_list")
+            .resizable(true)
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                ui.heading("Sources");
+                ui.text_edit_singleline(&mut self.sources_search);
+                if ui.button("Add source").clicked() && self.source_edit.is_none() {
+                    self.source_edit = Some(SourceEdit::new(None));
                 }
+                let query = self.sources_search.to_lowercase();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for source in &self.sources {
+                        if !source.title.to_lowercase().contains(&query) {
+                            continue;
+                        }
+                        if ui
+                            .selectable_label(
+                                self.selected_source.as_ref() == Some(&source.id),
+                                &source.title,
+                            )
+                            .clicked()
+                        {
+                            self.selected_source = Some(source.id.clone());
+                        }
+                    }
+                });
             });
-        });
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let Some(id) = self.selected_source.clone() else { ui.label("Select or add a source."); return };
@@ -1471,25 +1907,39 @@ impl KinforgeApp {
         });
     }
 
-    fn tab_places(&mut self,ctx:&egui::Context){
-        egui::CentralPanel::default().show(ctx,|ui|{
+    fn tab_places(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Historical places");
-            ui.horizontal(|ui|{
+            ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut self.place_filter);
-                if ui.button("Add place").clicked() && self.place_edit.is_none(){self.place_edit=Some(PlaceEdit::new(None));}
+                if ui.button("Add place").clicked() && self.place_edit.is_none() {
+                    self.place_edit = Some(PlaceEdit::new(None));
+                }
             });
-            let Some(app)=&self.app else{return};
-            let places=match app.list_places(){Ok(p)=>p,Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());return;}};
-            let query=self.place_filter.to_lowercase();
-            egui::ScrollArea::vertical().show(ui,|ui|{
-                for place in &places{
-                    let label=place_label(&places,&place.id);
-                    if !label.to_lowercase().contains(&query){continue;}
-                    ui.push_id(place.id.to_string(),|ui|{
-                        ui.horizontal(|ui|{
+            let Some(app) = &self.app else { return };
+            let places = match app.list_places() {
+                Ok(p) => p,
+                Err(e) => {
+                    ui.colored_label(egui::Color32::RED, e.to_string());
+                    return;
+                }
+            };
+            let query = self.place_filter.to_lowercase();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for place in &places {
+                    let label = place_label(&places, &place.id);
+                    if !label.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    ui.push_id(place.id.to_string(), |ui| {
+                        ui.horizontal(|ui| {
                             ui.label(label);
-                            if let (Some(lat),Some(lon))=(place.latitude,place.longitude){ui.label(format!("{lat}, {lon}"));}
-                            if ui.button("Edit").clicked() && self.place_edit.is_none(){self.place_edit=Some(PlaceEdit::new(Some(place.clone())));}
+                            if let (Some(lat), Some(lon)) = (place.latitude, place.longitude) {
+                                ui.label(format!("{lat}, {lon}"));
+                            }
+                            if ui.button("Edit").clicked() && self.place_edit.is_none() {
+                                self.place_edit = Some(PlaceEdit::new(Some(place.clone())));
+                            }
                         });
                     });
                 }
@@ -1497,46 +1947,89 @@ impl KinforgeApp {
         });
     }
 
-    fn place_window(&mut self,ctx:&egui::Context){
-        if let Some(mut edit)=self.place_edit.take(){
-            let mut open=true;let mut save=false;let mut cancel=false;
-            egui::Window::new("Place details").open(&mut open).show(ctx,|ui|{
-                ui.label("Historical place name");ui.text_edit_singleline(&mut edit.draft.name);
-                ui.label("Latitude (optional)");ui.text_edit_singleline(&mut edit.lat);
-                ui.label("Longitude (optional)");ui.text_edit_singleline(&mut edit.lon);
-                if let Some(app)=&self.app{
-                    match app.list_places(){
-                        Ok(places)=>{
-                            let label=edit.draft.parent_id.as_ref().map(|id|place_label(&places,id)).unwrap_or_else(||"No parent place".into());
-                            egui::ComboBox::from_id_salt("parent_place").selected_text(label).show_ui(ui,|ui|{
-                                ui.selectable_value(&mut edit.draft.parent_id,None,"No parent place");
-                                for p in &places{if p.id!=edit.draft.id{
-                                    ui.selectable_value(&mut edit.draft.parent_id,Some(p.id.clone()),place_label(&places,&p.id));
-                                }}
-                            });
+    fn place_window(&mut self, ctx: &egui::Context) {
+        if let Some(mut edit) = self.place_edit.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
+            egui::Window::new("Place details")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label("Historical place name");
+                    ui.text_edit_singleline(&mut edit.draft.name);
+                    ui.label("Latitude (optional)");
+                    ui.text_edit_singleline(&mut edit.lat);
+                    ui.label("Longitude (optional)");
+                    ui.text_edit_singleline(&mut edit.lon);
+                    if let Some(app) = &self.app {
+                        match app.list_places() {
+                            Ok(places) => {
+                                let label = edit
+                                    .draft
+                                    .parent_id
+                                    .as_ref()
+                                    .map(|id| place_label(&places, id))
+                                    .unwrap_or_else(|| "No parent place".into());
+                                egui::ComboBox::from_id_salt("parent_place")
+                                    .selected_text(label)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut edit.draft.parent_id,
+                                            None,
+                                            "No parent place",
+                                        );
+                                        for p in &places {
+                                            if p.id != edit.draft.id {
+                                                ui.selectable_value(
+                                                    &mut edit.draft.parent_id,
+                                                    Some(p.id.clone()),
+                                                    place_label(&places, &p.id),
+                                                );
+                                            }
+                                        }
+                                    });
+                            }
+                            Err(e) => {
+                                ui.colored_label(egui::Color32::RED, e.to_string());
+                            }
                         }
-                        Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
+                    }
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Save place").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
+            if save {
+                let result = edit.updated().and_then(|draft| {
+                    let app = self.app.as_ref().ok_or("No open database")?;
+                    match &edit.original {
+                        Some(original) => app.update_place_checked(original, draft),
+                        None => app.add_place(
+                            &draft.name,
+                            draft.latitude,
+                            draft.longitude,
+                            draft.parent_id,
+                        ),
+                    }
+                    .map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(_) => {
+                        self.status_msg = "Place saved.".into();
+                        self.refresh_selected_person();
+                    }
+                    Err(e) => {
+                        self.status_msg = e;
+                        self.place_edit = Some(edit);
                     }
                 }
-                ui.horizontal(|ui|{save=tracked_action(ui,"Save place").clicked();cancel=ui.button("Cancel").clicked();});
-            });
-            if save{
-                let result=edit.updated().and_then(|draft|{
-                    let app=self.app.as_ref().ok_or("No open database")?;
-                    match &edit.original{
-                        Some(original)=>app.update_place_checked(original,draft),
-                        None=>app.add_place(&draft.name,draft.latitude,draft.longitude,draft.parent_id),
-                    }.map_err(|e|e.to_string())
-                });
-                match result{
-                    Ok(_)=>{self.status_msg="Place saved.".into();self.refresh_selected_person();}
-                    Err(e)=>{self.status_msg=e;self.place_edit=Some(edit);}
-                }
-            }else if open&&!cancel{self.place_edit=Some(edit);}
+            } else if open && !cancel {
+                self.place_edit = Some(edit);
+            }
         }
     }
 
-    fn tab_evidence(&mut self,ctx:&egui::Context) {
+    fn tab_evidence(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx,|ui|{
             ui.heading("Competing evidence and claims");
             ui.label("Keep each source's assertion separate. An assessment never changes the family tree automatically.");
@@ -1581,9 +2074,11 @@ impl KinforgeApp {
         });
     }
 
-    fn claim_window(&mut self,ctx:&egui::Context) {
-        if let Some((original,mut draft))=self.claim_edit.take() {
-            let mut open=true;let mut save=false;let mut cancel=false;
+    fn claim_window(&mut self, ctx: &egui::Context) {
+        if let Some((original, mut draft)) = self.claim_edit.take() {
+            let mut open = true;
+            let mut save = false;
+            let mut cancel = false;
             egui::Window::new("Evidence claim").open(&mut open).resizable(true).show(ctx,|ui|{
                 egui::ScrollArea::vertical().max_height(500.0).show(ui,|ui|{
                     ui.add_enabled_ui(original.is_none(),|ui|{
@@ -1615,16 +2110,21 @@ impl KinforgeApp {
                 ui.horizontal(|ui|{save=tracked_action(ui,"Save claim").clicked();cancel=ui.button("Cancel").clicked();});
             });
             if save {
-                let result=self.app.as_ref().map(|a|match &original {
-                    Some(before)=>a.update_claim_checked(before,draft.clone()),
-                    None=>a.create_claim(draft.clone()),
+                let result = self.app.as_ref().map(|a| match &original {
+                    Some(before) => a.update_claim_checked(before, draft.clone()),
+                    None => a.create_claim(draft.clone()),
                 });
                 match result {
-                    Some(Ok(_))=>self.status_msg="Evidence claim saved; tree unchanged.".into(),
-                    Some(Err(e))=>{self.status_msg=e.to_string();self.claim_edit=Some((original,draft));}
-                    None=>{}
+                    Some(Ok(_)) => self.status_msg = "Evidence claim saved; tree unchanged.".into(),
+                    Some(Err(e)) => {
+                        self.status_msg = e.to_string();
+                        self.claim_edit = Some((original, draft));
+                    }
+                    None => {}
                 }
-            } else if open&&!cancel {self.claim_edit=Some((original,draft));}
+            } else if open && !cancel {
+                self.claim_edit = Some((original, draft));
+            }
         }
     }
 
@@ -1638,20 +2138,34 @@ impl KinforgeApp {
             }
             let Some(app) = &self.app else { return };
             match app.list_tasks() {
-                Ok(tasks) => egui::ScrollArea::vertical().show(ui, |ui| {
-                    for task in tasks {
-                        ui.group(|ui| {
-                            ui.strong(&task.description);
-                            ui.label(format!("{} priority | {}", task.priority, task.status));
-                            if let Some(id) = &task.person_id { ui.label(self.person_label(id)); }
-                            if let Some(notes) = &task.notes { ui.label(notes); }
-                            if ui.button("Edit task").clicked() && self.task_edit.is_none() {
-                                self.task_edit = Some((Some(task.clone()), task));
+                Ok(tasks) => {
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| {
+                            for task in tasks {
+                                ui.group(|ui| {
+                                    ui.strong(&task.description);
+                                    ui.label(format!(
+                                        "{} priority | {}",
+                                        task.priority, task.status
+                                    ));
+                                    if let Some(id) = &task.person_id {
+                                        ui.label(self.person_label(id));
+                                    }
+                                    if let Some(notes) = &task.notes {
+                                        ui.label(notes);
+                                    }
+                                    if ui.button("Edit task").clicked() && self.task_edit.is_none()
+                                    {
+                                        self.task_edit = Some((Some(task.clone()), task));
+                                    }
+                                });
                             }
-                        });
-                    }
-                }).inner,
-                Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
+                        })
+                        .inner
+                }
+                Err(e) => {
+                    ui.colored_label(egui::Color32::RED, e.to_string());
+                }
             }
         });
     }
@@ -1661,177 +2175,370 @@ impl KinforgeApp {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("Source details").open(&mut open).show(ctx, |ui| {
-                ui.label("Title"); ui.text_edit_singleline(&mut edit.draft.title);
-                edit_optional(ui, "Author", &mut edit.draft.author, false);
-                edit_optional(ui, "Publication", &mut edit.draft.publication, false);
-                ui.label("Year (optional)"); ui.text_edit_singleline(&mut edit.year_text);
-                edit_optional(ui, "Repository", &mut edit.draft.repository, false);
-                edit_optional(ui, "Notes / diplomatic transcription", &mut edit.draft.notes, true);
-                ui.horizontal(|ui| { save = tracked_action(ui,"Save source").clicked(); cancel = ui.button("Cancel").clicked(); });
-            });
+            egui::Window::new("Source details")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label("Title");
+                    ui.text_edit_singleline(&mut edit.draft.title);
+                    edit_optional(ui, "Author", &mut edit.draft.author, false);
+                    edit_optional(ui, "Publication", &mut edit.draft.publication, false);
+                    ui.label("Year (optional)");
+                    ui.text_edit_singleline(&mut edit.year_text);
+                    edit_optional(ui, "Repository", &mut edit.draft.repository, false);
+                    edit_optional(
+                        ui,
+                        "Notes / diplomatic transcription",
+                        &mut edit.draft.notes,
+                        true,
+                    );
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Save source").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                });
             if save {
                 let result = edit.updated().and_then(|draft| {
                     let app = self.app.as_ref().ok_or("No open database")?;
                     match &edit.original {
                         Some(original) => app.update_source_checked(original, draft),
-                        None => app.add_source(&draft.title, draft.author.as_deref(), draft.publication.as_deref(), draft.year,
-                            draft.repository.as_deref(), draft.notes.as_deref()),
-                    }.map_err(|e| e.to_string())
+                        None => app.add_source(
+                            &draft.title,
+                            draft.author.as_deref(),
+                            draft.publication.as_deref(),
+                            draft.year,
+                            draft.repository.as_deref(),
+                            draft.notes.as_deref(),
+                        ),
+                    }
+                    .map_err(|e| e.to_string())
                 });
                 match result {
-                    Ok(source) => { self.selected_source = Some(source.id); self.refresh_sources(); self.status_msg = "Source saved.".into(); }
-                    Err(e) => { self.status_msg = e; self.source_edit = Some(edit); }
+                    Ok(source) => {
+                        self.selected_source = Some(source.id);
+                        self.refresh_sources();
+                        self.status_msg = "Source saved.".into();
+                    }
+                    Err(e) => {
+                        self.status_msg = e;
+                        self.source_edit = Some(edit);
+                    }
                 }
-            } else if open && !cancel { self.source_edit = Some(edit); }
+            } else if open && !cancel {
+                self.source_edit = Some(edit);
+            }
         }
 
         if let Some(event_id) = self.citation_event.clone() {
             let mut open = true;
-            egui::Window::new("Event citations").open(&mut open).show(ctx, |ui| {
-                let Some(app) = &self.app else { return };
-                match app.get_event(&event_id) {
-                    Ok(event) => {
-                        let mut names = self.person_label(&event.person_id);
-                        for participant in event.partner_id.iter().chain(event.additional_parent_id.iter()) { names.push_str(&format!(" and {}", self.person_label(participant))); }
-                        ui.label(format!("{} — {}", names, event.event_type));
-                    }
-                    Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); return; }
-                }
-                if ui.button("Add citation").clicked() && self.citation_edit.is_none() {
-                    self.citation_edit = Some(CitationEdit::new(event_id.clone(), None));
-                }
-                match app.list_citations_for_event(&event_id) {
-                    Ok(citations) => for c in citations {
-                        ui.group(|ui| {
-                            let title = app.get_source(&c.source_id).map(|s| s.title).unwrap_or_else(|e| e.to_string());
-                            ui.strong(title);
-                            ui.label(format!("{} | {}", c.page.as_deref().unwrap_or("No location"), c.confidence));
-                            if let Some(notes) = &c.notes { ui.label(notes); }
-                            if ui.button("Edit citation").clicked() && self.citation_edit.is_none() {
-                                self.citation_edit = Some(CitationEdit::new(event_id.clone(), Some(c)));
+            egui::Window::new("Event citations")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    let Some(app) = &self.app else { return };
+                    match app.get_event(&event_id) {
+                        Ok(event) => {
+                            let mut names = self.person_label(&event.person_id);
+                            for participant in event
+                                .partner_id
+                                .iter()
+                                .chain(event.additional_parent_id.iter())
+                            {
+                                names.push_str(&format!(" and {}", self.person_label(participant)));
                             }
-                        });
-                    },
-                    Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); }
-                }
-            });
-            if !open { self.citation_event = None; }
+                            ui.label(format!("{} — {}", names, event.event_type));
+                        }
+                        Err(e) => {
+                            ui.colored_label(egui::Color32::RED, e.to_string());
+                            return;
+                        }
+                    }
+                    if ui.button("Add citation").clicked() && self.citation_edit.is_none() {
+                        self.citation_edit = Some(CitationEdit::new(event_id.clone(), None));
+                    }
+                    match app.list_citations_for_event(&event_id) {
+                        Ok(citations) => {
+                            for c in citations {
+                                ui.group(|ui| {
+                                    let title = app
+                                        .get_source(&c.source_id)
+                                        .map(|s| s.title)
+                                        .unwrap_or_else(|e| e.to_string());
+                                    ui.strong(title);
+                                    ui.label(format!(
+                                        "{} | {}",
+                                        c.page.as_deref().unwrap_or("No location"),
+                                        c.confidence
+                                    ));
+                                    if let Some(notes) = &c.notes {
+                                        ui.label(notes);
+                                    }
+                                    if ui.button("Edit citation").clicked()
+                                        && self.citation_edit.is_none()
+                                    {
+                                        self.citation_edit =
+                                            Some(CitationEdit::new(event_id.clone(), Some(c)));
+                                    }
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            ui.colored_label(egui::Color32::RED, e.to_string());
+                        }
+                    }
+                });
+            if !open {
+                self.citation_event = None;
+            }
         }
 
         if let Some(mut edit) = self.citation_edit.take() {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("Citation details").open(&mut open).show(ctx, |ui| {
-                ui.label(format!("Event: {}", edit.event_id));
-                let source_label = self.sources.iter().find(|s| Some(&s.id) == edit.source_id.as_ref())
-                    .map(|s| s.title.clone()).unwrap_or_else(|| "Select a source".into());
-                egui::ComboBox::from_id_salt("citation_source").selected_text(source_label).show_ui(ui, |ui| {
-                    for source in &self.sources {
-                        ui.selectable_value(&mut edit.source_id, Some(source.id.clone()), &source.title);
-                    }
+            egui::Window::new("Citation details")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(format!("Event: {}", edit.event_id));
+                    let source_label = self
+                        .sources
+                        .iter()
+                        .find(|s| Some(&s.id) == edit.source_id.as_ref())
+                        .map(|s| s.title.clone())
+                        .unwrap_or_else(|| "Select a source".into());
+                    egui::ComboBox::from_id_salt("citation_source")
+                        .selected_text(source_label)
+                        .show_ui(ui, |ui| {
+                            for source in &self.sources {
+                                ui.selectable_value(
+                                    &mut edit.source_id,
+                                    Some(source.id.clone()),
+                                    &source.title,
+                                );
+                            }
+                        });
+                    edit_optional(ui, "Page / folio / entry", &mut edit.page, false);
+                    egui::ComboBox::from_id_salt("citation_confidence")
+                        .selected_text(edit.confidence.to_string())
+                        .show_ui(ui, |ui| {
+                            for value in [
+                                ConfidenceLevel::Unreliable,
+                                ConfidenceLevel::Questionable,
+                                ConfidenceLevel::Secondary,
+                                ConfidenceLevel::Primary,
+                                ConfidenceLevel::Direct,
+                            ] {
+                                ui.selectable_value(
+                                    &mut edit.confidence,
+                                    value.clone(),
+                                    value.to_string(),
+                                );
+                            }
+                        });
+                    edit_optional(
+                        ui,
+                        "Evidence notes / exact transcription",
+                        &mut edit.notes,
+                        true,
+                    );
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Save citation").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
-                edit_optional(ui, "Page / folio / entry", &mut edit.page, false);
-                egui::ComboBox::from_id_salt("citation_confidence").selected_text(edit.confidence.to_string()).show_ui(ui, |ui| {
-                    for value in [ConfidenceLevel::Unreliable, ConfidenceLevel::Questionable, ConfidenceLevel::Secondary, ConfidenceLevel::Primary, ConfidenceLevel::Direct] {
-                        ui.selectable_value(&mut edit.confidence, value.clone(), value.to_string());
-                    }
-                });
-                edit_optional(ui, "Evidence notes / exact transcription", &mut edit.notes, true);
-                ui.horizontal(|ui| { save = tracked_action(ui,"Save citation").clicked(); cancel = ui.button("Cancel").clicked(); });
-            });
             if save {
                 let result = (|| -> Result<Citation, String> {
                     let source_id = edit.source_id.clone().ok_or("Select a source")?;
                     let app = self.app.as_ref().ok_or("No open database")?;
                     if let Some(original) = &edit.original {
                         let mut draft = original.clone();
-                        draft.source_id = source_id; draft.page = edit.page.clone(); draft.confidence = edit.confidence.clone(); draft.notes = edit.notes.clone();
+                        draft.source_id = source_id;
+                        draft.page = edit.page.clone();
+                        draft.confidence = edit.confidence.clone();
+                        draft.notes = edit.notes.clone();
                         app.update_citation_checked(original, draft)
                     } else {
-                        app.add_citation(source_id, edit.event_id.clone(), edit.page.as_deref(), edit.confidence.clone(), edit.notes.as_deref())
-                    }.map_err(|e| e.to_string())
+                        app.add_citation(
+                            source_id,
+                            edit.event_id.clone(),
+                            edit.page.as_deref(),
+                            edit.confidence.clone(),
+                            edit.notes.as_deref(),
+                        )
+                    }
+                    .map_err(|e| e.to_string())
                 })();
                 match result {
                     Ok(_) => self.status_msg = "Citation saved.".into(),
-                    Err(e) => { self.status_msg = e; self.citation_edit = Some(edit); }
+                    Err(e) => {
+                        self.status_msg = e;
+                        self.citation_edit = Some(edit);
+                    }
                 }
-            } else if open && !cancel { self.citation_edit = Some(edit); }
+            } else if open && !cancel {
+                self.citation_edit = Some(edit);
+            }
         }
 
         if let Some(mut edit) = self.original_import.take() {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("Preserve original document").open(&mut open).show(ctx, |ui| {
-                ui.label(format!("Source: {}", self.sources.iter().find(|s| s.id == edit.source_id).map(|s| s.title.clone()).unwrap_or_else(|| edit.source_id.to_string())));
-                ui.label("Title"); ui.text_edit_singleline(&mut edit.title);
-                ui.label("Existing file path"); ui.text_edit_singleline(&mut edit.path);
-                ui.label("The original is copied, never moved or modified. Maximum 32 MiB per file.");
-                egui::ComboBox::from_id_salt("original_kind").selected_text(edit.kind.to_string()).show_ui(ui, |ui| {
-                    for kind in [MediaType::Document, MediaType::Photo, MediaType::Audio, MediaType::Video, MediaType::Other] {
-                        ui.selectable_value(&mut edit.kind, kind.clone(), kind.to_string());
-                    }
+            egui::Window::new("Preserve original document")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "Source: {}",
+                        self.sources
+                            .iter()
+                            .find(|s| s.id == edit.source_id)
+                            .map(|s| s.title.clone())
+                            .unwrap_or_else(|| edit.source_id.to_string())
+                    ));
+                    ui.label("Title");
+                    ui.text_edit_singleline(&mut edit.title);
+                    ui.label("Existing file path");
+                    ui.text_edit_singleline(&mut edit.path);
+                    ui.label(
+                        "The original is copied, never moved or modified. Maximum 32 MiB per file.",
+                    );
+                    egui::ComboBox::from_id_salt("original_kind")
+                        .selected_text(edit.kind.to_string())
+                        .show_ui(ui, |ui| {
+                            for kind in [
+                                MediaType::Document,
+                                MediaType::Photo,
+                                MediaType::Audio,
+                                MediaType::Video,
+                                MediaType::Other,
+                            ] {
+                                ui.selectable_value(&mut edit.kind, kind.clone(), kind.to_string());
+                            }
+                        });
+                    ui.horizontal(|ui| {
+                        save = ui.button("Preserve").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
-                ui.horizontal(|ui| { save = ui.button("Preserve").clicked(); cancel = ui.button("Cancel").clicked(); });
-            });
             if save {
-                let result = self.app.as_ref().ok_or_else(|| "No open database".to_string()).and_then(|app| {
-                    app.import_original(&edit.title, edit.kind.clone(), std::path::Path::new(edit.path.trim()),
-                        Some((MediaEntityType::Source, edit.source_id.as_str()))).map_err(|e| e.to_string())
-                });
+                let result = self
+                    .app
+                    .as_ref()
+                    .ok_or_else(|| "No open database".to_string())
+                    .and_then(|app| {
+                        app.import_original(
+                            &edit.title,
+                            edit.kind.clone(),
+                            std::path::Path::new(edit.path.trim()),
+                            Some((MediaEntityType::Source, edit.source_id.as_str())),
+                        )
+                        .map_err(|e| e.to_string())
+                    });
                 match result {
                     Ok(_) => self.status_msg = "Original preserved and verified.".into(),
-                    Err(e) => { self.status_msg = e; self.original_import = Some(edit); }
+                    Err(e) => {
+                        self.status_msg = e;
+                        self.original_import = Some(edit);
+                    }
                 }
-            } else if open && !cancel { self.original_import = Some(edit); }
+            } else if open && !cancel {
+                self.original_import = Some(edit);
+            }
         }
 
         if let Some((id, mut path)) = self.original_export.take() {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("Extract verified original").open(&mut open).show(ctx, |ui| {
-                ui.label("New output file path (must not already exist)");
-                ui.text_edit_singleline(&mut path);
-                ui.horizontal(|ui| { save = ui.button("Extract").clicked(); cancel = ui.button("Cancel").clicked(); });
-            });
-            if save {
-                let result = self.app.as_ref().ok_or_else(|| "No open database".to_string()).and_then(|app| {
-                    app.extract_original(&id, std::path::Path::new(path.trim())).map_err(|e| e.to_string())
+            egui::Window::new("Extract verified original")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label("New output file path (must not already exist)");
+                    ui.text_edit_singleline(&mut path);
+                    ui.horizontal(|ui| {
+                        save = ui.button("Extract").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
+            if save {
+                let result = self
+                    .app
+                    .as_ref()
+                    .ok_or_else(|| "No open database".to_string())
+                    .and_then(|app| {
+                        app.extract_original(&id, std::path::Path::new(path.trim()))
+                            .map_err(|e| e.to_string())
+                    });
                 match result {
                     Ok(()) => self.status_msg = "Verified original extracted.".into(),
-                    Err(e) => { self.status_msg = e; self.original_export = Some((id, path)); }
+                    Err(e) => {
+                        self.status_msg = e;
+                        self.original_export = Some((id, path));
+                    }
                 }
-            } else if open && !cancel { self.original_export = Some((id, path)); }
+            } else if open && !cancel {
+                self.original_export = Some((id, path));
+            }
         }
 
         if let Some((original, mut draft)) = self.task_edit.take() {
             let mut open = true;
             let mut save = false;
             let mut cancel = false;
-            egui::Window::new("Research task details").open(&mut open).show(ctx, |ui| {
-                ui.label("Description"); ui.text_edit_singleline(&mut draft.description);
-                let person_label = draft.person_id.as_ref().map(|id| self.person_label(id)).unwrap_or_else(|| "No person linked".into());
-                egui::ComboBox::from_id_salt("task_person").selected_text(person_label).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.person_id, None, "No person linked");
-                    for p in &self.people { ui.selectable_value(&mut draft.person_id, Some(p.id.clone()), p.display_name()); }
+            egui::Window::new("Research task details")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label("Description");
+                    ui.text_edit_singleline(&mut draft.description);
+                    let person_label = draft
+                        .person_id
+                        .as_ref()
+                        .map(|id| self.person_label(id))
+                        .unwrap_or_else(|| "No person linked".into());
+                    egui::ComboBox::from_id_salt("task_person")
+                        .selected_text(person_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut draft.person_id, None, "No person linked");
+                            for p in &self.people {
+                                ui.selectable_value(
+                                    &mut draft.person_id,
+                                    Some(p.id.clone()),
+                                    p.display_name(),
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("task_priority")
+                        .selected_text(draft.priority.to_string())
+                        .show_ui(ui, |ui| {
+                            for value in
+                                [TaskPriority::Low, TaskPriority::Medium, TaskPriority::High]
+                            {
+                                ui.selectable_value(
+                                    &mut draft.priority,
+                                    value.clone(),
+                                    value.to_string(),
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("task_status")
+                        .selected_text(draft.status.to_string())
+                        .show_ui(ui, |ui| {
+                            for value in [
+                                TaskStatus::Pending,
+                                TaskStatus::InProgress,
+                                TaskStatus::Done,
+                            ] {
+                                ui.selectable_value(
+                                    &mut draft.status,
+                                    value.clone(),
+                                    value.to_string(),
+                                );
+                            }
+                        });
+                    edit_optional(ui, "Research notes", &mut draft.notes, true);
+                    ui.horizontal(|ui| {
+                        save = tracked_action(ui, "Save task").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
                 });
-                egui::ComboBox::from_id_salt("task_priority").selected_text(draft.priority.to_string()).show_ui(ui, |ui| {
-                    for value in [TaskPriority::Low, TaskPriority::Medium, TaskPriority::High] {
-                        ui.selectable_value(&mut draft.priority, value.clone(), value.to_string());
-                    }
-                });
-                egui::ComboBox::from_id_salt("task_status").selected_text(draft.status.to_string()).show_ui(ui, |ui| {
-                    for value in [TaskStatus::Pending, TaskStatus::InProgress, TaskStatus::Done] {
-                        ui.selectable_value(&mut draft.status, value.clone(), value.to_string());
-                    }
-                });
-                edit_optional(ui, "Research notes", &mut draft.notes, true);
-                ui.horizontal(|ui| { save = tracked_action(ui,"Save task").clicked(); cancel = ui.button("Cancel").clicked(); });
-            });
             if save {
                 let result = self.app.as_ref().map(|app| match &original {
                     Some(before) => app.update_task_checked(before, draft.clone()),
@@ -1839,10 +2546,15 @@ impl KinforgeApp {
                 });
                 match result {
                     Some(Ok(_)) => self.status_msg = "Research task saved.".into(),
-                    Some(Err(e)) => { self.status_msg = e.to_string(); self.task_edit = Some((original, draft)); }
+                    Some(Err(e)) => {
+                        self.status_msg = e.to_string();
+                        self.task_edit = Some((original, draft));
+                    }
                     None => {}
                 }
-            } else if open && !cancel { self.task_edit = Some((original, draft)); }
+            } else if open && !cancel {
+                self.task_edit = Some((original, draft));
+            }
         }
     }
 }
@@ -1875,15 +2587,13 @@ impl KinforgeApp {
                     self.run_person_report(|app, pid| individual_report(app.database(), pid));
                 }
                 if ui.button("  Ancestors (Ahnentafel)  ").clicked() {
-                    let gens: u32 =
-                        self.report_generations_str.trim().parse().unwrap_or(4);
+                    let gens: u32 = self.report_generations_str.trim().parse().unwrap_or(4);
                     self.run_person_report(move |app, pid| {
                         ancestor_report(app.database(), pid, gens)
                     });
                 }
                 if ui.button("  Descendants  ").clicked() {
-                    let gens: u32 =
-                        self.report_generations_str.trim().parse().unwrap_or(4);
+                    let gens: u32 = self.report_generations_str.trim().parse().unwrap_or(4);
                     self.run_person_report(move |app, pid| {
                         descendant_report(app.database(), pid, gens)
                     });
@@ -2081,7 +2791,9 @@ impl KinforgeApp {
         let path = self.export_path_str.trim().to_string();
         if let Some(app) = &self.app {
             match export_gedcom_file_report(app.database(), std::path::Path::new(&path)) {
-                Ok(coverage) => self.ie_status = format!("Exported GEDCOM to {}. {}", path, coverage),
+                Ok(coverage) => {
+                    self.ie_status = format!("Exported GEDCOM to {}. {}", path, coverage)
+                }
                 Err(e) => self.ie_status = format!("Export error: {}", e),
             }
         }
@@ -2200,31 +2912,68 @@ thread_local! {
     static ACTION_RECTS:std::cell::RefCell<std::collections::HashMap<String,egui::Rect>>=
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
-fn tracked_action(ui:&mut egui::Ui,label:&str)->egui::Response {
-    let response=ui.button(label);
+fn tracked_action(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let response = ui.button(label);
     #[cfg(test)]
-    ACTION_RECTS.with(|rects|{rects.borrow_mut().insert(label.to_owned(),response.rect);});
+    ACTION_RECTS.with(|rects| {
+        rects.borrow_mut().insert(label.to_owned(), response.rect);
+    });
     response
 }
 
-fn relationship_label(rel:&Relationship,person:&PersonId)->String {
-    let first=&rel.person1_id==person;
+fn relationship_label(rel: &Relationship, person: &PersonId) -> String {
+    let first = &rel.person1_id == person;
     match rel.rel_type {
-        RelationshipType::ParentChild => if first {"Child"} else {"Parent"},
-        RelationshipType::AdoptiveParent => if first {"Adopted child"} else {"Adoptive parent"},
-        RelationshipType::StepParent => if first {"Stepchild"} else {"Stepparent"},
-        RelationshipType::Godparent => if first {"Godchild"} else {"Godparent"},
-        RelationshipType::Foster => if first {"Foster child"} else {"Foster parent"},
+        RelationshipType::ParentChild => {
+            if first {
+                "Child"
+            } else {
+                "Parent"
+            }
+        }
+        RelationshipType::AdoptiveParent => {
+            if first {
+                "Adopted child"
+            } else {
+                "Adoptive parent"
+            }
+        }
+        RelationshipType::StepParent => {
+            if first {
+                "Stepchild"
+            } else {
+                "Stepparent"
+            }
+        }
+        RelationshipType::Godparent => {
+            if first {
+                "Godchild"
+            } else {
+                "Godparent"
+            }
+        }
+        RelationshipType::Foster => {
+            if first {
+                "Foster child"
+            } else {
+                "Foster parent"
+            }
+        }
         RelationshipType::Spouse => "Spouse",
         RelationshipType::Sibling => "Sibling",
         RelationshipType::HalfSibling => "Half sibling",
-    }.into()
+    }
+    .into()
 }
 
 fn edit_optional(ui: &mut egui::Ui, label: &str, value: &mut Option<String>, multiline: bool) {
     ui.label(label);
     let mut text = value.clone().unwrap_or_default();
-    let response = if multiline { ui.text_edit_multiline(&mut text) } else { ui.text_edit_singleline(&mut text) };
+    let response = if multiline {
+        ui.text_edit_multiline(&mut text)
+    } else {
+        ui.text_edit_singleline(&mut text)
+    };
     if response.changed() {
         *value = if text.is_empty() { None } else { Some(text) };
     }
@@ -2240,7 +2989,9 @@ fn opt_str(s: &str) -> Option<&str> {
 }
 
 fn parse_event_type(s: &str) -> EventType {
-    s.trim().parse().unwrap_or_else(|_| EventType::Other(s.trim().to_owned()))
+    s.trim()
+        .parse()
+        .unwrap_or_else(|_| EventType::Other(s.trim().to_owned()))
 }
 
 fn parse_date(s: &str) -> Option<EventDate> {
@@ -2258,7 +3009,9 @@ mod precision_tests {
     #[test]
     fn editing_notes_keeps_typed_dates_and_event_type() {
         let mut event = Event::new(EventType::Military, PersonId::new());
-        event.date = Some(EventDate::Approximate(chrono::NaiveDate::from_ymd_opt(1837, 12, 10).unwrap()));
+        event.date = Some(EventDate::Approximate(
+            chrono::NaiveDate::from_ymd_opt(1837, 12, 10).unwrap(),
+        ));
         let mut edit = EventEdit::new(event.clone());
         edit.draft.notes = Some("Original transcription".into());
         let updated = edit.updated();
@@ -2270,8 +3023,14 @@ mod precision_tests {
     #[test]
     fn desktop_preserves_partial_and_original_dates() {
         assert_eq!(parse_date("1837"), Some(EventDate::Verbatim("1837".into())));
-        assert_eq!(parse_date("1837-12"), Some(EventDate::Verbatim("DEC 1837".into())));
-        assert_eq!(parse_date("before Christmas 1837"), Some(EventDate::Verbatim("before Christmas 1837".into())));
+        assert_eq!(
+            parse_date("1837-12"),
+            Some(EventDate::Verbatim("DEC 1837".into()))
+        );
+        assert_eq!(
+            parse_date("before Christmas 1837"),
+            Some(EventDate::Verbatim("before Christmas 1837".into()))
+        );
         assert_eq!(parse_date(""), None);
     }
 }
@@ -2298,7 +3057,10 @@ fn event_type_color(event_type: &EventType) -> egui::Color32 {
         EventType::Death => egui::Color32::from_rgb(180, 100, 100),
         EventType::Marriage => egui::Color32::from_rgb(200, 170, 80),
         EventType::Divorce | EventType::DivorceFiled => egui::Color32::from_rgb(200, 120, 80),
-        EventType::Baptism | EventType::Christening | EventType::AdultChristening | EventType::Burial => egui::Color32::from_rgb(150, 150, 220),
+        EventType::Baptism
+        | EventType::Christening
+        | EventType::AdultChristening
+        | EventType::Burial => egui::Color32::from_rgb(150, 150, 220),
         _ => egui::Color32::from_rgb(160, 160, 160),
     }
 }
@@ -2311,7 +3073,6 @@ fn open_folder(path: &std::path::Path) {
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
-
 
 #[cfg(test)]
 mod evidence_ui_tests {
@@ -2333,22 +3094,50 @@ mod evidence_ui_tests {
     fn evidence_and_task_windows_render_with_real_database_state() {
         let mut ui = KinforgeApp::new();
         let app = Application::open_in_memory().unwrap();
-        let person = app.add_person(Some("Synthetic"), Some("Research"), Sex::Unknown, None).unwrap();
-        let event = app.add_event(person.id.clone(), EventType::Birth, None, None, None).unwrap();
-        let source = app.add_source("Register", None, None, Some(1837), None, None).unwrap();
-        let citation = app.add_citation(source.id.clone(), event.id.clone(), Some("entry 29"), ConfidenceLevel::Primary, Some("Original wording")).unwrap();
-        let task = app.add_task("Review", Some(person.id.clone()), TaskPriority::High, None).unwrap();
+        let person = app
+            .add_person(Some("Synthetic"), Some("Research"), Sex::Unknown, None)
+            .unwrap();
+        let event = app
+            .add_event(person.id.clone(), EventType::Birth, None, None, None)
+            .unwrap();
+        let source = app
+            .add_source("Register", None, None, Some(1837), None, None)
+            .unwrap();
+        let citation = app
+            .add_citation(
+                source.id.clone(),
+                event.id.clone(),
+                Some("entry 29"),
+                ConfidenceLevel::Primary,
+                Some("Original wording"),
+            )
+            .unwrap();
+        let task = app
+            .add_task("Review", Some(person.id.clone()), TaskPriority::High, None)
+            .unwrap();
         ui.app = Some(app);
-        ui.refresh_people(); ui.refresh_sources();
+        ui.refresh_people();
+        ui.refresh_sources();
         ui.selected_source = Some(source.id.clone());
         ui.source_edit = Some(SourceEdit::new(Some(source.clone())));
         ui.citation_event = Some(event.id.clone());
         ui.citation_edit = Some(CitationEdit::new(event.id.clone(), Some(citation.clone())));
         ui.task_edit = Some((Some(task.clone()), task.clone()));
-        ui.original_import = Some(OriginalImport { source_id:source.id.clone(),title:"Scan".into(),path:String::new(),kind:MediaType::Document });
+        ui.original_import = Some(OriginalImport {
+            source_id: source.id.clone(),
+            title: "Scan".into(),
+            path: String::new(),
+            kind: MediaType::Document,
+        });
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| { ui.tab_sources(ctx); ui.evidence_windows(ctx); });
-        let _ = ctx.run(egui::RawInput::default(), |ctx| { ui.tab_tasks(ctx); ui.evidence_windows(ctx); });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ui.tab_sources(ctx);
+            ui.evidence_windows(ctx);
+        });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ui.tab_tasks(ctx);
+            ui.evidence_windows(ctx);
+        });
         let app = ui.app.as_ref().unwrap();
         assert_eq!(app.get_source(&source.id).unwrap(), source);
         assert_eq!(app.get_citation(&citation.id).unwrap(), citation);
@@ -2356,7 +3145,6 @@ mod evidence_ui_tests {
         assert!(ui.source_edit.is_some() && ui.citation_edit.is_some() && ui.task_edit.is_some());
     }
 }
-
 
 #[cfg(test)]
 mod startup_tests {
@@ -2368,13 +3156,21 @@ mod startup_tests {
         assert!(parse(&["--db"]).is_err());
         assert!(parse(&["--db", "a.db", "--db", "b.db"]).is_err());
         assert!(parse(&["--db", "a.db", "--tab", "unknown"]).is_err());
-        assert_eq!(parse(&["--db", "a.db", "--tab", "tasks"]).unwrap().tab, Tab::Tasks);
+        assert_eq!(
+            parse(&["--db", "a.db", "--tab", "tasks"]).unwrap().tab,
+            Tab::Tasks
+        );
         let id = SourceId::new().to_string();
-        assert_eq!(parse(&["--db", "a.db", "--source", &id]).unwrap().tab, Tab::Sources);
+        assert_eq!(
+            parse(&["--db", "a.db", "--source", &id]).unwrap().tab,
+            Tab::Sources
+        );
         assert!(parse(&["--db", "a.db", "--source", &id, "--tab", "tasks"]).is_err());
         let path = std::env::temp_dir().join(format!("kf-missing-{}.db", PersonId::new()));
         let mut app = KinforgeApp::new();
-        app.apply_startup(parse_startup_args(["--db".to_string(), path.to_string_lossy().into_owned()]).unwrap());
+        app.apply_startup(
+            parse_startup_args(["--db".to_string(), path.to_string_lossy().into_owned()]).unwrap(),
+        );
         assert!(app.app.is_none());
         assert!(app.open_error.is_some());
         assert!(!path.exists());
@@ -2384,71 +3180,159 @@ mod startup_tests {
 #[cfg(test)]
 mod interactive_editor_tests {
     use super::*;
-    fn frame(ctx:&egui::Context,app:&mut KinforgeApp,events:Vec<egui::Event>) {
-        let input=egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),
-            events,..Default::default()};
-        let _=ctx.run(input,|ctx|{app.evidence_windows(ctx);app.relationship_windows(ctx);app.claim_window(ctx);app.place_window(ctx);});
+    fn frame(ctx: &egui::Context, app: &mut KinforgeApp, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.evidence_windows(ctx);
+            app.relationship_windows(ctx);
+            app.claim_window(ctx);
+            app.place_window(ctx);
+        });
     }
-    fn click(ctx:&egui::Context,app:&mut KinforgeApp,label:&str) {
-        for _ in 0..4 {frame(ctx,app,vec![]);}
-        let pos=ACTION_RECTS.with(|rects|rects.borrow().get(label).expect("visible action").center());
-        frame(ctx,app,vec![egui::Event::PointerMoved(pos)]);
-        frame(ctx,app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
-            pos,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}]);
-        frame(ctx,app,vec![egui::Event::PointerButton{
-            pos,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}]);
+    fn click(ctx: &egui::Context, app: &mut KinforgeApp, label: &str) {
+        for _ in 0..4 {
+            frame(ctx, app, vec![]);
+        }
+        let pos =
+            ACTION_RECTS.with(|rects| rects.borrow().get(label).expect("visible action").center());
+        frame(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        frame(
+            ctx,
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        frame(
+            ctx,
+            app,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
     }
 
     #[test]
     fn desktop_save_actions_commit_sources_citations_tasks_claims_and_relationships() {
-        let mut ui=KinforgeApp::new();
-        let app=Application::open_in_memory().unwrap();
-        let p=app.add_person(Some("Research"),Some("Subject"),Sex::Unknown,None).unwrap();
-        let q=app.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
-        let ev=app.add_event(p.id.clone(),EventType::Birth,Some(EventDate::Verbatim("1837".into())),None,None).unwrap();
-        let rel=app.add_relationship(RelationshipType::ParentChild,q.id.clone(),p.id.clone(),None).unwrap();
-        ui.app=Some(app);ui.refresh_people();
-        let ctx=egui::Context::default();
-        let mut source=SourceEdit::new(None);source.draft.title="Original register".into();source.year_text="183x".into();
-        ui.source_edit=Some(source);
-        click(&ctx,&mut ui,"Save source");
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_in_memory().unwrap();
+        let p = app
+            .add_person(Some("Research"), Some("Subject"), Sex::Unknown, None)
+            .unwrap();
+        let q = app
+            .add_person(Some("Second"), None, Sex::Unknown, None)
+            .unwrap();
+        let ev = app
+            .add_event(
+                p.id.clone(),
+                EventType::Birth,
+                Some(EventDate::Verbatim("1837".into())),
+                None,
+                None,
+            )
+            .unwrap();
+        let rel = app
+            .add_relationship(
+                RelationshipType::ParentChild,
+                q.id.clone(),
+                p.id.clone(),
+                None,
+            )
+            .unwrap();
+        ui.app = Some(app);
+        ui.refresh_people();
+        let ctx = egui::Context::default();
+        let mut source = SourceEdit::new(None);
+        source.draft.title = "Original register".into();
+        source.year_text = "183x".into();
+        ui.source_edit = Some(source);
+        click(&ctx, &mut ui, "Save source");
         assert!(ui.app.as_ref().unwrap().list_sources().unwrap().is_empty());
         assert!(ui.source_edit.is_some());
-        ui.source_edit.as_mut().unwrap().year_text="1837".into();
-        click(&ctx,&mut ui,"Save source");
-        assert!(ui.source_edit.is_none(),"{}",ui.status_msg);
-        let source=ui.app.as_ref().unwrap().list_sources().unwrap().remove(0);
-        let mut citation=CitationEdit::new(ev.id.clone(),None);citation.source_id=Some(source.id.clone());
-        citation.page=Some("folio 150".into());citation.notes=Some("Original transcription".into());
-        ui.citation_edit=Some(citation);
-        click(&ctx,&mut ui,"Save citation");
-        assert_eq!(ui.app.as_ref().unwrap().list_citations_for_event(&ev.id).unwrap().len(),1);
+        ui.source_edit.as_mut().unwrap().year_text = "1837".into();
+        click(&ctx, &mut ui, "Save source");
+        assert!(ui.source_edit.is_none(), "{}", ui.status_msg);
+        let source = ui.app.as_ref().unwrap().list_sources().unwrap().remove(0);
+        let mut citation = CitationEdit::new(ev.id.clone(), None);
+        citation.source_id = Some(source.id.clone());
+        citation.page = Some("folio 150".into());
+        citation.notes = Some("Original transcription".into());
+        ui.citation_edit = Some(citation);
+        click(&ctx, &mut ui, "Save citation");
+        assert_eq!(
+            ui.app
+                .as_ref()
+                .unwrap()
+                .list_citations_for_event(&ev.id)
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(ui.citation_edit.is_none());
-        let mut task=Task::new("Review the record");task.person_id=Some(p.id.clone());
-        ui.task_edit=Some((None,task.clone()));
-        click(&ctx,&mut ui,"Save task");
-        assert_eq!(ui.app.as_ref().unwrap().get_task(&task.id).unwrap(),task);
-        let mut claim=EvidenceClaim::new(p.id.clone(),source.id.clone());
-        claim.field="Mother".into();claim.proposed_value="Uncertain reading".into();
-        ui.claim_edit=Some((None,claim.clone()));
-        click(&ctx,&mut ui,"Save claim");
-        assert_eq!(ui.app.as_ref().unwrap().list_claims().unwrap(),vec![claim]);
-        let mut revised=rel.clone();revised.notes=Some("Supported link".into());
-        ui.edit_relationship=Some((rel,revised.clone()));
-        click(&ctx,&mut ui,"Save relationship");
-        assert_eq!(ui.app.as_ref().unwrap().get_relationship(&revised.id).unwrap(),revised);
-        let mut place=PlaceEdit::new(None);place.draft.name="Historic Town".into();place.lat="invalid".into();
-        ui.place_edit=Some(place);
-        click(&ctx,&mut ui,"Save place");
+        let mut task = Task::new("Review the record");
+        task.person_id = Some(p.id.clone());
+        ui.task_edit = Some((None, task.clone()));
+        click(&ctx, &mut ui, "Save task");
+        assert_eq!(ui.app.as_ref().unwrap().get_task(&task.id).unwrap(), task);
+        let mut claim = EvidenceClaim::new(p.id.clone(), source.id.clone());
+        claim.field = "Mother".into();
+        claim.proposed_value = "Uncertain reading".into();
+        ui.claim_edit = Some((None, claim.clone()));
+        click(&ctx, &mut ui, "Save claim");
+        assert_eq!(ui.app.as_ref().unwrap().list_claims().unwrap(), vec![claim]);
+        let mut revised = rel.clone();
+        revised.notes = Some("Supported link".into());
+        ui.edit_relationship = Some((rel, revised.clone()));
+        click(&ctx, &mut ui, "Save relationship");
+        assert_eq!(
+            ui.app
+                .as_ref()
+                .unwrap()
+                .get_relationship(&revised.id)
+                .unwrap(),
+            revised
+        );
+        let mut place = PlaceEdit::new(None);
+        place.draft.name = "Historic Town".into();
+        place.lat = "invalid".into();
+        ui.place_edit = Some(place);
+        click(&ctx, &mut ui, "Save place");
         assert!(ui.place_edit.is_some());
         assert!(ui.app.as_ref().unwrap().list_places().unwrap().is_empty());
-        ui.place_edit.as_mut().unwrap().lat="48.5".into();
-        click(&ctx,&mut ui,"Save place");
-        assert!(ui.place_edit.is_none(),"{}",ui.status_msg);
-        let place=ui.app.as_ref().unwrap().list_places().unwrap().remove(0);
-        let event=ui.app.as_ref().unwrap().add_event_at_place(p.id.clone(),EventType::Baptism,None,Some(place.id.clone()),None).unwrap();
-        assert_eq!(event.place_id,Some(place.id));
-        assert_eq!(ui.app.as_ref().unwrap().list_places().unwrap().len(),1);
+        ui.place_edit.as_mut().unwrap().lat = "48.5".into();
+        click(&ctx, &mut ui, "Save place");
+        assert!(ui.place_edit.is_none(), "{}", ui.status_msg);
+        let place = ui.app.as_ref().unwrap().list_places().unwrap().remove(0);
+        let event = ui
+            .app
+            .as_ref()
+            .unwrap()
+            .add_event_at_place(
+                p.id.clone(),
+                EventType::Baptism,
+                None,
+                Some(place.id.clone()),
+                None,
+            )
+            .unwrap();
+        assert_eq!(event.place_id, Some(place.id));
+        assert_eq!(ui.app.as_ref().unwrap().list_places().unwrap().len(), 1);
     }
 }
 
@@ -2456,123 +3340,209 @@ mod interactive_editor_tests {
 mod background_backup_tests {
     use super::*;
     struct Fixture(PathBuf);
-    impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    fn fixture()->(Fixture,KinforgeApp){
-        let path=std::env::temp_dir().join(format!("kf-ui-worker-{}",PersonId::new()));
-        std::fs::create_dir(&path).unwrap();
-        let cfg=Config{database_path:path.join("family.db"),backup_on_open:false,backup_on_close:true,
-            automatic_backup_minutes:0,secondary_backup_dir:Some(path.join("secondary")),..Default::default()};
-        let mut ui=KinforgeApp::new();ui.app=Some(Application::open_desktop(cfg).unwrap());
-        (Fixture(path),ui)
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
-    fn complete(ui:&mut KinforgeApp)->Result<(),String>{
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
-        loop{
-            if let Some(result)=ui.finish_backup_job(){return result;}
-            assert!(std::time::Instant::now()<deadline,"Worker timed out");
+    fn fixture() -> (Fixture, KinforgeApp) {
+        let path = std::env::temp_dir().join(format!("kf-ui-worker-{}", PersonId::new()));
+        std::fs::create_dir(&path).unwrap();
+        let cfg = Config {
+            database_path: path.join("family.db"),
+            backup_on_open: false,
+            backup_on_close: true,
+            automatic_backup_minutes: 0,
+            secondary_backup_dir: Some(path.join("secondary")),
+            ..Default::default()
+        };
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(Application::open_desktop(cfg).unwrap());
+        (Fixture(path), ui)
+    }
+    fn complete(ui: &mut KinforgeApp) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(result) = ui.finish_backup_job() {
+                return result;
+            }
+            assert!(std::time::Instant::now() < deadline, "Worker timed out");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 
     #[test]
-    fn background_job_is_single_flight_and_keeps_editor_available(){
-        let (_fixture,mut ui)=fixture();
-        let app=ui.app.as_ref().unwrap();
-        let request=app.prepare_backup(true).unwrap().unwrap();
-        let (release,wait)=std::sync::mpsc::channel();
-        ui.backup_job=Some(std::thread::spawn(move||{
-            wait.recv().unwrap();BackupWork::Ordinary(request).execute()
+    fn background_job_is_single_flight_and_keeps_editor_available() {
+        let (_fixture, mut ui) = fixture();
+        let app = ui.app.as_ref().unwrap();
+        let request = app.prepare_backup(true).unwrap().unwrap();
+        let (release, wait) = std::sync::mpsc::channel();
+        ui.backup_job = Some(std::thread::spawn(move || {
+            wait.recv().unwrap();
+            BackupWork::Ordinary(request).execute()
         }));
         assert!(ui.finish_backup_job().is_none());
         assert!(ui.queue_ordinary_backup(true).is_err());
-        ui.app.as_ref().unwrap().add_person(Some("While backup pending"),None,Sex::Unknown,None).unwrap();
-        let ctx=egui::Context::default();
-        let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(!ui.automatic_backup(ctx));});
+        ui.app
+            .as_ref()
+            .unwrap()
+            .add_person(Some("While backup pending"), None, Sex::Unknown, None)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(!ui.automatic_backup(ctx));
+        });
         release.send(()).unwrap();
         complete(&mut ui).unwrap();
-        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_some());
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .prepare_backup(false)
+            .unwrap()
+            .is_some());
         assert!(ui.queue_ordinary_backup(false).unwrap());
         complete(&mut ui).unwrap();
         assert!(!ui.queue_ordinary_backup(false).unwrap());
     }
 
     #[test]
-    fn close_barrier_waits_for_worker_and_rechecks_dirty_state(){
-        let (_fixture,mut ui)=fixture();
+    fn close_barrier_waits_for_worker_and_rechecks_dirty_state() {
+        let (_fixture, mut ui) = fixture();
         ui.queue_ordinary_backup(true).unwrap();
-        ui.app.as_ref().unwrap().add_person(Some("Late edit"),None,Sex::Unknown,None).unwrap();
-        ui.closing_for_backup=true;
-        let ctx=egui::Context::default();
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        ui.app
+            .as_ref()
+            .unwrap()
+            .add_person(Some("Late edit"), None, Sex::Unknown, None)
+            .unwrap();
+        ui.closing_for_backup = true;
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ui.close_without_backup {
-            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
-            assert!(std::time::Instant::now()<deadline,"Close did not complete");
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(ui.automatic_backup(ctx));
+            });
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Close did not complete"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(ui.backup_job.is_none());
-        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_none());
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .prepare_backup(false)
+            .unwrap()
+            .is_none());
         assert!(ui.backup_error.is_none());
     }
 
     #[test]
-    fn close_failure_requires_explicit_decision_and_worker_panic_is_reported(){
-        let (fixture,mut ui)=fixture();
-        std::fs::write(fixture.0.join("secondary"),b"invalid directory").unwrap();
+    fn close_failure_requires_explicit_decision_and_worker_panic_is_reported() {
+        let (fixture, mut ui) = fixture();
+        std::fs::write(fixture.0.join("secondary"), b"invalid directory").unwrap();
         ui.queue_ordinary_backup(true).unwrap();
-        ui.closing_for_backup=true;
-        let ctx=egui::Context::default();
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        ui.closing_for_backup = true;
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ui.backup_close_prompt {
-            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
-            assert!(std::time::Instant::now()<deadline);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(ui.automatic_backup(ctx));
+            });
+            assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!ui.close_without_backup);
         assert!(ui.backup_error.is_some());
-        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_some());
-        ui.closing_for_backup=false;ui.backup_close_prompt=false;
-        ui.backup_job=Some(std::thread::spawn(||panic!("synthetic worker failure")));
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .prepare_backup(false)
+            .unwrap()
+            .is_some());
+        ui.closing_for_backup = false;
+        ui.backup_close_prompt = false;
+        ui.backup_job = Some(std::thread::spawn(|| panic!("synthetic worker failure")));
         assert!(complete(&mut ui).is_err());
-        assert!(ui.backup_error.as_ref().unwrap().contains("terminated unexpectedly"));
+        assert!(ui
+            .backup_error
+            .as_ref()
+            .unwrap()
+            .contains("terminated unexpectedly"));
         std::fs::remove_file(fixture.0.join("secondary")).unwrap();
         ui.queue_ordinary_backup(true).unwrap();
         complete(&mut ui).unwrap();
         assert!(ui.backup_error.is_none());
     }
 
-    fn close_request(ctx:&egui::Context,ui:&mut KinforgeApp){
-        let mut input=egui::RawInput::default();
-        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
-        let output=ctx.run(input,|ctx|{assert!(ui.automatic_backup(ctx));});
-        let commands=&output.viewport_output.get(&egui::ViewportId::ROOT).unwrap().commands;
+    fn close_request(ctx: &egui::Context, ui: &mut KinforgeApp) {
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let output = ctx.run(input, |ctx| {
+            assert!(ui.automatic_backup(ctx));
+        });
+        let commands = &output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands;
         assert!(commands.contains(&egui::ViewportCommand::CancelClose));
     }
 
     #[test]
-    fn actual_close_event_cancels_until_verified_copy_and_retry(){
-        let (fixture,mut ui)=fixture();
-        std::fs::write(fixture.0.join("secondary"),b"invalid").unwrap();
-        let ctx=egui::Context::default();
-        close_request(&ctx,&mut ui);
+    fn actual_close_event_cancels_until_verified_copy_and_retry() {
+        let (fixture, mut ui) = fixture();
+        std::fs::write(fixture.0.join("secondary"), b"invalid").unwrap();
+        let ctx = egui::Context::default();
+        close_request(&ctx, &mut ui);
         assert!(ui.closing_for_backup);
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ui.backup_close_prompt {
-            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
-            assert!(std::time::Instant::now()<deadline);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(ui.automatic_backup(ctx));
+            });
+            assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!ui.close_without_backup);
         std::fs::remove_file(fixture.0.join("secondary")).unwrap();
-        for _ in 0..4 {let _=ctx.run(egui::RawInput::default(),|ctx|{ui.automatic_backup(ctx);});}
-        let pos=ACTION_RECTS.with(|r|r.borrow().get("Retry backup").unwrap().center());
-        for pressed in [true,false]{
-            let input=egui::RawInput{events:vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}],..Default::default()};
-            let _=ctx.run(input,|ctx|{ui.automatic_backup(ctx);});
+        for _ in 0..4 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                ui.automatic_backup(ctx);
+            });
         }
-        assert!(!ui.backup_close_prompt,"Retry control did not activate");
-        while !ui.close_without_backup{
-            let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(ui.automatic_backup(ctx));});
-            assert!(std::time::Instant::now()<deadline);
+        let pos = ACTION_RECTS.with(|r| r.borrow().get("Retry backup").unwrap().center());
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                ui.automatic_backup(ctx);
+            });
+        }
+        assert!(!ui.backup_close_prompt, "Retry control did not activate");
+        while !ui.close_without_backup {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(ui.automatic_backup(ctx));
+            });
+            assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(ui.backup_job.is_none());
@@ -2580,30 +3550,62 @@ mod background_backup_tests {
     }
 
     #[test]
-    fn manual_copy_restore_and_startup_with_periodic_disabled(){
-        let (fixture,mut ui)=fixture();
-        let app=ui.app.as_ref().unwrap();
-        app.add_person(Some("Synthetic"),None,Sex::Unknown,None).unwrap();
-        let source=app.config.database_path.clone();
-        let copy=fixture.0.join("copy.db");
-        let restored=fixture.0.join("restored.db");
-        ui.start_backup_job(BackupWork::Copy{source,destination:copy.clone()}).unwrap();
+    fn manual_copy_restore_and_startup_with_periodic_disabled() {
+        let (fixture, mut ui) = fixture();
+        let app = ui.app.as_ref().unwrap();
+        app.add_person(Some("Synthetic"), None, Sex::Unknown, None)
+            .unwrap();
+        let source = app.config.database_path.clone();
+        let copy = fixture.0.join("copy.db");
+        let restored = fixture.0.join("restored.db");
+        ui.start_backup_job(BackupWork::Copy {
+            source,
+            destination: copy.clone(),
+        })
+        .unwrap();
         complete(&mut ui).unwrap();
-        ui.start_backup_job(BackupWork::Restore{source:copy.clone(),destination:restored.clone()}).unwrap();
+        ui.start_backup_job(BackupWork::Restore {
+            source: copy.clone(),
+            destination: restored.clone(),
+        })
+        .unwrap();
         complete(&mut ui).unwrap();
-        let cfg=Config{database_path:restored.clone(),backup_on_open:false,..Default::default()};
-        assert_eq!(Application::open_desktop(cfg).unwrap().list_people().unwrap().len(),1);
-        let original=std::fs::read(&copy).unwrap();
-        ui.start_backup_job(BackupWork::Restore{source:restored,destination:copy.clone()}).unwrap();
+        let cfg = Config {
+            database_path: restored.clone(),
+            backup_on_open: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            Application::open_desktop(cfg)
+                .unwrap()
+                .list_people()
+                .unwrap()
+                .len(),
+            1
+        );
+        let original = std::fs::read(&copy).unwrap();
+        ui.start_backup_job(BackupWork::Restore {
+            source: restored,
+            destination: copy.clone(),
+        })
+        .unwrap();
         assert!(complete(&mut ui).is_err());
-        assert_eq!(std::fs::read(&copy).unwrap(),original);
-        ui.backup_on_open_pending=true;
-        let ctx=egui::Context::default();
-        let _=ctx.run(egui::RawInput::default(),|ctx|{assert!(!ui.automatic_backup(ctx));});
+        assert_eq!(std::fs::read(&copy).unwrap(), original);
+        ui.backup_on_open_pending = true;
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(!ui.automatic_backup(ctx));
+        });
         assert!(ui.backup_job.is_some());
         complete(&mut ui).unwrap();
         assert!(ui.backup_error.is_none());
-        assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_none());
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .prepare_backup(false)
+            .unwrap()
+            .is_none());
     }
 }
 
@@ -2611,62 +3613,127 @@ mod background_backup_tests {
 mod gedcom_pointer_tests {
     use super::*;
 
-    fn frame(ctx:&egui::Context,app:&mut KinforgeApp,events:Vec<egui::Event>) {
-        let input=egui::RawInput {
-            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),
-            events,..Default::default()
+    fn frame(ctx: &egui::Context, app: &mut KinforgeApp, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 900.0),
+            )),
+            events,
+            ..Default::default()
         };
-        let _=ctx.run(input,|ctx|app.tab_import_export(ctx));
+        let _ = ctx.run(input, |ctx| app.tab_import_export(ctx));
     }
-    fn click(ctx:&egui::Context,app:&mut KinforgeApp,label:&str) {
-        for _ in 0..4 {frame(ctx,app,vec![]);}
-        let pos=ACTION_RECTS.with(|rects|rects.borrow().get(label).expect("visible GEDCOM action").center());
-        frame(ctx,app,vec![egui::Event::PointerMoved(pos)]);
-        frame(ctx,app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
-            pos,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}]);
-        frame(ctx,app,vec![egui::Event::PointerButton{
-            pos,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}]);
+    fn click(ctx: &egui::Context, app: &mut KinforgeApp, label: &str) {
+        for _ in 0..4 {
+            frame(ctx, app, vec![]);
+        }
+        let pos = ACTION_RECTS.with(|rects| {
+            rects
+                .borrow()
+                .get(label)
+                .expect("visible GEDCOM action")
+                .center()
+        });
+        frame(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        frame(
+            ctx,
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        frame(
+            ctx,
+            app,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
     }
 
     #[test]
     fn desktop_gedcom_controls_import_export_and_handle_failure() {
-        let dir=std::env::temp_dir().join(format!("kf-desktop-exchange-{}",PersonId::new()));
+        let dir = std::env::temp_dir().join(format!("kf-desktop-exchange-{}", PersonId::new()));
         std::fs::create_dir(&dir).unwrap();
         struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-        let _cleanup=Cleanup(dir.clone());
-        let source=dir.join("fixture.ged");
-        let invalid=dir.join("truncated.ged");
-        let output=dir.join("export.ged");
-        std::fs::write(&source,concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n",
-            "1 BIRT\n2 DATE @#DJULIAN@ 10 DEC 1837\n1 OCCU Weaver\n",
-            "1 EVEN\n2 TYPE Birth\n0 TRLR\n")).unwrap();
-        std::fs::write(&invalid,"0 HEAD\n0 @I2@ INDI\n1 NAME Invalid /Record/\n").unwrap();
-        let mut ui=KinforgeApp::new();
-        ui.app=Some(Application::open_in_memory().unwrap());
-        let ctx=egui::Context::default();
-        ui.import_path_str=source.to_string_lossy().into_owned();
-        click(&ctx,&mut ui,"  Import GEDCOM  ");
-        assert!(ui.ie_status.starts_with("Imported:"),"{}",ui.ie_status);
-        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(),1);
-        let events=ui.app.as_ref().unwrap().database().list_all_events().unwrap();
-        assert_eq!(events.len(),3);
-        assert!(events.iter().any(|e|e.event_type==EventType::Other("Birth".into())));
-        assert!(events.iter().any(|e|e.date==Some(EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into()))));
-        ui.import_path_str=invalid.to_string_lossy().into_owned();
-        click(&ctx,&mut ui,"  Import GEDCOM  ");
-        assert!(ui.ie_status.starts_with("Import error:"),"{}",ui.ie_status);
-        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(),1);
-        ui.export_path_str=output.to_string_lossy().into_owned();
-        click(&ctx,&mut ui,"  Export GEDCOM  ");
-        assert!(ui.ie_status.starts_with("Exported GEDCOM"),"{}",ui.ie_status);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let source = dir.join("fixture.ged");
+        let invalid = dir.join("truncated.ged");
+        let output = dir.join("export.ged");
+        std::fs::write(
+            &source,
+            concat!(
+                "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n",
+                "1 BIRT\n2 DATE @#DJULIAN@ 10 DEC 1837\n1 OCCU Weaver\n",
+                "1 EVEN\n2 TYPE Birth\n0 TRLR\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(&invalid, "0 HEAD\n0 @I2@ INDI\n1 NAME Invalid /Record/\n").unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(Application::open_in_memory().unwrap());
+        let ctx = egui::Context::default();
+        ui.import_path_str = source.to_string_lossy().into_owned();
+        click(&ctx, &mut ui, "  Import GEDCOM  ");
+        assert!(ui.ie_status.starts_with("Imported:"), "{}", ui.ie_status);
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
+        let events = ui
+            .app
+            .as_ref()
+            .unwrap()
+            .database()
+            .list_all_events()
+            .unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == EventType::Other("Birth".into())));
+        assert!(events
+            .iter()
+            .any(|e| e.date == Some(EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into()))));
+        ui.import_path_str = invalid.to_string_lossy().into_owned();
+        click(&ctx, &mut ui, "  Import GEDCOM  ");
+        assert!(
+            ui.ie_status.starts_with("Import error:"),
+            "{}",
+            ui.ie_status
+        );
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
+        ui.export_path_str = output.to_string_lossy().into_owned();
+        click(&ctx, &mut ui, "  Export GEDCOM  ");
+        assert!(
+            ui.ie_status.starts_with("Exported GEDCOM"),
+            "{}",
+            ui.ie_status
+        );
         assert!(ui.ie_status.contains("not a native backup"));
-        let original=std::fs::read(&output).unwrap();
-        let restored=Application::open_in_memory().unwrap();
-        restored.import_gedcom(std::str::from_utf8(&original).unwrap()).unwrap();
-        assert_eq!(restored.database().list_all_events().unwrap().len(),3);
-        click(&ctx,&mut ui,"  Export GEDCOM  ");
-        assert!(ui.ie_status.starts_with("Export error:"),"{}",ui.ie_status);
-        assert_eq!(std::fs::read(&output).unwrap(),original);
+        let original = std::fs::read(&output).unwrap();
+        let restored = Application::open_in_memory().unwrap();
+        restored
+            .import_gedcom(std::str::from_utf8(&original).unwrap())
+            .unwrap();
+        assert_eq!(restored.database().list_all_events().unwrap().len(), 3);
+        click(&ctx, &mut ui, "  Export GEDCOM  ");
+        assert!(
+            ui.ie_status.starts_with("Export error:"),
+            "{}",
+            ui.ie_status
+        );
+        assert_eq!(std::fs::read(&output).unwrap(), original);
     }
 }

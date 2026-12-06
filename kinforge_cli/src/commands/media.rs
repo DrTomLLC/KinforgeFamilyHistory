@@ -18,7 +18,10 @@ pub enum MediaCommands {
         source: Option<String>,
     },
     /// Extract a verified original to a new file; never overwrite.
-    Extract { id: String, output: std::path::PathBuf },
+    Extract {
+        id: String,
+        output: std::path::PathBuf,
+    },
     /// List the checksum and size of preserved original files.
     Originals,
     /// Add a new media record
@@ -107,12 +110,28 @@ pub enum MediaCommands {
 
 pub fn handle(cmd: MediaCommands, app: &Application) -> Result<()> {
     match cmd {
-        MediaCommands::Preserve { file, title, media_type, source } => {
-            let link = source.map(|id| app.resolve_source_id(&id).map(|id| (MediaEntityType::Source, id.as_str()))).transpose()?;
+        MediaCommands::Preserve {
+            file,
+            title,
+            media_type,
+            source,
+        } => {
+            let link = source
+                .map(|id| {
+                    app.resolve_source_id(&id)
+                        .map(|id| (MediaEntityType::Source, id.as_str()))
+                })
+                .transpose()?;
             let media = app.import_original(&title, media_type.parse()?, &file, link)?;
-            let info = app.list_original_info()?.into_iter().find(|v| v.media_id == media.id)
+            let info = app
+                .list_original_info()?
+                .into_iter()
+                .find(|v| v.media_id == media.id)
                 .ok_or_else(|| anyhow::anyhow!("Original not found after import"))?;
-            println!("Preserved {} ({}) — {} bytes, SHA-256 {}", media.title, media.id, info.size_bytes, info.sha256);
+            println!(
+                "Preserved {} ({}) — {} bytes, SHA-256 {}",
+                media.title, media.id, info.size_bytes, info.sha256
+            );
         }
         MediaCommands::Extract { id, output } => {
             app.extract_original(&app.resolve_media_id(&id)?, &output)?;
@@ -120,7 +139,10 @@ pub fn handle(cmd: MediaCommands, app: &Application) -> Result<()> {
         }
         MediaCommands::Originals => {
             for info in app.list_original_info()? {
-                println!("{} | {} | {} bytes | {}", info.media_id, info.filename, info.size_bytes, info.sha256);
+                println!(
+                    "{} | {} | {} bytes | {}",
+                    info.media_id, info.filename, info.size_bytes, info.sha256
+                );
             }
         }
         MediaCommands::Add {
@@ -223,11 +245,7 @@ pub fn handle(cmd: MediaCommands, app: &Application) -> Result<()> {
                 m.date = Some(dt);
             }
             let updated = app.update_media(m)?;
-            println!(
-                "{} {}",
-                "Updated media".green(),
-                updated.title.bold()
-            );
+            println!("{} {}", "Updated media".green(), updated.title.bold());
         }
 
         MediaCommands::Delete { id } => {
@@ -309,4 +327,3 @@ fn print_media(m: &kinforge_core::models::Media) {
         println!("  {} {}", "Desc:".cyan(), desc);
     }
 }
-

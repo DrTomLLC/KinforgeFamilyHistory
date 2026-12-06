@@ -54,7 +54,8 @@ pub enum ExportCommands {
 pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
     match cmd {
         ExportCommands::Gedcom { output } => {
-            let coverage = export_gedcom_file_report(app.database(), std::path::Path::new(&output))?;
+            let coverage =
+                export_gedcom_file_report(app.database(), std::path::Path::new(&output))?;
             eprintln!("{coverage}");
             println!(
                 "{} {}",
@@ -72,7 +73,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
         }
         ExportCommands::Csv { output } => {
             let people = app.list_people()?;
-            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)?;
             let mut writer = BufWriter::new(file);
 
             writeln!(writer, "id,given,surname,sex,birth_year,death_year")?;
@@ -146,7 +150,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::EventsCsv { output } => {
             let people = app.list_people()?;
-            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)?;
             let mut writer = BufWriter::new(file);
             writeln!(writer, "person_id,person_name,event_type,date,place")?;
 
@@ -164,11 +171,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                 let name = p.display_name();
                 let events = app.list_events_for_person(&p.id).unwrap_or_default();
                 for ev in &events {
-                    let date_str = ev
-                        .date
-                        .as_ref()
-                        .map(|d| d.to_string())
-                        .unwrap_or_default();
+                    let date_str = ev.date.as_ref().map(|d| d.to_string()).unwrap_or_default();
                     let place_str = ev
                         .place_id
                         .as_ref()
@@ -198,7 +201,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::SourcesCsv { output } => {
             let sources = app.list_sources()?;
-            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)?;
             let mut writer = BufWriter::new(file);
             writeln!(writer, "id,title,author,year,citation_count")?;
             let escape = |s: &str| -> String {
@@ -209,8 +215,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                 }
             };
             for s in &sources {
-                let citation_count = app.list_citations_for_source(&s.id)
-                    .map(|v| v.len()).unwrap_or(0);
+                let citation_count = app
+                    .list_citations_for_source(&s.id)
+                    .map(|v| v.len())
+                    .unwrap_or(0);
                 writeln!(
                     writer,
                     "{},{},{},{},{}",
@@ -232,7 +240,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::Html { output } => {
             let html = html_export(app.database())?;
-            kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| { f.write_all(html.as_bytes())?; Ok(()) })?;
+            kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| {
+                f.write_all(html.as_bytes())?;
+                Ok(())
+            })?;
             let people = app.list_people()?;
             println!(
                 "{} {} {}",
@@ -245,7 +256,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
         ExportCommands::Markdown { output } => {
             let mut people = app.list_people()?;
             people.sort_by_key(|a| a.display_name());
-            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)?;
             let mut w = BufWriter::new(file);
 
             writeln!(w, "# Family History Register")?;
@@ -301,12 +315,21 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                     writeln!(w)?;
                     for ev in &events {
                         let date_s = ev.date.as_ref().map(|d| d.to_string()).unwrap_or_default();
-                        let place_s = ev.place_id.as_ref()
+                        let place_s = ev
+                            .place_id
+                            .as_ref()
                             .and_then(|pid| app.get_place(pid).ok())
                             .map(|pl| format!(", {}", pl.name))
                             .unwrap_or_default();
-                        writeln!(w, "- **{}**{}{}", ev.event_type,
-                            if date_s.is_empty() { String::new() } else { format!(": {}", date_s) },
+                        writeln!(
+                            w,
+                            "- **{}**{}{}",
+                            ev.event_type,
+                            if date_s.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {}", date_s)
+                            },
                             place_s
                         )?;
                     }
@@ -319,8 +342,13 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                     writeln!(w)?;
                     for rel in &rels {
                         let is_p1 = rel.person1_id == p.id;
-                        let other_id = if is_p1 { &rel.person2_id } else { &rel.person1_id };
-                        let other_name = app.get_person(other_id)
+                        let other_id = if is_p1 {
+                            &rel.person2_id
+                        } else {
+                            &rel.person1_id
+                        };
+                        let other_name = app
+                            .get_person(other_id)
                             .map(|op| op.display_name())
                             .unwrap_or_else(|_| other_id.to_string());
                         let label = match (&rel.rel_type, is_p1) {
@@ -376,7 +404,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                 "{{\n  \"type\": \"FeatureCollection\",\n  \"features\": [\n{}\n  ]\n}}\n",
                 features.join(",\n")
             );
-            kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| { f.write_all(geojson.as_bytes())?; Ok(()) })?;
+            kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| {
+                f.write_all(geojson.as_bytes())?;
+                Ok(())
+            })?;
             println!(
                 "{} {} {}",
                 "Exported GeoJSON \u{2192}".green().bold(),

@@ -80,7 +80,10 @@ fn add_event_with_date_and_place() {
         Some(EventDate::Exact(d)) => assert_eq!(*d, NaiveDate::from_ymd_opt(1900, 1, 1).unwrap()),
         _ => panic!("wrong date kind"),
     }
-    let place = a.database().get_place(fetched.place_id.as_ref().unwrap()).unwrap();
+    let place = a
+        .database()
+        .get_place(fetched.place_id.as_ref().unwrap())
+        .unwrap();
     assert_eq!(place.name, "Boston, MA");
 }
 
@@ -456,9 +459,7 @@ fn update_name_out_of_bounds_errors() {
     let p = a
         .add_person(Some("Jane"), Some("Doe"), Sex::Female, None)
         .unwrap();
-    assert!(a
-        .update_name_on_person(&p.id, 5, None, None, None)
-        .is_err());
+    assert!(a.update_name_on_person(&p.id, 5, None, None, None).is_err());
 }
 
 #[test]
@@ -550,7 +551,9 @@ fn merge_person_combines_names_and_events() {
     a.add_event(
         source.id.clone(),
         EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1880, 3, 1).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1880, 3, 1).unwrap(),
+        )),
         None,
         None,
     )
@@ -589,7 +592,9 @@ fn merge_person_reassigns_relationships() {
     a.add_parent(child.id.clone(), source_parent.id.clone(), None)
         .unwrap();
 
-    let merged = a.merge_person(&source_parent.id, &target_parent.id).unwrap();
+    let merged = a
+        .merge_person(&source_parent.id, &target_parent.id)
+        .unwrap();
 
     // The child should now be linked to target_parent
     let rels = a.list_relationships_for_person(&merged.id).unwrap();
@@ -604,9 +609,7 @@ fn merge_person_reassigns_relationships() {
 #[test]
 fn merge_person_self_rejected() {
     let a = app();
-    let p = a
-        .add_person(Some("John"), None, Sex::Male, None)
-        .unwrap();
+    let p = a.add_person(Some("John"), None, Sex::Male, None).unwrap();
     assert!(a.merge_person(&p.id, &p.id).is_err());
 }
 
@@ -670,7 +673,9 @@ fn check_integrity_birth_after_death() {
     a.add_event(
         p.id.clone(),
         EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1950, 1, 1).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1950, 1, 1).unwrap(),
+        )),
         None,
         None,
     )
@@ -678,7 +683,9 @@ fn check_integrity_birth_after_death() {
     a.add_event(
         p.id.clone(),
         EventType::Death,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1940, 6, 15).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1940, 6, 15).unwrap(),
+        )),
         None,
         None,
     )
@@ -686,7 +693,9 @@ fn check_integrity_birth_after_death() {
     let issues = a.check_integrity().unwrap();
     let errors: Vec<_> = issues
         .iter()
-        .filter(|i| i.severity == "error" && i.message.contains("birth") || i.message.contains("Birth"))
+        .filter(|i| {
+            i.severity == "error" && i.message.contains("birth") || i.message.contains("Birth")
+        })
         .collect();
     assert!(!errors.is_empty(), "expected birth-after-death error");
 }
@@ -714,7 +723,9 @@ fn event_query_year_range() {
     a.add_event(
         p.id.clone(),
         EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1800, 3, 1).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1800, 3, 1).unwrap(),
+        )),
         None,
         None,
     )
@@ -722,7 +733,9 @@ fn event_query_year_range() {
     a.add_event(
         p.id.clone(),
         EventType::Death,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1870, 11, 20).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1870, 11, 20).unwrap(),
+        )),
         None,
         None,
     )
@@ -730,7 +743,9 @@ fn event_query_year_range() {
     a.add_event(
         p.id.clone(),
         EventType::Marriage,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1900, 5, 10).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1900, 5, 10).unwrap(),
+        )),
         None,
         None,
     )
@@ -756,8 +771,12 @@ fn sources_report_renders() {
     let ev = a
         .add_event(p.id.clone(), EventType::Birth, None, None, None)
         .unwrap();
-    let s1 = a.add_source("Used Source", None, None, None, None, None).unwrap();
-    let s2 = a.add_source("Orphan Source", None, None, None, None, None).unwrap();
+    let s1 = a
+        .add_source("Used Source", None, None, None, None, None)
+        .unwrap();
+    let s2 = a
+        .add_source("Orphan Source", None, None, None, None, None)
+        .unwrap();
     a.add_citation(
         s1.id.clone(),
         ev.id.clone(),
@@ -781,7 +800,14 @@ fn media_crud_roundtrip() {
     use kinforge_core::models::MediaType;
     let a = app();
     let m = a
-        .add_media("Portrait 1880", MediaType::Photo, Some("/photos/p.jpg"), None, Some("A sepia portrait"), Some("1880"))
+        .add_media(
+            "Portrait 1880",
+            MediaType::Photo,
+            Some("/photos/p.jpg"),
+            None,
+            Some("A sepia portrait"),
+            Some("1880"),
+        )
         .unwrap();
     assert_eq!(m.title, "Portrait 1880");
     assert_eq!(m.media_type, MediaType::Photo);
@@ -801,10 +827,16 @@ fn media_crud_roundtrip() {
 fn media_attach_and_list_for_person() {
     use kinforge_core::models::{MediaEntityType, MediaType};
     let a = app();
-    let p = a.add_person(Some("Alice"), None, Sex::Female, None).unwrap();
-    let m = a.add_media("Wedding Photo", MediaType::Photo, None, None, None, None).unwrap();
+    let p = a
+        .add_person(Some("Alice"), None, Sex::Female, None)
+        .unwrap();
+    let m = a
+        .add_media("Wedding Photo", MediaType::Photo, None, None, None, None)
+        .unwrap();
 
-    let link = a.attach_media(&m.id, MediaEntityType::Person, &p.id.as_str()).unwrap();
+    let link = a
+        .attach_media(&m.id, MediaEntityType::Person, &p.id.as_str())
+        .unwrap();
     let media_list = a.list_media_for_person(&p.id).unwrap();
     assert_eq!(media_list.len(), 1);
     assert_eq!(media_list[0].id, m.id);
@@ -820,9 +852,14 @@ fn media_attach_to_event() {
     use kinforge_core::models::{MediaEntityType, MediaType};
     let a = app();
     let p = a.add_person(Some("Bob"), None, Sex::Male, None).unwrap();
-    let ev = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
-    let m = a.add_media("Birth Record", MediaType::Document, None, None, None, None).unwrap();
-    a.attach_media(&m.id, MediaEntityType::Event, &ev.id.as_str()).unwrap();
+    let ev = a
+        .add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    let m = a
+        .add_media("Birth Record", MediaType::Document, None, None, None, None)
+        .unwrap();
+    a.attach_media(&m.id, MediaEntityType::Event, &ev.id.as_str())
+        .unwrap();
     let media = a.list_media_for_event(&ev.id).unwrap();
     assert_eq!(media.len(), 1);
 }
@@ -839,13 +876,15 @@ fn new_relationship_types_roundtrip() {
         adopter.id.clone(),
         child.id.clone(),
         None,
-    ).unwrap();
+    )
+    .unwrap();
     a.add_relationship(
         RelationshipType::Godparent,
         godfather.id.clone(),
         child.id.clone(),
         None,
-    ).unwrap();
+    )
+    .unwrap();
 
     let rels = a.list_relationships_for_person(&child.id).unwrap();
     assert_eq!(rels.len(), 2);
@@ -857,35 +896,48 @@ fn new_relationship_types_roundtrip() {
 #[test]
 fn check_integrity_detects_duplicate_people() {
     let a = app();
-    a.add_person(Some("John"), Some("Smith"), Sex::Male, None).unwrap();
-    a.add_person(Some("John"), Some("Smith"), Sex::Male, None).unwrap();
+    a.add_person(Some("John"), Some("Smith"), Sex::Male, None)
+        .unwrap();
+    a.add_person(Some("John"), Some("Smith"), Sex::Male, None)
+        .unwrap();
     let issues = a.check_integrity().unwrap();
     let dupe_warnings: Vec<_> = issues
         .iter()
         .filter(|i| i.message.contains("duplicate") || i.message.contains("share the name"))
         .collect();
-    assert!(!dupe_warnings.is_empty(), "expected duplicate person warning");
+    assert!(
+        !dupe_warnings.is_empty(),
+        "expected duplicate person warning"
+    );
 }
 
 #[test]
 fn narrative_report_renders() {
     use kinforge_reports::narrative_report;
     let a = app();
-    let p = a.add_person(Some("Thomas"), Some("Edison"), Sex::Male, None).unwrap();
+    let p = a
+        .add_person(Some("Thomas"), Some("Edison"), Sex::Male, None)
+        .unwrap();
     a.add_event(
         p.id.clone(),
         EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1847, 2, 11).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1847, 2, 11).unwrap(),
+        )),
         None,
         None,
-    ).unwrap();
+    )
+    .unwrap();
     a.add_event(
         p.id.clone(),
         EventType::Death,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1931, 10, 18).unwrap())),
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1931, 10, 18).unwrap(),
+        )),
         None,
         None,
-    ).unwrap();
+    )
+    .unwrap();
 
     let report = narrative_report(a.database(), &p.id).unwrap();
     assert!(report.contains("Thomas Edison"));
@@ -965,11 +1017,18 @@ fn relationship_path_direct() {
 fn relationship_path_multi_hop() {
     // Grandparent → Parent → Child  (2 hops)
     let a = app();
-    let gp = a.add_person(Some("Grandpa"), None, Sex::Male, None).unwrap();
-    let par = a.add_person(Some("Parent"), None, Sex::Unknown, None).unwrap();
-    let child = a.add_person(Some("Child"), None, Sex::Unknown, None).unwrap();
+    let gp = a
+        .add_person(Some("Grandpa"), None, Sex::Male, None)
+        .unwrap();
+    let par = a
+        .add_person(Some("Parent"), None, Sex::Unknown, None)
+        .unwrap();
+    let child = a
+        .add_person(Some("Child"), None, Sex::Unknown, None)
+        .unwrap();
     a.add_parent(par.id.clone(), gp.id.clone(), None).unwrap();
-    a.add_parent(child.id.clone(), par.id.clone(), None).unwrap();
+    a.add_parent(child.id.clone(), par.id.clone(), None)
+        .unwrap();
 
     let path = a
         .find_relationship_path(&gp.id, &child.id)
@@ -982,8 +1041,12 @@ fn relationship_path_multi_hop() {
 #[test]
 fn relationship_path_no_connection() {
     let a = app();
-    let p1 = a.add_person(Some("Island"), Some("A"), Sex::Unknown, None).unwrap();
-    let p2 = a.add_person(Some("Island"), Some("B"), Sex::Unknown, None).unwrap();
+    let p1 = a
+        .add_person(Some("Island"), Some("A"), Sex::Unknown, None)
+        .unwrap();
+    let p2 = a
+        .add_person(Some("Island"), Some("B"), Sex::Unknown, None)
+        .unwrap();
     let result = a.find_relationship_path(&p1.id, &p2.id).unwrap();
     assert!(result.is_none());
 }
@@ -991,7 +1054,9 @@ fn relationship_path_no_connection() {
 #[test]
 fn relationship_path_same_person() {
     let a = app();
-    let p = a.add_person(Some("Solo"), None, Sex::Unknown, None).unwrap();
+    let p = a
+        .add_person(Some("Solo"), None, Sex::Unknown, None)
+        .unwrap();
     let path = a.find_relationship_path(&p.id, &p.id).unwrap().unwrap();
     assert_eq!(path.steps.len(), 1);
 }
@@ -1027,7 +1092,9 @@ fn html_export_renders() {
 #[test]
 fn task_add_and_get() {
     let a = app();
-    let t = a.add_task("Find baptism record", None, TaskPriority::High, None).unwrap();
+    let t = a
+        .add_task("Find baptism record", None, TaskPriority::High, None)
+        .unwrap();
     assert_eq!(t.description, "Find baptism record");
     assert_eq!(t.priority, TaskPriority::High);
     assert_eq!(t.status, TaskStatus::Pending);
@@ -1041,8 +1108,10 @@ fn task_add_and_get() {
 fn task_list_and_filter() {
     let a = app();
     a.add_task("Task A", None, TaskPriority::Low, None).unwrap();
-    a.add_task("Task B", None, TaskPriority::High, None).unwrap();
-    a.add_task("Task C", None, TaskPriority::Medium, None).unwrap();
+    a.add_task("Task B", None, TaskPriority::High, None)
+        .unwrap();
+    a.add_task("Task C", None, TaskPriority::Medium, None)
+        .unwrap();
 
     let all = a.list_tasks().unwrap();
     assert_eq!(all.len(), 3);
@@ -1051,7 +1120,9 @@ fn task_list_and_filter() {
 #[test]
 fn task_complete() {
     let a = app();
-    let t = a.add_task("Verify marriage date", None, TaskPriority::Medium, None).unwrap();
+    let t = a
+        .add_task("Verify marriage date", None, TaskPriority::Medium, None)
+        .unwrap();
     let done = a.complete_task(&t.id).unwrap();
     assert_eq!(done.status, TaskStatus::Done);
 }
@@ -1059,7 +1130,9 @@ fn task_complete() {
 #[test]
 fn task_update() {
     let a = app();
-    let mut t = a.add_task("Initial description", None, TaskPriority::Low, None).unwrap();
+    let mut t = a
+        .add_task("Initial description", None, TaskPriority::Low, None)
+        .unwrap();
     t.description = "Updated description".to_string();
     t.priority = TaskPriority::High;
     t.touch();
@@ -1071,8 +1144,17 @@ fn task_update() {
 #[test]
 fn task_link_to_person() {
     let a = app();
-    let p = a.add_person(Some("Jane"), Some("Doe"), Sex::Female, None).unwrap();
-    let t = a.add_task("Find Jane's birth record", Some(p.id.clone()), TaskPriority::High, None).unwrap();
+    let p = a
+        .add_person(Some("Jane"), Some("Doe"), Sex::Female, None)
+        .unwrap();
+    let t = a
+        .add_task(
+            "Find Jane's birth record",
+            Some(p.id.clone()),
+            TaskPriority::High,
+            None,
+        )
+        .unwrap();
     assert_eq!(t.person_id, Some(p.id.clone()));
 
     let tasks_for_person = a.list_tasks_for_person(&p.id).unwrap();
@@ -1083,7 +1165,9 @@ fn task_link_to_person() {
 #[test]
 fn task_delete() {
     let a = app();
-    let t = a.add_task("Temporary task", None, TaskPriority::Low, None).unwrap();
+    let t = a
+        .add_task("Temporary task", None, TaskPriority::Low, None)
+        .unwrap();
     assert!(a.get_task(&t.id).is_ok());
     a.delete_task(&t.id).unwrap();
     assert!(a.get_task(&t.id).is_err());
@@ -1092,7 +1176,9 @@ fn task_delete() {
 #[test]
 fn task_resolve_by_prefix() {
     let a = app();
-    let t = a.add_task("Prefix lookup test", None, TaskPriority::Medium, None).unwrap();
+    let t = a
+        .add_task("Prefix lookup test", None, TaskPriority::Medium, None)
+        .unwrap();
     let prefix = &t.id.to_string()[..8];
     let resolved = a.resolve_task_id(prefix).unwrap();
     assert_eq!(resolved, t.id);
@@ -1101,9 +1187,12 @@ fn task_resolve_by_prefix() {
 #[test]
 fn task_priority_ordering() {
     let a = app();
-    a.add_task("Low task", None, TaskPriority::Low, None).unwrap();
-    a.add_task("High task", None, TaskPriority::High, None).unwrap();
-    a.add_task("Med task", None, TaskPriority::Medium, None).unwrap();
+    a.add_task("Low task", None, TaskPriority::Low, None)
+        .unwrap();
+    a.add_task("High task", None, TaskPriority::High, None)
+        .unwrap();
+    a.add_task("Med task", None, TaskPriority::Medium, None)
+        .unwrap();
 
     let tasks = a.list_tasks().unwrap();
     // High should come first (sorted by priority desc within same status)
@@ -1123,17 +1212,23 @@ fn backup_retention_is_isolated_and_restore_is_non_destructive() {
     use std::fs;
     struct Temp(std::path::PathBuf);
     impl Drop for Temp {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
     let dir = Temp(std::env::temp_dir().join(format!("kf-app-test-{}", PersonId::new())));
     fs::create_dir(&dir.0).unwrap();
     let config = |name: &str| Config {
-        database_path: dir.0.join(name), backup_on_open: false, max_backups: 1,
+        database_path: dir.0.join(name),
+        backup_on_open: false,
+        max_backups: 1,
         ..Config::default()
     };
     let first = Application::open(config("family.db")).unwrap();
     let second = Application::open(config("other.db")).unwrap();
-    let p = first.add_person(Some("Test"), Some("Family"), Sex::Unknown, None).unwrap();
+    let p = first
+        .add_person(Some("Test"), Some("Family"), Sex::Unknown, None)
+        .unwrap();
     let old = first.backup_now().unwrap();
     let other = second.backup_now().unwrap();
     let legacy = dir.0.join("backups").join("legacy.db");
@@ -1160,15 +1255,21 @@ fn failed_startup_backup_prevents_open() {
     use std::fs;
     struct Temp(std::path::PathBuf);
     impl Drop for Temp {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
     let dir = Temp(std::env::temp_dir().join(format!("kf-app-fail-{}", PersonId::new())));
     fs::create_dir(&dir.0).unwrap();
     let mut config = Config {
-        database_path: dir.0.join("family.db"), backup_on_open: false, ..Config::default()
+        database_path: dir.0.join("family.db"),
+        backup_on_open: false,
+        ..Config::default()
     };
     let app = Application::open(config.clone()).unwrap();
-    let p = app.add_person(Some("Preserve"), None, Sex::Unknown, None).unwrap();
+    let p = app
+        .add_person(Some("Preserve"), None, Sex::Unknown, None)
+        .unwrap();
     drop(app);
     fs::write(dir.0.join("backups"), b"not a directory").unwrap();
     config.backup_on_open = true;
@@ -1182,13 +1283,16 @@ fn failed_startup_backup_prevents_open() {
 fn individual_report_includes_linked_tasks() {
     use kinforge_reports::individual_report;
     let a = app();
-    let p = a.add_person(Some("Helen"), Some("Troy"), Sex::Female, None).unwrap();
+    let p = a
+        .add_person(Some("Helen"), Some("Troy"), Sex::Female, None)
+        .unwrap();
     a.add_task(
         "Verify birth record for Helen Troy",
         Some(p.id.clone()),
         TaskPriority::High,
         None,
-    ).unwrap();
+    )
+    .unwrap();
     let report = individual_report(a.database(), &p.id).unwrap();
     assert!(report.contains("Helen Troy"));
     assert!(report.contains("Verify birth record"));
@@ -1197,14 +1301,20 @@ fn individual_report_includes_linked_tasks() {
 #[test]
 fn event_with_place_stores_and_retrieves() {
     let a = app();
-    let p = a.add_person(Some("Marco"), Some("Polo"), Sex::Male, None).unwrap();
-    let e = a.add_event(
-        p.id.clone(),
-        EventType::Residence,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1271, 1, 1).unwrap())),
-        Some("Venice, Italy"),
-        None,
-    ).unwrap();
+    let p = a
+        .add_person(Some("Marco"), Some("Polo"), Sex::Male, None)
+        .unwrap();
+    let e = a
+        .add_event(
+            p.id.clone(),
+            EventType::Residence,
+            Some(EventDate::Exact(
+                NaiveDate::from_ymd_opt(1271, 1, 1).unwrap(),
+            )),
+            Some("Venice, Italy"),
+            None,
+        )
+        .unwrap();
     let fetched = a.database().get_event(&e.id).unwrap();
     let pid = fetched.place_id.unwrap();
     let place = a.database().get_place(&pid).unwrap();
@@ -1214,16 +1324,24 @@ fn event_with_place_stores_and_retrieves() {
 #[test]
 fn source_delete_cascades_citations() {
     let a = app();
-    let p = a.add_person(Some("Grace"), None, Sex::Female, None).unwrap();
-    let ev = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
-    let src = a.add_source("Doomed Source", None, None, None, None, None).unwrap();
-    let cit = a.add_citation(
-        src.id.clone(),
-        ev.id.clone(),
-        None,
-        ConfidenceLevel::Primary,
-        None,
-    ).unwrap();
+    let p = a
+        .add_person(Some("Grace"), None, Sex::Female, None)
+        .unwrap();
+    let ev = a
+        .add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    let src = a
+        .add_source("Doomed Source", None, None, None, None, None)
+        .unwrap();
+    let cit = a
+        .add_citation(
+            src.id.clone(),
+            ev.id.clone(),
+            None,
+            ConfidenceLevel::Primary,
+            None,
+        )
+        .unwrap();
     a.delete_source(&src.id).unwrap();
     assert!(a.get_source(&src.id).is_err());
     assert!(a.database().get_citation(&cit.id).is_err());
@@ -1235,15 +1353,20 @@ fn source_delete_cascades_citations() {
 fn places_report_renders_with_event_counts() {
     use kinforge_reports::places_report;
     let a = app();
-    let p = a.add_person(Some("Nelson"), Some("Mandela"), Sex::Male, None).unwrap();
-    a.add_place("Johannesburg", Some(-26.2041), Some(28.0473), None).unwrap();
-    let ev = a.add_event(
-        p.id.clone(),
-        EventType::Birth,
-        None,
-        Some("Mvezo, Eastern Cape"),
-        None,
-    ).unwrap();
+    let p = a
+        .add_person(Some("Nelson"), Some("Mandela"), Sex::Male, None)
+        .unwrap();
+    a.add_place("Johannesburg", Some(-26.2041), Some(28.0473), None)
+        .unwrap();
+    let ev = a
+        .add_event(
+            p.id.clone(),
+            EventType::Birth,
+            None,
+            Some("Mvezo, Eastern Cape"),
+            None,
+        )
+        .unwrap();
     let report = places_report(a.database()).unwrap();
     assert!(report.contains("Mvezo, Eastern Cape"));
     assert!(report.contains("1 event"));
@@ -1255,7 +1378,9 @@ fn places_report_renders_with_event_counts() {
 #[test]
 fn source_delete_removes_from_list() {
     let a = app();
-    let s = a.add_source("Temp Source", None, None, None, None, None).unwrap();
+    let s = a
+        .add_source("Temp Source", None, None, None, None, None)
+        .unwrap();
     let sources = a.list_sources().unwrap();
     assert_eq!(sources.len(), 1);
     a.delete_source(&s.id).unwrap();
@@ -1268,9 +1393,12 @@ fn list_all_events_returns_all() {
     let a = app();
     let p1 = a.add_person(Some("Ann"), None, Sex::Female, None).unwrap();
     let p2 = a.add_person(Some("Bob"), None, Sex::Male, None).unwrap();
-    a.add_event(p1.id.clone(), EventType::Birth, None, None, None).unwrap();
-    a.add_event(p2.id.clone(), EventType::Birth, None, None, None).unwrap();
-    a.add_event(p2.id.clone(), EventType::Death, None, None, None).unwrap();
+    a.add_event(p1.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    a.add_event(p2.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    a.add_event(p2.id.clone(), EventType::Death, None, None, None)
+        .unwrap();
     let all = a.database().list_all_events().unwrap();
     assert_eq!(all.len(), 3);
 }
@@ -1278,20 +1406,27 @@ fn list_all_events_returns_all() {
 #[test]
 fn task_with_notes_roundtrip() {
     let a = app();
-    let t = a.add_task(
-        "Find emigration record",
-        None,
-        TaskPriority::Medium,
-        Some("Check New York passenger lists 1880–1910"),
-    ).unwrap();
+    let t = a
+        .add_task(
+            "Find emigration record",
+            None,
+            TaskPriority::Medium,
+            Some("Check New York passenger lists 1880–1910"),
+        )
+        .unwrap();
     let fetched = a.get_task(&t.id).unwrap();
-    assert_eq!(fetched.notes, Some("Check New York passenger lists 1880–1910".to_string()));
+    assert_eq!(
+        fetched.notes,
+        Some("Check New York passenger lists 1880–1910".to_string())
+    );
 }
 
 #[test]
 fn task_in_progress_status_roundtrip() {
     let a = app();
-    let mut t = a.add_task("Do the thing", None, TaskPriority::Medium, None).unwrap();
+    let mut t = a
+        .add_task("Do the thing", None, TaskPriority::Medium, None)
+        .unwrap();
     t.status = TaskStatus::InProgress;
     t.touch();
     let updated = a.update_task(t).unwrap();
@@ -1304,14 +1439,18 @@ fn task_in_progress_status_roundtrip() {
 fn event_place_linked_via_name_on_add() {
     // Adding an event with a place name should create a new Place record
     let a = app();
-    let p = a.add_person(Some("George"), Some("Washington"), Sex::Male, None).unwrap();
-    let ev = a.add_event(
-        p.id.clone(),
-        EventType::Birth,
-        None,
-        Some("Westmoreland County, Virginia"),
-        None,
-    ).unwrap();
+    let p = a
+        .add_person(Some("George"), Some("Washington"), Sex::Male, None)
+        .unwrap();
+    let ev = a
+        .add_event(
+            p.id.clone(),
+            EventType::Birth,
+            None,
+            Some("Westmoreland County, Virginia"),
+            None,
+        )
+        .unwrap();
     let place_id = ev.place_id.expect("place_id should be set");
     let place = a.database().get_place(&place_id).unwrap();
     assert_eq!(place.name, "Westmoreland County, Virginia");
@@ -1329,7 +1468,9 @@ fn event_place_linked_via_name_on_add() {
 #[test]
 fn task_edit_description_and_priority() {
     let a = app();
-    let t = a.add_task("Original desc", None, TaskPriority::Low, None).unwrap();
+    let t = a
+        .add_task("Original desc", None, TaskPriority::Low, None)
+        .unwrap();
     let mut updated = a.get_task(&t.id).unwrap();
     updated.description = "Updated desc".to_string();
     updated.priority = TaskPriority::High;
@@ -1345,16 +1486,26 @@ fn task_edit_description_and_priority() {
 #[test]
 fn list_tasks_filtered_by_status_in_progress() {
     let a = app();
-    let t1 = a.add_task("Pending task", None, TaskPriority::Low, None).unwrap();
-    let mut t2 = a.add_task("In-progress task", None, TaskPriority::Medium, None).unwrap();
+    let t1 = a
+        .add_task("Pending task", None, TaskPriority::Low, None)
+        .unwrap();
+    let mut t2 = a
+        .add_task("In-progress task", None, TaskPriority::Medium, None)
+        .unwrap();
     t2.status = TaskStatus::InProgress;
     t2.touch();
     a.update_task(t2.clone()).unwrap();
     let all = a.list_tasks().unwrap();
-    let in_progress: Vec<_> = all.iter().filter(|t| t.status == TaskStatus::InProgress).collect();
+    let in_progress: Vec<_> = all
+        .iter()
+        .filter(|t| t.status == TaskStatus::InProgress)
+        .collect();
     assert_eq!(in_progress.len(), 1);
     assert_eq!(in_progress[0].description, "In-progress task");
-    let pending: Vec<_> = all.iter().filter(|t| t.status == TaskStatus::Pending).collect();
+    let pending: Vec<_> = all
+        .iter()
+        .filter(|t| t.status == TaskStatus::Pending)
+        .collect();
     assert!(pending.iter().any(|t| t.id == t1.id));
 }
 
@@ -1362,12 +1513,18 @@ fn list_tasks_filtered_by_status_in_progress() {
 fn search_people_by_birth_year_range() {
     use kinforge_query::{EventQuery, PersonQuery};
     let a = app();
-    let p1 = a.add_person(Some("Early"), Some("Bird"), Sex::Male, None).unwrap();
-    let p2 = a.add_person(Some("Late"), Some("Arrival"), Sex::Female, None).unwrap();
+    let p1 = a
+        .add_person(Some("Early"), Some("Bird"), Sex::Male, None)
+        .unwrap();
+    let p2 = a
+        .add_person(Some("Late"), Some("Arrival"), Sex::Female, None)
+        .unwrap();
     let date1 = EventDate::Exact(NaiveDate::from_ymd_opt(1850, 1, 1).unwrap());
     let date2 = EventDate::Exact(NaiveDate::from_ymd_opt(1920, 6, 15).unwrap());
-    a.add_event(p1.id.clone(), EventType::Birth, Some(date1), None, None).unwrap();
-    a.add_event(p2.id.clone(), EventType::Birth, Some(date2), None, None).unwrap();
+    a.add_event(p1.id.clone(), EventType::Birth, Some(date1), None, None)
+        .unwrap();
+    a.add_event(p2.id.clone(), EventType::Birth, Some(date2), None, None)
+        .unwrap();
     // Query births from 1900 to 1950 — should only include p2
     let birth_events = EventQuery::new()
         .of_type(EventType::Birth)
@@ -1375,9 +1532,13 @@ fn search_people_by_birth_year_range() {
         .to_year(1950)
         .run(a.database())
         .unwrap();
-    let valid_ids: std::collections::HashSet<_> = birth_events.iter().map(|e| &e.person_id).collect();
+    let valid_ids: std::collections::HashSet<_> =
+        birth_events.iter().map(|e| &e.person_id).collect();
     let all_people = PersonQuery::new().run(a.database()).unwrap();
-    let matches: Vec<_> = all_people.iter().filter(|p| valid_ids.contains(&p.id)).collect();
+    let matches: Vec<_> = all_people
+        .iter()
+        .filter(|p| valid_ids.contains(&p.id))
+        .collect();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].id, p2.id);
 }
@@ -1385,14 +1546,18 @@ fn search_people_by_birth_year_range() {
 #[test]
 fn detail_event_place_name_via_app() {
     let a = app();
-    let p = a.add_person(Some("Clara"), Some("Barton"), Sex::Female, None).unwrap();
-    let ev = a.add_event(
-        p.id.clone(),
-        EventType::Birth,
-        None,
-        Some("Oxford, Massachusetts"),
-        None,
-    ).unwrap();
+    let p = a
+        .add_person(Some("Clara"), Some("Barton"), Sex::Female, None)
+        .unwrap();
+    let ev = a
+        .add_event(
+            p.id.clone(),
+            EventType::Birth,
+            None,
+            Some("Oxford, Massachusetts"),
+            None,
+        )
+        .unwrap();
     let events = a.list_events_for_person(&p.id).unwrap();
     assert_eq!(events.len(), 1);
     let place_id = events[0].place_id.as_ref().expect("place_id set");
@@ -1417,9 +1582,20 @@ fn places_report_shows_no_events_for_uncited_place() {
 #[test]
 fn add_relationship_between_two_people() {
     let a = app();
-    let p1 = a.add_person(Some("Alice"), Some("Smith"), Sex::Female, None).unwrap();
-    let p2 = a.add_person(Some("Bob"), Some("Smith"), Sex::Male, None).unwrap();
-    let rel = a.add_relationship(RelationshipType::Sibling, p1.id.clone(), p2.id.clone(), None).unwrap();
+    let p1 = a
+        .add_person(Some("Alice"), Some("Smith"), Sex::Female, None)
+        .unwrap();
+    let p2 = a
+        .add_person(Some("Bob"), Some("Smith"), Sex::Male, None)
+        .unwrap();
+    let rel = a
+        .add_relationship(
+            RelationshipType::Sibling,
+            p1.id.clone(),
+            p2.id.clone(),
+            None,
+        )
+        .unwrap();
     assert_eq!(rel.person1_id, p1.id);
     assert_eq!(rel.person2_id, p2.id);
     let rels = a.list_relationships_for_person(&p1.id).unwrap();
@@ -1431,9 +1607,12 @@ fn add_relationship_between_two_people() {
 fn summary_report_shows_counts_and_surnames() {
     use kinforge_reports::summary_report;
     let a = app();
-    a.add_person(Some("Alice"), Some("Doe"), Sex::Female, None).unwrap();
-    a.add_person(Some("Bob"), Some("Doe"), Sex::Male, None).unwrap();
-    a.add_person(Some("Carol"), Some("Smith"), Sex::Female, None).unwrap();
+    a.add_person(Some("Alice"), Some("Doe"), Sex::Female, None)
+        .unwrap();
+    a.add_person(Some("Bob"), Some("Doe"), Sex::Male, None)
+        .unwrap();
+    a.add_person(Some("Carol"), Some("Smith"), Sex::Female, None)
+        .unwrap();
     let report = summary_report(a.database()).unwrap();
     assert!(report.contains("People"));
     assert!(report.contains("Doe"));
@@ -1443,11 +1622,15 @@ fn summary_report_shows_counts_and_surnames() {
 #[test]
 fn search_tasks_by_description_keyword() {
     let a = app();
-    a.add_task("Find birth certificate", None, TaskPriority::High, None).unwrap();
-    a.add_task("Check census records", None, TaskPriority::Low, None).unwrap();
-    a.add_task("Verify marriage date", None, TaskPriority::Medium, None).unwrap();
+    a.add_task("Find birth certificate", None, TaskPriority::High, None)
+        .unwrap();
+    a.add_task("Check census records", None, TaskPriority::Low, None)
+        .unwrap();
+    a.add_task("Verify marriage date", None, TaskPriority::Medium, None)
+        .unwrap();
     let all = a.list_tasks().unwrap();
-    let matching: Vec<_> = all.iter()
+    let matching: Vec<_> = all
+        .iter()
         .filter(|t| t.description.to_lowercase().contains("certificate"))
         .collect();
     assert_eq!(matching.len(), 1);
@@ -1457,11 +1640,19 @@ fn search_tasks_by_description_keyword() {
 #[test]
 fn search_tasks_by_priority_filter() {
     let a = app();
-    a.add_task("High priority task", None, TaskPriority::High, None).unwrap();
-    a.add_task("Low priority task", None, TaskPriority::Low, None).unwrap();
+    a.add_task("High priority task", None, TaskPriority::High, None)
+        .unwrap();
+    a.add_task("Low priority task", None, TaskPriority::Low, None)
+        .unwrap();
     let all = a.list_tasks().unwrap();
-    let high: Vec<_> = all.iter().filter(|t| t.priority == TaskPriority::High).collect();
-    let low: Vec<_> = all.iter().filter(|t| t.priority == TaskPriority::Low).collect();
+    let high: Vec<_> = all
+        .iter()
+        .filter(|t| t.priority == TaskPriority::High)
+        .collect();
+    let low: Vec<_> = all
+        .iter()
+        .filter(|t| t.priority == TaskPriority::Low)
+        .collect();
     assert_eq!(high.len(), 1);
     assert_eq!(low.len(), 1);
     assert_eq!(high[0].description, "High priority task");
@@ -1470,11 +1661,18 @@ fn search_tasks_by_priority_filter() {
 #[test]
 fn stats_avg_events_per_person() {
     let a = app();
-    let p1 = a.add_person(Some("Jane"), Some("Doe"), Sex::Female, None).unwrap();
-    let p2 = a.add_person(Some("John"), Some("Doe"), Sex::Male, None).unwrap();
-    a.add_event(p1.id.clone(), EventType::Birth, None, None, None).unwrap();
-    a.add_event(p1.id.clone(), EventType::Death, None, None, None).unwrap();
-    a.add_event(p2.id.clone(), EventType::Birth, None, None, None).unwrap();
+    let p1 = a
+        .add_person(Some("Jane"), Some("Doe"), Sex::Female, None)
+        .unwrap();
+    let p2 = a
+        .add_person(Some("John"), Some("Doe"), Sex::Male, None)
+        .unwrap();
+    a.add_event(p1.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    a.add_event(p1.id.clone(), EventType::Death, None, None, None)
+        .unwrap();
+    a.add_event(p2.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
     let s = a.stats().unwrap();
     // 3 events for 2 people → avg 1.5
     assert_eq!(s.people, 2);
@@ -1488,7 +1686,9 @@ fn stats_avg_events_per_person() {
 #[test]
 fn source_update_title_and_author() {
     let a = app();
-    let s = a.add_source("Original Title", Some("Old Author"), None, None, None, None).unwrap();
+    let s = a
+        .add_source("Original Title", Some("Old Author"), None, None, None, None)
+        .unwrap();
     let mut updated = a.get_source(&s.id).unwrap();
     updated.title = "New Title".to_string();
     updated.author = Some("New Author".to_string());
@@ -1502,11 +1702,22 @@ fn source_update_title_and_author() {
 #[test]
 fn relationship_path_finds_two_hop_connection() {
     let a = app();
-    let p1 = a.add_person(Some("Alice"), None, Sex::Female, None).unwrap();
+    let p1 = a
+        .add_person(Some("Alice"), None, Sex::Female, None)
+        .unwrap();
     let p2 = a.add_person(Some("Bob"), None, Sex::Male, None).unwrap();
-    let p3 = a.add_person(Some("Carol"), None, Sex::Female, None).unwrap();
-    a.add_relationship(RelationshipType::Spouse, p1.id.clone(), p2.id.clone(), None).unwrap();
-    a.add_relationship(RelationshipType::ParentChild, p2.id.clone(), p3.id.clone(), None).unwrap();
+    let p3 = a
+        .add_person(Some("Carol"), None, Sex::Female, None)
+        .unwrap();
+    a.add_relationship(RelationshipType::Spouse, p1.id.clone(), p2.id.clone(), None)
+        .unwrap();
+    a.add_relationship(
+        RelationshipType::ParentChild,
+        p2.id.clone(),
+        p3.id.clone(),
+        None,
+    )
+    .unwrap();
     let path = a.find_relationship_path(&p1.id, &p3.id).unwrap();
     assert!(path.is_some());
     let p = path.unwrap();
@@ -1516,7 +1727,9 @@ fn relationship_path_finds_two_hop_connection() {
 #[test]
 fn relationship_path_no_connection_returns_none() {
     let a = app();
-    let p1 = a.add_person(Some("Alice"), None, Sex::Female, None).unwrap();
+    let p1 = a
+        .add_person(Some("Alice"), None, Sex::Female, None)
+        .unwrap();
     let p2 = a.add_person(Some("Bob"), None, Sex::Male, None).unwrap();
     // No relationships added
     let path = a.find_relationship_path(&p1.id, &p2.id).unwrap();
@@ -1527,9 +1740,18 @@ fn relationship_path_no_connection_returns_none() {
 fn global_timeline_report_shows_all_events() {
     use kinforge_reports::global_timeline_report;
     let a = app();
-    let p = a.add_person(Some("Harriet"), Some("Tubman"), Sex::Female, None).unwrap();
+    let p = a
+        .add_person(Some("Harriet"), Some("Tubman"), Sex::Female, None)
+        .unwrap();
     let date = EventDate::Exact(chrono::NaiveDate::from_ymd_opt(1822, 3, 1).unwrap());
-    a.add_event(p.id.clone(), EventType::Birth, Some(date), Some("Dorchester County, Maryland"), None).unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Birth,
+        Some(date),
+        Some("Dorchester County, Maryland"),
+        None,
+    )
+    .unwrap();
     let report = global_timeline_report(a.database(), 200).unwrap();
     assert!(report.contains("Birth"));
     assert!(report.contains("Harriet Tubman"));
@@ -1538,11 +1760,29 @@ fn global_timeline_report_shows_all_events() {
 #[test]
 fn source_filter_by_title_substring() {
     let a = app();
-    a.add_source("United States Census 1880", None, None, Some(1880), None, None).unwrap();
-    a.add_source("Church Baptism Records", None, None, Some(1750), None, None).unwrap();
-    a.add_source("United States Census 1900", None, None, Some(1900), None, None).unwrap();
+    a.add_source(
+        "United States Census 1880",
+        None,
+        None,
+        Some(1880),
+        None,
+        None,
+    )
+    .unwrap();
+    a.add_source("Church Baptism Records", None, None, Some(1750), None, None)
+        .unwrap();
+    a.add_source(
+        "United States Census 1900",
+        None,
+        None,
+        Some(1900),
+        None,
+        None,
+    )
+    .unwrap();
     let all = a.list_sources().unwrap();
-    let matching: Vec<_> = all.iter()
+    let matching: Vec<_> = all
+        .iter()
         .filter(|s| s.title.to_lowercase().contains("census"))
         .collect();
     assert_eq!(matching.len(), 2);
@@ -1560,9 +1800,15 @@ fn plugin_registry_registers_and_notifies() {
         count: Arc<Mutex<usize>>,
     }
     impl KinforgePlugin for CounterPlugin {
-        fn id(&self) -> &str { "counter" }
-        fn name(&self) -> &str { "Counter" }
-        fn version(&self) -> &str { "0.1" }
+        fn id(&self) -> &str {
+            "counter"
+        }
+        fn name(&self) -> &str {
+            "Counter"
+        }
+        fn version(&self) -> &str {
+            "0.1"
+        }
         fn on_event(&mut self, _event: &PluginEvent) {
             *self.count.lock().unwrap() += 1;
         }
@@ -1570,11 +1816,19 @@ fn plugin_registry_registers_and_notifies() {
 
     let count = Arc::new(Mutex::new(0usize));
     let mut registry = PluginRegistry::new();
-    registry.register(Box::new(CounterPlugin { count: count.clone() })).unwrap();
+    registry
+        .register(Box::new(CounterPlugin {
+            count: count.clone(),
+        }))
+        .unwrap();
     assert_eq!(registry.plugin_count(), 1);
 
-    registry.notify(&PluginEvent::PersonAdded { name: "Alice".to_string() });
-    registry.notify(&PluginEvent::TaskAdded { description: "Research".to_string() });
+    registry.notify(&PluginEvent::PersonAdded {
+        name: "Alice".to_string(),
+    });
+    registry.notify(&PluginEvent::TaskAdded {
+        description: "Research".to_string(),
+    });
     assert_eq!(*count.lock().unwrap(), 2);
 }
 
@@ -1588,9 +1842,15 @@ fn plugin_unregister_all_calls_on_unload() {
         unloaded: Arc<Mutex<bool>>,
     }
     impl KinforgePlugin for UnloadPlugin {
-        fn id(&self) -> &str { "unload-test" }
-        fn name(&self) -> &str { "Unload Test" }
-        fn version(&self) -> &str { "0.1" }
+        fn id(&self) -> &str {
+            "unload-test"
+        }
+        fn name(&self) -> &str {
+            "Unload Test"
+        }
+        fn version(&self) -> &str {
+            "0.1"
+        }
         fn on_unload(&mut self) -> KinforgeResult<()> {
             *self.unloaded.lock().unwrap() = true;
             Ok(())
@@ -1599,7 +1859,11 @@ fn plugin_unregister_all_calls_on_unload() {
 
     let unloaded = Arc::new(Mutex::new(false));
     let mut registry = PluginRegistry::new();
-    registry.register(Box::new(UnloadPlugin { unloaded: unloaded.clone() })).unwrap();
+    registry
+        .register(Box::new(UnloadPlugin {
+            unloaded: unloaded.clone(),
+        }))
+        .unwrap();
     registry.unregister_all();
     assert_eq!(registry.plugin_count(), 0);
     assert!(*unloaded.lock().unwrap());
@@ -1608,7 +1872,9 @@ fn plugin_unregister_all_calls_on_unload() {
 #[test]
 fn person_notes_update_persists() {
     let a = app();
-    let p = a.add_person(Some("Walt"), Some("Whitman"), Sex::Male, None).unwrap();
+    let p = a
+        .add_person(Some("Walt"), Some("Whitman"), Sex::Male, None)
+        .unwrap();
     let mut person = a.get_person(&p.id).unwrap();
     person.notes = Some("American poet, journalist, and essayist.".to_string());
     a.update_person(person).unwrap();
@@ -1622,7 +1888,9 @@ fn person_notes_update_persists() {
 #[test]
 fn person_notes_cleared_when_empty() {
     let a = app();
-    let p = a.add_person(Some("Emily"), Some("Dickinson"), Sex::Female, None).unwrap();
+    let p = a
+        .add_person(Some("Emily"), Some("Dickinson"), Sex::Female, None)
+        .unwrap();
     let mut person = a.get_person(&p.id).unwrap();
     person.notes = Some("Poet".to_string());
     a.update_person(person).unwrap();
@@ -1638,18 +1906,45 @@ fn person_notes_cleared_when_empty() {
 fn birthdays_report_sorted_by_month_day() {
     use kinforge_reports::birthdays_report;
     let a = app();
-    let p1 = a.add_person(Some("June"), Some("First"), Sex::Female, None).unwrap();
-    a.add_event(p1.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1900, 6, 1).unwrap())),
-        None, None).unwrap();
-    let p2 = a.add_person(Some("March"), Some("Fifteenth"), Sex::Male, None).unwrap();
-    a.add_event(p2.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1855, 3, 15).unwrap())),
-        None, None).unwrap();
-    let p3 = a.add_person(Some("January"), Some("Third"), Sex::Unknown, None).unwrap();
-    a.add_event(p3.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1920, 1, 3).unwrap())),
-        None, None).unwrap();
+    let p1 = a
+        .add_person(Some("June"), Some("First"), Sex::Female, None)
+        .unwrap();
+    a.add_event(
+        p1.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1900, 6, 1).unwrap(),
+        )),
+        None,
+        None,
+    )
+    .unwrap();
+    let p2 = a
+        .add_person(Some("March"), Some("Fifteenth"), Sex::Male, None)
+        .unwrap();
+    a.add_event(
+        p2.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1855, 3, 15).unwrap(),
+        )),
+        None,
+        None,
+    )
+    .unwrap();
+    let p3 = a
+        .add_person(Some("January"), Some("Third"), Sex::Unknown, None)
+        .unwrap();
+    a.add_event(
+        p3.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1920, 1, 3).unwrap(),
+        )),
+        None,
+        None,
+    )
+    .unwrap();
     let report = birthdays_report(a.database()).unwrap();
     // January should come before March, which should come before June
     let pos_jan = report.find("January").unwrap();
@@ -1665,29 +1960,43 @@ fn birthdays_report_sorted_by_month_day() {
 #[test]
 fn event_update_changes_type_and_date() {
     let a = app();
-    let p = a.add_person(Some("Nikola"), Some("Tesla"), Sex::Male, None).unwrap();
+    let p = a
+        .add_person(Some("Nikola"), Some("Tesla"), Sex::Male, None)
+        .unwrap();
     let date = EventDate::Exact(NaiveDate::from_ymd_opt(1856, 7, 10).unwrap());
-    let evt = a.add_event(p.id.clone(), EventType::Birth, Some(date), None, None).unwrap();
+    let evt = a
+        .add_event(p.id.clone(), EventType::Birth, Some(date), None, None)
+        .unwrap();
 
     let mut updated = a.get_event(&evt.id).unwrap();
     updated.event_type = EventType::Baptism;
-    updated.date = Some(EventDate::Exact(NaiveDate::from_ymd_opt(1856, 7, 28).unwrap()));
+    updated.date = Some(EventDate::Exact(
+        NaiveDate::from_ymd_opt(1856, 7, 28).unwrap(),
+    ));
     a.update_event(updated).unwrap();
 
     let retrieved = a.get_event(&evt.id).unwrap();
     assert!(matches!(retrieved.event_type, EventType::Baptism));
     assert_eq!(
         retrieved.date,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1856, 7, 28).unwrap()))
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1856, 7, 28).unwrap()
+        ))
     );
 }
 
 #[test]
 fn event_delete_removes_from_person_events() {
     let a = app();
-    let p = a.add_person(Some("Marie"), Some("Curie"), Sex::Female, None).unwrap();
-    let e1 = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
-    let e2 = a.add_event(p.id.clone(), EventType::Death, None, None, None).unwrap();
+    let p = a
+        .add_person(Some("Marie"), Some("Curie"), Sex::Female, None)
+        .unwrap();
+    let e1 = a
+        .add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    let e2 = a
+        .add_event(p.id.clone(), EventType::Death, None, None, None)
+        .unwrap();
     assert_eq!(a.list_events_for_person(&p.id).unwrap().len(), 2);
     a.delete_event(&e1.id).unwrap();
     let remaining = a.list_events_for_person(&p.id).unwrap();
@@ -1698,7 +2007,9 @@ fn event_delete_removes_from_person_events() {
 #[test]
 fn person_create_with_sex_male() {
     let a = app();
-    let p = a.add_person(Some("Charles"), Some("Darwin"), Sex::Male, None).unwrap();
+    let p = a
+        .add_person(Some("Charles"), Some("Darwin"), Sex::Male, None)
+        .unwrap();
     let retrieved = a.get_person(&p.id).unwrap();
     assert!(matches!(retrieved.sex, Sex::Male));
     assert_eq!(retrieved.names[0].given.as_deref(), Some("Charles"));
@@ -1707,7 +2018,9 @@ fn person_create_with_sex_male() {
 #[test]
 fn person_create_with_sex_female() {
     let a = app();
-    let p = a.add_person(Some("Ada"), Some("Lovelace"), Sex::Female, None).unwrap();
+    let p = a
+        .add_person(Some("Ada"), Some("Lovelace"), Sex::Female, None)
+        .unwrap();
     let retrieved = a.get_person(&p.id).unwrap();
     assert!(matches!(retrieved.sex, Sex::Female));
 }
@@ -1716,13 +2029,29 @@ fn person_create_with_sex_female() {
 fn census_report_includes_person_born_before_census() {
     use kinforge_reports::census_report;
     let a = app();
-    let p = a.add_person(Some("Abraham"), Some("Lincoln"), Sex::Male, None).unwrap();
-    a.add_event(p.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1809, 2, 12).unwrap())),
-        None, None).unwrap();
-    a.add_event(p.id.clone(), EventType::Death,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1865, 4, 15).unwrap())),
-        None, None).unwrap();
+    let p = a
+        .add_person(Some("Abraham"), Some("Lincoln"), Sex::Male, None)
+        .unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1809, 2, 12).unwrap(),
+        )),
+        None,
+        None,
+    )
+    .unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Death,
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1865, 4, 15).unwrap(),
+        )),
+        None,
+        None,
+    )
+    .unwrap();
     let report = census_report(a.database()).unwrap();
     // Lincoln born 1809, dead 1865 — should appear in 1810 through 1860 censuses
     assert!(report.contains("Abraham Lincoln"));
@@ -1740,9 +2069,15 @@ fn census_report_includes_person_born_before_census() {
 #[test]
 fn delete_relationship_removes_from_person_rels() {
     let a = app();
-    let p1 = a.add_person(Some("George"), Some("Washington"), Sex::Male, None).unwrap();
-    let p2 = a.add_person(Some("Martha"), Some("Washington"), Sex::Female, None).unwrap();
-    let rel = a.add_relationship(RelationshipType::Spouse, p1.id.clone(), p2.id.clone(), None).unwrap();
+    let p1 = a
+        .add_person(Some("George"), Some("Washington"), Sex::Male, None)
+        .unwrap();
+    let p2 = a
+        .add_person(Some("Martha"), Some("Washington"), Sex::Female, None)
+        .unwrap();
+    let rel = a
+        .add_relationship(RelationshipType::Spouse, p1.id.clone(), p2.id.clone(), None)
+        .unwrap();
     assert_eq!(a.list_relationships_for_person(&p1.id).unwrap().len(), 1);
     a.delete_relationship(&rel.id).unwrap();
     assert_eq!(a.list_relationships_for_person(&p1.id).unwrap().len(), 0);
@@ -1751,7 +2086,9 @@ fn delete_relationship_removes_from_person_rels() {
 #[test]
 fn task_start_sets_in_progress() {
     let a = app();
-    let task = a.add_task("Test task", None, TaskPriority::Medium, None).unwrap();
+    let task = a
+        .add_task("Test task", None, TaskPriority::Medium, None)
+        .unwrap();
     assert!(matches!(task.status, TaskStatus::Pending));
     let mut t = a.get_task(&task.id).unwrap();
     t.status = TaskStatus::InProgress;
@@ -1765,9 +2102,12 @@ fn task_start_sets_in_progress() {
 fn missing_data_report_flags_no_birth_date() {
     use kinforge_reports::missing_data_report;
     let a = app();
-    let p = a.add_person(Some("Unknown"), Some("Person"), Sex::Unknown, None).unwrap();
+    let p = a
+        .add_person(Some("Unknown"), Some("Person"), Sex::Unknown, None)
+        .unwrap();
     // Add an event but not a birth date
-    a.add_event(p.id.clone(), EventType::Death, None, None, None).unwrap();
+    a.add_event(p.id.clone(), EventType::Death, None, None, None)
+        .unwrap();
     let report = missing_data_report(a.database()).unwrap();
     assert!(report.contains("Unknown Person"));
     assert!(report.contains("no birth date") || report.contains("unknown sex"));
@@ -1777,10 +2117,19 @@ fn missing_data_report_flags_no_birth_date() {
 fn missing_data_report_clean_person_absent() {
     use kinforge_reports::missing_data_report;
     let a = app();
-    let p = a.add_person(Some("Complete"), Some("Record"), Sex::Male, None).unwrap();
-    a.add_event(p.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1900, 1, 1).unwrap())),
-        None, None).unwrap();
+    let p = a
+        .add_person(Some("Complete"), Some("Record"), Sex::Male, None)
+        .unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1900, 1, 1).unwrap(),
+        )),
+        None,
+        None,
+    )
+    .unwrap();
     let report = missing_data_report(a.database()).unwrap();
     assert!(!report.contains("Complete Record"));
 }
@@ -1791,13 +2140,18 @@ fn surnames_report_counts_and_sorts_by_frequency() {
     let a = app();
     // Three Smiths, one Jones
     for given in &["Alice", "Bob", "Carol"] {
-        a.add_person(Some(given), Some("Smith"), Sex::Unknown, None).unwrap();
+        a.add_person(Some(given), Some("Smith"), Sex::Unknown, None)
+            .unwrap();
     }
-    a.add_person(Some("Dave"), Some("Jones"), Sex::Male, None).unwrap();
+    a.add_person(Some("Dave"), Some("Jones"), Sex::Male, None)
+        .unwrap();
     let report = surnames_report(a.database()).unwrap();
     let pos_smith = report.find("Smith").unwrap();
     let pos_jones = report.find("Jones").unwrap();
-    assert!(pos_smith < pos_jones, "Smith (3) should appear before Jones (1)");
+    assert!(
+        pos_smith < pos_jones,
+        "Smith (3) should appear before Jones (1)"
+    );
     assert!(report.contains("3"));
     assert!(report.contains("1"));
 }
@@ -1808,10 +2162,24 @@ fn surnames_report_counts_and_sorts_by_frequency() {
 fn add_citation_links_source_to_event() {
     use kinforge_core::models::ConfidenceLevel;
     let a = app();
-    let p = a.add_person(Some("Isaac"), Some("Newton"), Sex::Male, None).unwrap();
-    let evt = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
-    let src = a.add_source("Principia Mathematica", None, None, None, None, None).unwrap();
-    let cit = a.add_citation(src.id.clone(), evt.id.clone(), Some("p.1"), ConfidenceLevel::Primary, None).unwrap();
+    let p = a
+        .add_person(Some("Isaac"), Some("Newton"), Sex::Male, None)
+        .unwrap();
+    let evt = a
+        .add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    let src = a
+        .add_source("Principia Mathematica", None, None, None, None, None)
+        .unwrap();
+    let cit = a
+        .add_citation(
+            src.id.clone(),
+            evt.id.clone(),
+            Some("p.1"),
+            ConfidenceLevel::Primary,
+            None,
+        )
+        .unwrap();
     let citations = a.list_citations_for_event(&evt.id).unwrap();
     assert_eq!(citations.len(), 1);
     assert_eq!(citations[0].id, cit.id);
@@ -1823,7 +2191,8 @@ fn completeness_report_low_score_for_minimal_person() {
     use kinforge_reports::completeness_report;
     let a = app();
     // Minimal person: unknown sex, no events, no rels, no citations
-    a.add_person(Some("Ghost"), Some("Record"), Sex::Unknown, None).unwrap();
+    a.add_person(Some("Ghost"), Some("Record"), Sex::Unknown, None)
+        .unwrap();
     let report = completeness_report(a.database()).unwrap();
     assert!(report.contains("Ghost Record"));
     // Should show a low percentage
@@ -1835,13 +2204,40 @@ fn completeness_report_higher_score_for_complete_person() {
     use kinforge_core::models::ConfidenceLevel;
     use kinforge_reports::completeness_report;
     let a = app();
-    let p = a.add_person(Some("Well"), Some("Documented"), Sex::Female, None).unwrap();
-    let p2 = a.add_person(Some("Parent"), Some("Of"), Sex::Male, None).unwrap();
+    let p = a
+        .add_person(Some("Well"), Some("Documented"), Sex::Female, None)
+        .unwrap();
+    let p2 = a
+        .add_person(Some("Parent"), Some("Of"), Sex::Male, None)
+        .unwrap();
     let birth_date = EventDate::Exact(NaiveDate::from_ymd_opt(1900, 6, 15).unwrap());
-    let evt = a.add_event(p.id.clone(), EventType::Birth, Some(birth_date), Some("Springfield"), None).unwrap();
-    a.add_relationship(RelationshipType::ParentChild, p2.id.clone(), p.id.clone(), None).unwrap();
-    let src = a.add_source("Church Register", None, None, None, None, None).unwrap();
-    a.add_citation(src.id.clone(), evt.id.clone(), Some("p.5"), ConfidenceLevel::Primary, None).unwrap();
+    let evt = a
+        .add_event(
+            p.id.clone(),
+            EventType::Birth,
+            Some(birth_date),
+            Some("Springfield"),
+            None,
+        )
+        .unwrap();
+    a.add_relationship(
+        RelationshipType::ParentChild,
+        p2.id.clone(),
+        p.id.clone(),
+        None,
+    )
+    .unwrap();
+    let src = a
+        .add_source("Church Register", None, None, None, None, None)
+        .unwrap();
+    a.add_citation(
+        src.id.clone(),
+        evt.id.clone(),
+        Some("p.5"),
+        ConfidenceLevel::Primary,
+        None,
+    )
+    .unwrap();
     let report = completeness_report(a.database()).unwrap();
     assert!(report.contains("Well Documented"));
     // Should have a relatively high pct
@@ -1853,9 +2249,12 @@ fn completeness_report_higher_score_for_complete_person() {
 fn missing_data_report_omits_complete_person() {
     use kinforge_reports::missing_data_report;
     let a = app();
-    let p = a.add_person(Some("Full"), Some("Data"), Sex::Male, None).unwrap();
+    let p = a
+        .add_person(Some("Full"), Some("Data"), Sex::Male, None)
+        .unwrap();
     let birth_date = EventDate::Exact(NaiveDate::from_ymd_opt(1875, 3, 1).unwrap());
-    a.add_event(p.id.clone(), EventType::Birth, Some(birth_date), None, None).unwrap();
+    a.add_event(p.id.clone(), EventType::Birth, Some(birth_date), None, None)
+        .unwrap();
     let report = missing_data_report(a.database()).unwrap();
     // Has birth date, known sex — not flagged
     assert!(!report.contains("Full Data"));
@@ -1865,10 +2264,19 @@ fn missing_data_report_omits_complete_person() {
 fn surnames_report_shows_decade_range_for_person_with_birth_year() {
     use kinforge_reports::surnames_report;
     let a = app();
-    let p = a.add_person(Some("Thomas"), Some("Edison"), Sex::Male, None).unwrap();
-    a.add_event(p.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(NaiveDate::from_ymd_opt(1847, 2, 11).unwrap())),
-        None, None).unwrap();
+    let p = a
+        .add_person(Some("Thomas"), Some("Edison"), Sex::Male, None)
+        .unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(
+            NaiveDate::from_ymd_opt(1847, 2, 11).unwrap(),
+        )),
+        None,
+        None,
+    )
+    .unwrap();
     let report = surnames_report(a.database()).unwrap();
     assert!(report.contains("Edison"));
     assert!(report.contains("1840s") || report.contains("1840"));
@@ -1878,33 +2286,49 @@ fn surnames_report_shows_decade_range_for_person_with_birth_year() {
 
 #[test]
 fn anniversary_report_includes_person_born_near_today() {
+    use chrono::{Datelike, Local};
     use kinforge_reports::anniversary_report;
-    use chrono::{Local, Datelike};
     let a = app();
-    let p = a.add_person(Some("Birthday"), Some("Soon"), Sex::Female, None).unwrap();
+    let p = a
+        .add_person(Some("Birthday"), Some("Soon"), Sex::Female, None)
+        .unwrap();
     // Use a date 7 days from today (same month/day in some past year)
     let today = Local::now().date_naive();
     // Pick a date 3 days from now, but in 1950 (for the "years since" calc)
     let target = today + chrono::Duration::days(3);
     let birth_date = NaiveDate::from_ymd_opt(1950, target.month(), target.day()).unwrap();
-    a.add_event(p.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(birth_date)), None, None).unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(birth_date)),
+        None,
+        None,
+    )
+    .unwrap();
     let report = anniversary_report(a.database(), 30).unwrap();
     assert!(report.contains("Birthday Soon"));
 }
 
 #[test]
 fn anniversary_report_excludes_person_outside_window() {
+    use chrono::{Datelike, Local};
     use kinforge_reports::anniversary_report;
-    use chrono::{Local, Datelike};
     let a = app();
-    let p = a.add_person(Some("Far"), Some("Away"), Sex::Male, None).unwrap();
+    let p = a
+        .add_person(Some("Far"), Some("Away"), Sex::Male, None)
+        .unwrap();
     // Birth date is 200 days from now
     let today = Local::now().date_naive();
     let target = today + chrono::Duration::days(200);
     let birth_date = NaiveDate::from_ymd_opt(1900, target.month(), target.day()).unwrap();
-    a.add_event(p.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(birth_date)), None, None).unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(birth_date)),
+        None,
+        None,
+    )
+    .unwrap();
     let report = anniversary_report(a.database(), 30).unwrap();
     assert!(!report.contains("Far Away"));
 }
@@ -1912,7 +2336,9 @@ fn anniversary_report_excludes_person_outside_window() {
 #[test]
 fn task_notes_update_persists() {
     let a = app();
-    let task = a.add_task("Research Smith line", None, TaskPriority::Medium, None).unwrap();
+    let task = a
+        .add_task("Research Smith line", None, TaskPriority::Medium, None)
+        .unwrap();
     let mut t = a.get_task(&task.id).unwrap();
     t.notes = Some("Check 1880 census".to_string());
     t.touch();
@@ -1924,7 +2350,9 @@ fn task_notes_update_persists() {
 #[test]
 fn task_notes_cleared_when_empty_string() {
     let a = app();
-    let task = a.add_task("Clear notes test", None, TaskPriority::Low, Some("initial")).unwrap();
+    let task = a
+        .add_task("Clear notes test", None, TaskPriority::Low, Some("initial"))
+        .unwrap();
     let mut t = a.get_task(&task.id).unwrap();
     t.notes = None;
     t.touch();
@@ -1935,15 +2363,23 @@ fn task_notes_cleared_when_empty_string() {
 
 #[test]
 fn anniversary_report_shows_years_since_for_birth() {
+    use chrono::{Datelike, Local};
     use kinforge_reports::anniversary_report;
-    use chrono::{Local, Datelike};
     let a = app();
-    let p = a.add_person(Some("Centennial"), Some("Ancestor"), Sex::Unknown, None).unwrap();
+    let p = a
+        .add_person(Some("Centennial"), Some("Ancestor"), Sex::Unknown, None)
+        .unwrap();
     let today = Local::now().date_naive();
     // Put anniversary exactly today to guarantee it appears
     let birth = NaiveDate::from_ymd_opt(1924, today.month(), today.day()).unwrap();
-    a.add_event(p.id.clone(), EventType::Birth,
-        Some(EventDate::Exact(birth)), None, None).unwrap();
+    a.add_event(
+        p.id.clone(),
+        EventType::Birth,
+        Some(EventDate::Exact(birth)),
+        None,
+        None,
+    )
+    .unwrap();
     let report = anniversary_report(a.database(), 0).unwrap();
     // Should appear (0 days window = today only)
     assert!(report.contains("Centennial Ancestor"));
@@ -1962,9 +2398,15 @@ fn plugin_registry_fires_event_on_add_person() {
 
     struct TestPlugin(Arc<Mutex<usize>>);
     impl KinforgePlugin for TestPlugin {
-        fn id(&self) -> &str { "test.counter" }
-        fn name(&self) -> &str { "Test Counter" }
-        fn version(&self) -> &str { "0" }
+        fn id(&self) -> &str {
+            "test.counter"
+        }
+        fn name(&self) -> &str {
+            "Test Counter"
+        }
+        fn version(&self) -> &str {
+            "0"
+        }
         fn on_event(&mut self, event: &kinforge_plugin_api::PluginEvent) {
             if matches!(event, kinforge_plugin_api::PluginEvent::PersonAdded { .. }) {
                 *self.0.lock().unwrap() += 1;
@@ -1973,9 +2415,12 @@ fn plugin_registry_fires_event_on_add_person() {
     }
 
     let a = app();
-    a.register_plugin(Box::new(TestPlugin(counter_clone))).unwrap();
-    a.add_person(Some("Plugin"), Some("Test"), Sex::Male, None).unwrap();
-    a.add_person(Some("Second"), Some("Person"), Sex::Female, None).unwrap();
+    a.register_plugin(Box::new(TestPlugin(counter_clone)))
+        .unwrap();
+    a.add_person(Some("Plugin"), Some("Test"), Sex::Male, None)
+        .unwrap();
+    a.add_person(Some("Second"), Some("Person"), Sex::Female, None)
+        .unwrap();
     assert_eq!(*counter.lock().unwrap(), 2);
 }
 
@@ -1990,9 +2435,15 @@ fn plugin_event_counter_counts_correctly() {
 
     struct WrapPlugin(Arc<Mutex<(usize, usize)>>);
     impl KinforgePlugin for WrapPlugin {
-        fn id(&self) -> &str { "wrap" }
-        fn name(&self) -> &str { "Wrap" }
-        fn version(&self) -> &str { "0" }
+        fn id(&self) -> &str {
+            "wrap"
+        }
+        fn name(&self) -> &str {
+            "Wrap"
+        }
+        fn version(&self) -> &str {
+            "0"
+        }
         fn on_event(&mut self, event: &kinforge_plugin_api::PluginEvent) {
             let mut c = self.0.lock().unwrap();
             match event {
@@ -2004,10 +2455,15 @@ fn plugin_event_counter_counts_correctly() {
     }
 
     let a = app();
-    a.register_plugin(Box::new(WrapPlugin(counts_clone))).unwrap();
-    let p = a.add_person(Some("Count"), Some("Test"), Sex::Unknown, None).unwrap();
-    a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
-    a.add_event(p.id.clone(), EventType::Death, None, None, None).unwrap();
+    a.register_plugin(Box::new(WrapPlugin(counts_clone)))
+        .unwrap();
+    let p = a
+        .add_person(Some("Count"), Some("Test"), Sex::Unknown, None)
+        .unwrap();
+    a.add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    a.add_event(p.id.clone(), EventType::Death, None, None, None)
+        .unwrap();
     let c = *counts.lock().unwrap();
     assert_eq!(c.0, 1); // one person
     assert_eq!(c.1, 2); // two events
@@ -2018,7 +2474,8 @@ fn plugin_count_reflects_registered_plugins() {
     use kinforge_plugin_api::plugins::ConsoleLogPlugin;
     let a = app();
     assert_eq!(a.plugin_count(), 0);
-    a.register_plugin(Box::new(ConsoleLogPlugin::new())).unwrap();
+    a.register_plugin(Box::new(ConsoleLogPlugin::new()))
+        .unwrap();
     assert_eq!(a.plugin_count(), 1);
 }
 
@@ -2032,9 +2489,15 @@ fn plugin_fires_task_added_event() {
 
     struct TaskWatcher(Arc<Mutex<bool>>);
     impl KinforgePlugin for TaskWatcher {
-        fn id(&self) -> &str { "task.watcher" }
-        fn name(&self) -> &str { "Task Watcher" }
-        fn version(&self) -> &str { "0" }
+        fn id(&self) -> &str {
+            "task.watcher"
+        }
+        fn name(&self) -> &str {
+            "Task Watcher"
+        }
+        fn version(&self) -> &str {
+            "0"
+        }
         fn on_event(&mut self, event: &kinforge_plugin_api::PluginEvent) {
             if matches!(event, kinforge_plugin_api::PluginEvent::TaskAdded { .. }) {
                 *self.0.lock().unwrap() = true;
@@ -2043,8 +2506,10 @@ fn plugin_fires_task_added_event() {
     }
 
     let a = app();
-    a.register_plugin(Box::new(TaskWatcher(fired_clone))).unwrap();
-    a.add_task("Research church records", None, TaskPriority::High, None).unwrap();
+    a.register_plugin(Box::new(TaskWatcher(fired_clone)))
+        .unwrap();
+    a.add_task("Research church records", None, TaskPriority::High, None)
+        .unwrap();
     assert!(*fired.lock().unwrap());
 }
 
@@ -2058,9 +2523,15 @@ fn plugin_fires_relationship_added_event() {
 
     struct RelWatcher(Arc<Mutex<String>>);
     impl KinforgePlugin for RelWatcher {
-        fn id(&self) -> &str { "rel.watcher" }
-        fn name(&self) -> &str { "Rel Watcher" }
-        fn version(&self) -> &str { "0" }
+        fn id(&self) -> &str {
+            "rel.watcher"
+        }
+        fn name(&self) -> &str {
+            "Rel Watcher"
+        }
+        fn version(&self) -> &str {
+            "0"
+        }
         fn on_event(&mut self, event: &kinforge_plugin_api::PluginEvent) {
             if let kinforge_plugin_api::PluginEvent::RelationshipAdded { rel_type } = event {
                 *self.0.lock().unwrap() = rel_type.clone();
@@ -2069,25 +2540,47 @@ fn plugin_fires_relationship_added_event() {
     }
 
     let a = app();
-    a.register_plugin(Box::new(RelWatcher(fired_clone))).unwrap();
-    let p1 = a.add_person(Some("Parent"), Some("A"), Sex::Male, None).unwrap();
-    let p2 = a.add_person(Some("Child"), Some("A"), Sex::Female, None).unwrap();
-    a.add_relationship(RelationshipType::ParentChild, p1.id, p2.id, None).unwrap();
+    a.register_plugin(Box::new(RelWatcher(fired_clone)))
+        .unwrap();
+    let p1 = a
+        .add_person(Some("Parent"), Some("A"), Sex::Male, None)
+        .unwrap();
+    let p2 = a
+        .add_person(Some("Child"), Some("A"), Sex::Female, None)
+        .unwrap();
+    a.add_relationship(RelationshipType::ParentChild, p1.id, p2.id, None)
+        .unwrap();
     assert!(!fired.lock().unwrap().is_empty());
 }
 
-
 #[test]
 fn destructive_person_delete_has_independent_recovery_snapshot() {
-    let dir = std::env::temp_dir().join(format!("kf-recovery-{}", kinforge_core::models::PersonId::new()));
+    let dir = std::env::temp_dir().join(format!(
+        "kf-recovery-{}",
+        kinforge_core::models::PersonId::new()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
-    let config = kinforge_config::Config { database_path: dir.join("live.db"), max_backups: 1, ..Default::default() };
+    let config = kinforge_config::Config {
+        database_path: dir.join("live.db"),
+        max_backups: 1,
+        ..Default::default()
+    };
     let a = Application::open(config).unwrap();
-    let p = a.add_person(Some("Recovery"), Some("Test"), Sex::Unknown, None).unwrap();
-    let event = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
+    let p = a
+        .add_person(Some("Recovery"), Some("Test"), Sex::Unknown, None)
+        .unwrap();
+    let event = a
+        .add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
     a.delete_person(&p.id).unwrap();
     assert!(a.get_person(&p.id).is_err());
-    let snapshots: Vec<_> = a.recovery_details().unwrap().points.into_iter().map(|x|x.path).collect();
+    let snapshots: Vec<_> = a
+        .recovery_details()
+        .unwrap()
+        .points
+        .into_iter()
+        .map(|x| x.path)
+        .collect();
     assert_eq!(snapshots.len(), 1);
     a.backup_now().unwrap();
     a.backup_now().unwrap();
@@ -2103,31 +2596,43 @@ fn destructive_person_delete_has_independent_recovery_snapshot() {
 
 #[test]
 fn merge_keeps_task_and_media_link_and_rejects_conflict() {
-    use kinforge_core::models::{Media, MediaType, MediaEntityType, MediaLink};
+    use kinforge_core::models::{Media, MediaEntityType, MediaLink, MediaType};
     let a = app();
-    let from = a.add_person(Some("Same"), Some("Person"), Sex::Male, None).unwrap();
-    let to = a.add_person(Some("Same"), Some("Person"), Sex::Unknown, None).unwrap();
-    let task = a.add_task("Research", Some(from.id.clone()), TaskPriority::High, None).unwrap();
+    let from = a
+        .add_person(Some("Same"), Some("Person"), Sex::Male, None)
+        .unwrap();
+    let to = a
+        .add_person(Some("Same"), Some("Person"), Sex::Unknown, None)
+        .unwrap();
+    let task = a
+        .add_task("Research", Some(from.id.clone()), TaskPriority::High, None)
+        .unwrap();
     let media = Media::new("Record", MediaType::Document);
     a.database().insert_media(&media).unwrap();
     let link = MediaLink::new(media.id.clone(), MediaEntityType::Person, from.id.as_str());
     a.database().insert_media_link(&link).unwrap();
     a.merge_person(&from.id, &to.id).unwrap();
     assert_eq!(a.get_person(&to.id).unwrap().sex, Sex::Male);
-    assert_eq!(a.get_task(&task.id).unwrap().person_id.as_ref(), Some(&to.id));
+    assert_eq!(
+        a.get_task(&task.id).unwrap().person_id.as_ref(),
+        Some(&to.id)
+    );
     let links = a.list_media_links_for_media(&media.id).unwrap();
     assert_eq!(links[0].id, link.id);
     assert_eq!(links[0].entity_id, to.id.as_str());
-    let conflict = a.add_person(Some("Other"), Some("Person"), Sex::Female, None).unwrap();
+    let conflict = a
+        .add_person(Some("Other"), Some("Person"), Sex::Female, None)
+        .unwrap();
     assert!(a.merge_person(&conflict.id, &to.id).is_err());
     assert!(a.get_person(&conflict.id).is_ok());
 }
 
-
 #[test]
 fn checked_person_and_event_edit_rejects_stale_or_wrong_identity() {
     let a = app();
-    let p = a.add_person(Some("Original"), Some("Person"), Sex::Unknown, None).unwrap();
+    let p = a
+        .add_person(Some("Original"), Some("Person"), Sex::Unknown, None)
+        .unwrap();
     let mut first = p.clone();
     first.notes = Some("First evidence".into());
     a.update_person_checked(&p, first.clone()).unwrap();
@@ -2135,7 +2640,9 @@ fn checked_person_and_event_edit_rejects_stale_or_wrong_identity() {
     stale.notes = Some("Stale evidence".into());
     assert!(a.update_person_checked(&p, stale).is_err());
     assert_eq!(a.get_person(&p.id).unwrap(), first);
-    let ev = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
+    let ev = a
+        .add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
     let mut revised = ev.clone();
     revised.notes = Some("Register wording".into());
     a.update_event_checked(&ev, revised.clone()).unwrap();
@@ -2151,52 +2658,116 @@ fn checked_person_and_event_edit_rejects_stale_or_wrong_identity() {
 #[test]
 fn failed_event_add_does_not_leave_orphan_place() {
     let a = app();
-    let p = a.add_person(Some("Valid"), Some("Person"), Sex::Unknown, None).unwrap();
-    let invalid = EventDate::Between(NaiveDate::from_ymd_opt(1900,1,1).unwrap(), NaiveDate::from_ymd_opt(1800,1,1).unwrap());
-    assert!(a.add_event(p.id.clone(), EventType::Birth, Some(invalid), Some("Orphan Place"), None).is_err());
-    assert!(a.add_event(PersonId::new(), EventType::Birth, None, Some("Missing Person Place"), None).is_err());
+    let p = a
+        .add_person(Some("Valid"), Some("Person"), Sex::Unknown, None)
+        .unwrap();
+    let invalid = EventDate::Between(
+        NaiveDate::from_ymd_opt(1900, 1, 1).unwrap(),
+        NaiveDate::from_ymd_opt(1800, 1, 1).unwrap(),
+    );
+    assert!(a
+        .add_event(
+            p.id.clone(),
+            EventType::Birth,
+            Some(invalid),
+            Some("Orphan Place"),
+            None
+        )
+        .is_err());
+    assert!(a
+        .add_event(
+            PersonId::new(),
+            EventType::Birth,
+            None,
+            Some("Missing Person Place"),
+            None
+        )
+        .is_err());
     assert!(a.list_places().unwrap().is_empty());
     assert!(a.database().list_all_events().unwrap().is_empty());
 }
 
-
 #[test]
 fn original_survives_source_file_removal_snapshot_and_restore() {
-    use kinforge_core::models::{MediaType, MediaEntityType};
+    use kinforge_core::models::{MediaEntityType, MediaType};
     let dir = std::env::temp_dir().join(format!("kf-original-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let _cleanup = Cleanup(dir.clone());
-    let a = Application::open(kinforge_config::Config { database_path:dir.join("live.db"), backup_on_open:false, ..Default::default() }).unwrap();
-    let source = a.add_source("Church register", None, None, None, None, None).unwrap();
+    let a = Application::open(kinforge_config::Config {
+        database_path: dir.join("live.db"),
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let source = a
+        .add_source("Church register", None, None, None, None, None)
+        .unwrap();
     let file = dir.join("original.bin");
-    let bytes = [0,1,255,128,13,10,42];
+    let bytes = [0, 1, 255, 128, 13, 10, 42];
     std::fs::write(&file, bytes).unwrap();
-    assert!(a.import_original("Bad link", MediaType::Document, &file, Some((MediaEntityType::Source, kinforge_core::models::SourceId::new().as_str()))).is_err());
+    assert!(a
+        .import_original(
+            "Bad link",
+            MediaType::Document,
+            &file,
+            Some((
+                MediaEntityType::Source,
+                kinforge_core::models::SourceId::new().as_str()
+            ))
+        )
+        .is_err());
     assert!(a.list_media().unwrap().is_empty());
-    let media = a.import_original("Scan", MediaType::Document, &file, Some((MediaEntityType::Source, source.id.as_str()))).unwrap();
+    let media = a
+        .import_original(
+            "Scan",
+            MediaType::Document,
+            &file,
+            Some((MediaEntityType::Source, source.id.as_str())),
+        )
+        .unwrap();
     std::fs::remove_file(&file).unwrap();
     let backup = a.backup_now().unwrap();
     let restored = dir.join("restored.db");
     Application::restore_backup_to(&backup, &restored).unwrap();
-    let b = Application::open(kinforge_config::Config {database_path:restored,backup_on_open:false,..Default::default()}).unwrap();
+    let b = Application::open(kinforge_config::Config {
+        database_path: restored,
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
     let extracted = dir.join("extracted.bin");
     b.extract_original(&media.id, &extracted).unwrap();
     assert_eq!(std::fs::read(&extracted).unwrap(), bytes);
     assert!(b.extract_original(&media.id, &extracted).is_err());
-    assert_eq!(b.list_media_links_for_media(&media.id).unwrap()[0].entity_id, source.id.as_str());
-    assert_eq!(b.list_original_info().unwrap()[0].size_bytes, bytes.len() as u64);
+    assert_eq!(
+        b.list_media_links_for_media(&media.id).unwrap()[0].entity_id,
+        source.id.as_str()
+    );
+    assert_eq!(
+        b.list_original_info().unwrap()[0].size_bytes,
+        bytes.len() as u64
+    );
 }
-
 
 #[test]
 fn checked_evidence_and_task_edits_preserve_existing_records() {
     use kinforge_core::models::ConfidenceLevel;
     let a = app();
-    let person = a.add_person(Some("Research"), Some("Subject"), Sex::Unknown, None).unwrap();
-    let event = a.add_event(person.id.clone(), EventType::Birth, None, None, None).unwrap();
-    let source = a.add_source("Register", None, None, None, None, None).unwrap();
+    let person = a
+        .add_person(Some("Research"), Some("Subject"), Sex::Unknown, None)
+        .unwrap();
+    let event = a
+        .add_event(person.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    let source = a
+        .add_source("Register", None, None, None, None, None)
+        .unwrap();
     let mut updated = source.clone();
     updated.notes = Some("Diplomatic transcription".into());
     a.update_source_checked(&source, updated.clone()).unwrap();
@@ -2204,13 +2775,31 @@ fn checked_evidence_and_task_edits_preserve_existing_records() {
     stale.notes = Some("Old interpretation".into());
     assert!(a.update_source_checked(&source, stale).is_err());
     assert_eq!(a.get_source(&source.id).unwrap(), updated);
-    let citation = a.add_citation(source.id.clone(), event.id.clone(), Some("folio 150"), ConfidenceLevel::Primary, None).unwrap();
+    let citation = a
+        .add_citation(
+            source.id.clone(),
+            event.id.clone(),
+            Some("folio 150"),
+            ConfidenceLevel::Primary,
+            None,
+        )
+        .unwrap();
     let mut revised = citation.clone();
     revised.notes = Some("Contradictory maternal name".into());
-    a.update_citation_checked(&citation, revised.clone()).unwrap();
-    assert!(a.update_citation_checked(&citation, citation.clone()).is_err());
+    a.update_citation_checked(&citation, revised.clone())
+        .unwrap();
+    assert!(a
+        .update_citation_checked(&citation, citation.clone())
+        .is_err());
     assert_eq!(a.get_citation(&citation.id).unwrap(), revised);
-    let task = a.add_task("Compare original register", Some(person.id.clone()), TaskPriority::High, None).unwrap();
+    let task = a
+        .add_task(
+            "Compare original register",
+            Some(person.id.clone()),
+            TaskPriority::High,
+            None,
+        )
+        .unwrap();
     let mut revised = task.clone();
     revised.notes = Some("Preserve both readings".into());
     let saved = a.update_task_checked(&task, revised).unwrap();
@@ -2221,511 +2810,970 @@ fn checked_evidence_and_task_edits_preserve_existing_records() {
 
 #[test]
 fn relationship_edit_and_merge_cannot_create_ancestry_cycle() {
-    let a=app();
-    let p=a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
-    let q=a.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
-    let r=a.add_person(Some("Third"),None,Sex::Unknown,None).unwrap();
-    let pq=a.add_relationship(RelationshipType::ParentChild,p.id.clone(),q.id.clone(),None).unwrap();
-    let qr=a.add_relationship(RelationshipType::ParentChild,q.id.clone(),r.id.clone(),None).unwrap();
-    let mut edited=pq.clone();
-    edited.person1_id=r.id.clone();
-    assert!(a.update_relationship_checked(&pq,edited).is_err());
-    assert_eq!(a.get_relationship(&pq.id).unwrap(),pq);
-    assert!(a.merge_person(&p.id,&r.id).is_err());
-    assert_eq!(a.list_people().unwrap().len(),3);
-    assert_eq!(a.get_relationship(&qr.id).unwrap(),qr);
-    let mut revised=pq.clone(); revised.notes=Some("Supported by register".into());
-    a.update_relationship_checked(&pq,revised.clone()).unwrap();
-    assert!(a.update_relationship_checked(&pq,pq.clone()).is_err());
-    assert_eq!(a.get_relationship(&pq.id).unwrap(),revised);
+    let a = app();
+    let p = a
+        .add_person(Some("First"), None, Sex::Unknown, None)
+        .unwrap();
+    let q = a
+        .add_person(Some("Second"), None, Sex::Unknown, None)
+        .unwrap();
+    let r = a
+        .add_person(Some("Third"), None, Sex::Unknown, None)
+        .unwrap();
+    let pq = a
+        .add_relationship(
+            RelationshipType::ParentChild,
+            p.id.clone(),
+            q.id.clone(),
+            None,
+        )
+        .unwrap();
+    let qr = a
+        .add_relationship(
+            RelationshipType::ParentChild,
+            q.id.clone(),
+            r.id.clone(),
+            None,
+        )
+        .unwrap();
+    let mut edited = pq.clone();
+    edited.person1_id = r.id.clone();
+    assert!(a.update_relationship_checked(&pq, edited).is_err());
+    assert_eq!(a.get_relationship(&pq.id).unwrap(), pq);
+    assert!(a.merge_person(&p.id, &r.id).is_err());
+    assert_eq!(a.list_people().unwrap().len(), 3);
+    assert_eq!(a.get_relationship(&qr.id).unwrap(), qr);
+    let mut revised = pq.clone();
+    revised.notes = Some("Supported by register".into());
+    a.update_relationship_checked(&pq, revised.clone()).unwrap();
+    assert!(a.update_relationship_checked(&pq, pq.clone()).is_err());
+    assert_eq!(a.get_relationship(&pq.id).unwrap(), revised);
 }
 
 #[test]
 fn independent_claim_assessment_and_merge_preserve_evidence() {
-    use kinforge_core::models::{EvidenceClaim,ClaimStatus,SourceKind,InformationKind,EvidenceKind};
-    let a=app();
-    let p=a.add_person(Some("Subject"),None,Sex::Unknown,None).unwrap();
-    let q=a.add_person(Some("Duplicate"),None,Sex::Unknown,None).unwrap();
-    let source=a.add_source("Original register",None,None,None,None,None).unwrap();
-    let mut claim=EvidenceClaim::new(q.id.clone(),source.id.clone());
-    claim.field="Mother".into();claim.proposed_value="Uncertain identity".into();
-    claim.source_kind=SourceKind::Original;claim.information_kind=InformationKind::Primary;
-    claim.evidence_kind=EvidenceKind::Direct;
+    use kinforge_core::models::{
+        ClaimStatus, EvidenceClaim, EvidenceKind, InformationKind, SourceKind,
+    };
+    let a = app();
+    let p = a
+        .add_person(Some("Subject"), None, Sex::Unknown, None)
+        .unwrap();
+    let q = a
+        .add_person(Some("Duplicate"), None, Sex::Unknown, None)
+        .unwrap();
+    let source = a
+        .add_source("Original register", None, None, None, None, None)
+        .unwrap();
+    let mut claim = EvidenceClaim::new(q.id.clone(), source.id.clone());
+    claim.field = "Mother".into();
+    claim.proposed_value = "Uncertain identity".into();
+    claim.source_kind = SourceKind::Original;
+    claim.information_kind = InformationKind::Primary;
+    claim.evidence_kind = EvidenceKind::Direct;
     a.create_claim(claim.clone()).unwrap();
-    let mut revised=claim.clone();revised.status=ClaimStatus::Supported;
-    assert!(a.update_claim_checked(&claim,revised.clone()).is_err());
-    revised.rationale=Some("Independent corroboration documented".into());
-    a.update_claim_checked(&claim,revised.clone()).unwrap();
-    assert!(a.update_claim_checked(&claim,claim.clone()).is_err());
+    let mut revised = claim.clone();
+    revised.status = ClaimStatus::Supported;
+    assert!(a.update_claim_checked(&claim, revised.clone()).is_err());
+    revised.rationale = Some("Independent corroboration documented".into());
+    a.update_claim_checked(&claim, revised.clone()).unwrap();
+    assert!(a.update_claim_checked(&claim, claim.clone()).is_err());
     assert!(a.delete_person(&q.id).is_err());
-    a.merge_person(&q.id,&p.id).unwrap();
-    revised.person_id=p.id.clone();
-    assert_eq!(a.list_claims().unwrap(),vec![revised]);
+    a.merge_person(&q.id, &p.id).unwrap();
+    revised.person_id = p.id.clone();
+    assert_eq!(a.list_claims().unwrap(), vec![revised]);
     assert!(a.list_relationships_for_person(&p.id).unwrap().is_empty());
 }
 
 #[test]
 fn changed_only_backup_detects_external_writes_and_secondary_failure() {
-    let dir=std::env::temp_dir().join(format!("kf-auto-{}",PersonId::new()));
+    let dir = std::env::temp_dir().join(format!("kf-auto-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=kinforge_config::Config {database_path:dir.join("family.db"),backup_on_open:false,
-        secondary_backup_dir:Some(dir.join("secondary")),max_backups:2,..Default::default()};
-    let a=Application::open(cfg.clone()).unwrap();
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("family.db"),
+        backup_on_open: false,
+        secondary_backup_dir: Some(dir.join("secondary")),
+        max_backups: 2,
+        ..Default::default()
+    };
+    let a = Application::open(cfg.clone()).unwrap();
     assert!(a.backup_if_changed().unwrap().is_some());
     assert!(a.backup_if_changed().unwrap().is_none());
-    a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
-    let path=a.backup_if_changed().unwrap().unwrap();
-    let key=kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
-    assert!(dir.join("secondary").join("family.db").join(key).join(path.file_name().unwrap()).is_file());
+    a.add_person(Some("First"), None, Sex::Unknown, None)
+        .unwrap();
+    let path = a.backup_if_changed().unwrap().unwrap();
+    let key = kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
+    assert!(dir
+        .join("secondary")
+        .join("family.db")
+        .join(key)
+        .join(path.file_name().unwrap())
+        .is_file());
     assert!(a.backup_if_changed().unwrap().is_none());
-    let mut other_cfg=cfg.clone();other_cfg.secondary_backup_dir=None;
-    let b=Application::open(other_cfg).unwrap();
-    b.add_person(Some("External"),None,Sex::Unknown,None).unwrap();
+    let mut other_cfg = cfg.clone();
+    other_cfg.secondary_backup_dir = None;
+    let b = Application::open(other_cfg).unwrap();
+    b.add_person(Some("External"), None, Sex::Unknown, None)
+        .unwrap();
     assert!(a.backup_if_changed().unwrap().is_some());
     assert!(a.backup_if_changed().unwrap().is_none());
-    let mut broken=cfg;broken.secondary_backup_dir=Some(dir.join("broken"));
-    std::fs::write(dir.join("broken"),b"not a directory").unwrap();
-    let c=Application::open(broken).unwrap();
+    let mut broken = cfg;
+    broken.secondary_backup_dir = Some(dir.join("broken"));
+    std::fs::write(dir.join("broken"), b"not a directory").unwrap();
+    let c = Application::open(broken).unwrap();
     assert!(c.backup_if_changed().is_err());
     assert!(c.backup_if_changed().is_err());
 }
 
 #[test]
 fn independent_backups_of_same_named_databases_do_not_prune_each_other() {
-    let dir=std::env::temp_dir().join(format!("kf-backup-isolation-{}",PersonId::new()));
+    let dir = std::env::temp_dir().join(format!("kf-backup-isolation-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=|name:&str| kinforge_config::Config {database_path:dir.join(name).join("family.db"),
-        backup_on_open:false,secondary_backup_dir:Some(dir.join("secondary")),max_backups:1,..Default::default()};
-    let a=Application::open(cfg("a")).unwrap();
-    let b=Application::open(cfg("b")).unwrap();
-    a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
-    b.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
-    let first=a.backup_now().unwrap();
-    let key=kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
-    let copy=dir.join("secondary").join("family.db").join(key).join(first.file_name().unwrap());
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = |name: &str| kinforge_config::Config {
+        database_path: dir.join(name).join("family.db"),
+        backup_on_open: false,
+        secondary_backup_dir: Some(dir.join("secondary")),
+        max_backups: 1,
+        ..Default::default()
+    };
+    let a = Application::open(cfg("a")).unwrap();
+    let b = Application::open(cfg("b")).unwrap();
+    a.add_person(Some("First"), None, Sex::Unknown, None)
+        .unwrap();
+    b.add_person(Some("Second"), None, Sex::Unknown, None)
+        .unwrap();
+    let first = a.backup_now().unwrap();
+    let key = kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
+    let copy = dir
+        .join("secondary")
+        .join("family.db")
+        .join(key)
+        .join(first.file_name().unwrap());
     b.backup_now().unwrap();
     b.backup_now().unwrap();
     assert!(copy.is_file());
-    let restored=dir.join("restored.db");
-    Application::restore_backup_to(&copy,&restored).unwrap();
-    let result=kinforge_storage::Database::open(&restored).unwrap();
-    assert_eq!(result.list_people().unwrap()[0].display_name(),"First");
+    let restored = dir.join("restored.db");
+    Application::restore_backup_to(&copy, &restored).unwrap();
+    let result = kinforge_storage::Database::open(&restored).unwrap();
+    assert_eq!(result.list_people().unwrap()[0].display_name(), "First");
 }
 
 #[test]
 fn place_hierarchy_cycle_is_rejected_without_losing_original_links() {
-    let a=app();
-    let root=a.add_place("Region",None,None,None).unwrap();
-    let child=a.add_place("Town",None,None,Some(root.id.clone())).unwrap();
-    let mut updated=root.clone();
-    updated.parent_id=Some(child.id.clone());
+    let a = app();
+    let root = a.add_place("Region", None, None, None).unwrap();
+    let child = a
+        .add_place("Town", None, None, Some(root.id.clone()))
+        .unwrap();
+    let mut updated = root.clone();
+    updated.parent_id = Some(child.id.clone());
     assert!(a.database().update_place(&updated).is_err());
-    assert_eq!(a.database().get_place(&root.id).unwrap(),root);
-    updated.parent_id=Some(root.id.clone());
+    assert_eq!(a.database().get_place(&root.id).unwrap(), root);
+    updated.parent_id = Some(root.id.clone());
     assert!(a.database().update_place(&updated).is_err());
-    assert_eq!(a.database().get_place(&child.id).unwrap(),child);
+    assert_eq!(a.database().get_place(&child.id).unwrap(), child);
 }
 
 #[test]
 fn large_synthetic_family_and_originals_survive_snapshot_restore() {
-    let dir=std::env::temp_dir().join(format!("kf-scale-{}",PersonId::new()));
+    let dir = std::env::temp_dir().join(format!("kf-scale-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let a=Application::open(kinforge_config::Config{database_path:dir.join("scale.db"),
-        backup_on_open:false,..Default::default()}).unwrap();
-    let db=a.database();
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let a = Application::open(kinforge_config::Config {
+        database_path: dir.join("scale.db"),
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let db = a.database();
     db.atomic(|| {
         for n in 0..5000 {
-            let mut person=kinforge_core::models::Person::new(Sex::Unknown);
+            let mut person = kinforge_core::models::Person::new(Sex::Unknown);
             person.names.push(kinforge_core::models::PersonName {
-                given:Some(format!("Synthetic {n}")),surname:Some("Scale".into()),
-                name_type:kinforge_core::models::NameType::Birth,prefix:None,suffix:None});
+                given: Some(format!("Synthetic {n}")),
+                surname: Some("Scale".into()),
+                name_type: kinforge_core::models::NameType::Birth,
+                prefix: None,
+                suffix: None,
+            });
             db.insert_person(&person)?;
-            let mut event=kinforge_core::models::Event::new(EventType::Birth,person.id.clone());
-            event.date=Some(EventDate::Verbatim("1837".into()));
+            let mut event = kinforge_core::models::Event::new(EventType::Birth, person.id.clone());
+            event.date = Some(EventDate::Verbatim("1837".into()));
             db.insert_event(&event)?;
         }
         Ok(())
-    }).unwrap();
-    let media=kinforge_core::models::Media::new("Synthetic original",kinforge_core::models::MediaType::Document);
+    })
+    .unwrap();
+    let media = kinforge_core::models::Media::new(
+        "Synthetic original",
+        kinforge_core::models::MediaType::Document,
+    );
     db.insert_media(&media).unwrap();
-    let original=kinforge_storage::originals::ManagedOriginal::new(media.id.clone(),"synthetic.bin".into(),vec![7;8*1024*1024]).unwrap();
+    let original = kinforge_storage::originals::ManagedOriginal::new(
+        media.id.clone(),
+        "synthetic.bin".into(),
+        vec![7; 8 * 1024 * 1024],
+    )
+    .unwrap();
     db.insert_original(&original).unwrap();
-    let snapshot=a.backup_now().unwrap();
-    let dest=dir.join("restored.db");
-    Application::restore_backup_to(&snapshot,&dest).unwrap();
-    let restored=kinforge_storage::Database::open(&dest).unwrap();
-    assert_eq!(restored.stats().unwrap().people,5000);
-    assert_eq!(restored.stats().unwrap().events,5000);
-    assert_eq!(restored.get_original(&media.id).unwrap().bytes,original.bytes);
+    let snapshot = a.backup_now().unwrap();
+    let dest = dir.join("restored.db");
+    Application::restore_backup_to(&snapshot, &dest).unwrap();
+    let restored = kinforge_storage::Database::open(&dest).unwrap();
+    assert_eq!(restored.stats().unwrap().people, 5000);
+    assert_eq!(restored.stats().unwrap().events, 5000);
+    assert_eq!(
+        restored.get_original(&media.id).unwrap().bytes,
+        original.bytes
+    );
 }
 
 #[test]
 fn event_place_selection_and_checked_edits_preserve_distinct_same_named_places() {
-    let a=app();
-    let p=a.add_person(Some("Subject"),None,Sex::Unknown,None).unwrap();
-    let region=a.add_place("Region",None,None,None).unwrap();
-    let one=a.add_place("Town",None,None,Some(region.id.clone())).unwrap();
-    let two=a.add_place("Town",None,None,None).unwrap();
-    let event=a.add_event_at_place(p.id.clone(),EventType::Birth,None,Some(two.id.clone()),None).unwrap();
-    assert_eq!(event.place_id,Some(two.id.clone()));
-    assert_eq!(a.list_places().unwrap().len(),3);
-    let mut revised=one.clone();revised.name="Town (historical name)".into();
-    a.update_place_checked(&one,revised.clone()).unwrap();
-    assert!(a.update_place_checked(&one,one.clone()).is_err());
-    assert_eq!(a.get_place(&one.id).unwrap(),revised);
-    assert_eq!(a.get_place(&two.id).unwrap(),two);
+    let a = app();
+    let p = a
+        .add_person(Some("Subject"), None, Sex::Unknown, None)
+        .unwrap();
+    let region = a.add_place("Region", None, None, None).unwrap();
+    let one = a
+        .add_place("Town", None, None, Some(region.id.clone()))
+        .unwrap();
+    let two = a.add_place("Town", None, None, None).unwrap();
+    let event = a
+        .add_event_at_place(
+            p.id.clone(),
+            EventType::Birth,
+            None,
+            Some(two.id.clone()),
+            None,
+        )
+        .unwrap();
+    assert_eq!(event.place_id, Some(two.id.clone()));
+    assert_eq!(a.list_places().unwrap().len(), 3);
+    let mut revised = one.clone();
+    revised.name = "Town (historical name)".into();
+    a.update_place_checked(&one, revised.clone()).unwrap();
+    assert!(a.update_place_checked(&one, one.clone()).is_err());
+    assert_eq!(a.get_place(&one.id).unwrap(), revised);
+    assert_eq!(a.get_place(&two.id).unwrap(), two);
 }
 
 #[test]
 fn background_backup_receipt_does_not_acknowledge_later_edits_or_other_sessions() {
-    let dir=std::env::temp_dir().join(format!("kf-worker-{}",PersonId::new()));
+    let dir = std::env::temp_dir().join(format!("kf-worker-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:true,
-        secondary_backup_dir:Some(dir.join("secondary")),..Default::default()};
-    let a=Application::open_desktop(cfg.clone()).unwrap();
-    a.add_person(Some("Before"),None,Sex::Unknown,None).unwrap();
-    let request=a.prepare_backup(false).unwrap().unwrap();
-    let (send,recv)=std::sync::mpsc::channel();
-    let (ready,started)=std::sync::mpsc::channel();
-    let worker=std::thread::spawn(move||{ready.send(()).unwrap();recv.recv().unwrap();request.execute().unwrap()});
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("family.db"),
+        backup_on_open: true,
+        secondary_backup_dir: Some(dir.join("secondary")),
+        ..Default::default()
+    };
+    let a = Application::open_desktop(cfg.clone()).unwrap();
+    a.add_person(Some("Before"), None, Sex::Unknown, None)
+        .unwrap();
+    let request = a.prepare_backup(false).unwrap().unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let (ready, started) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        ready.send(()).unwrap();
+        recv.recv().unwrap();
+        request.execute().unwrap()
+    });
     started.recv().unwrap();
-    a.add_person(Some("During"),None,Sex::Unknown,None).unwrap();
+    a.add_person(Some("During"), None, Sex::Unknown, None)
+        .unwrap();
     send.send(()).unwrap();
-    let receipt=worker.join().unwrap();
-    let path=a.accept_backup(receipt).unwrap();
+    let receipt = worker.join().unwrap();
+    let path = a.accept_backup(receipt).unwrap();
     assert!(path.is_file());
     assert!(a.prepare_backup(false).unwrap().is_some());
-    let receipt=a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
-    let b=Application::open_desktop(cfg).unwrap();
+    let receipt = a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
+    let b = Application::open_desktop(cfg).unwrap();
     assert!(b.accept_backup(receipt).is_err());
-    let receipt=a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
+    let receipt = a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
     a.accept_backup(receipt).unwrap();
     assert!(a.prepare_backup(false).unwrap().is_none());
-    b.add_person(Some("External"),None,Sex::Unknown,None).unwrap();
+    b.add_person(Some("External"), None, Sex::Unknown, None)
+        .unwrap();
     assert!(a.prepare_backup(false).unwrap().is_some());
 }
 
 #[test]
 fn background_backup_failure_never_marks_changes_backed_up() {
-    let dir=std::env::temp_dir().join(format!("kf-worker-failure-{}",PersonId::new()));
+    let dir = std::env::temp_dir().join(format!("kf-worker-failure-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:true,
-        secondary_backup_dir:Some(dir.join("secondary")),..Default::default()};
-    let a=Application::open_desktop(cfg.clone()).unwrap();
-    a.add_person(Some("Research"),None,Sex::Unknown,None).unwrap();
-    std::fs::write(dir.join("secondary"),b"not a directory").unwrap();
-    let req=a.prepare_backup(false).unwrap().unwrap();
-    assert!(std::thread::spawn(move||req.execute()).join().unwrap().is_err());
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("family.db"),
+        backup_on_open: true,
+        secondary_backup_dir: Some(dir.join("secondary")),
+        ..Default::default()
+    };
+    let a = Application::open_desktop(cfg.clone()).unwrap();
+    a.add_person(Some("Research"), None, Sex::Unknown, None)
+        .unwrap();
+    std::fs::write(dir.join("secondary"), b"not a directory").unwrap();
+    let req = a.prepare_backup(false).unwrap().unwrap();
+    assert!(std::thread::spawn(move || req.execute())
+        .join()
+        .unwrap()
+        .is_err());
     assert!(a.prepare_backup(false).unwrap().is_some());
     assert!(!a.list_backups().unwrap().is_empty());
     std::fs::remove_file(dir.join("secondary")).unwrap();
-    let req=a.prepare_backup(false).unwrap().unwrap();
-    let receipt=std::thread::spawn(move||req.execute()).join().unwrap().unwrap();
+    let req = a.prepare_backup(false).unwrap().unwrap();
+    let receipt = std::thread::spawn(move || req.execute())
+        .join()
+        .unwrap()
+        .unwrap();
     a.accept_backup(receipt).unwrap();
     assert!(a.prepare_backup(false).unwrap().is_none());
-    let b=Application::open_desktop(cfg).unwrap();
-    assert_eq!(b.list_people().unwrap().len(),1);
+    let b = Application::open_desktop(cfg).unwrap();
+    assert_eq!(b.list_people().unwrap().len(), 1);
     assert!(b.prepare_backup(false).unwrap().is_some());
 }
 
 #[test]
 fn background_and_synchronous_backups_share_primary_retention_lock() {
-    let dir=std::env::temp_dir().join(format!("kf-worker-lock-{}",PersonId::new()));
+    let dir = std::env::temp_dir().join(format!("kf-worker-lock-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:false,
-        secondary_backup_dir:Some(dir.join("secondary")),max_backups:1,..Default::default()};
-    let a=Application::open_desktop(cfg).unwrap();
-    let original=a.backup_now().unwrap();
-    let original_bytes=std::fs::read(&original).unwrap();
-    a.add_person(Some("New"),None,Sex::Unknown,None).unwrap();
-    let lock=std::fs::OpenOptions::new().read(true).write(true).open(a.backup_directory().unwrap().join(".backup.lock")).unwrap();
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("family.db"),
+        backup_on_open: false,
+        secondary_backup_dir: Some(dir.join("secondary")),
+        max_backups: 1,
+        ..Default::default()
+    };
+    let a = Application::open_desktop(cfg).unwrap();
+    let original = a.backup_now().unwrap();
+    let original_bytes = std::fs::read(&original).unwrap();
+    a.add_person(Some("New"), None, Sex::Unknown, None).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(a.backup_directory().unwrap().join(".backup.lock"))
+        .unwrap();
     lock.try_lock().unwrap();
-    let request=a.prepare_backup(false).unwrap().unwrap();
-    assert!(std::thread::spawn(move||request.execute()).join().unwrap().is_err());
+    let request = a.prepare_backup(false).unwrap().unwrap();
+    assert!(std::thread::spawn(move || request.execute())
+        .join()
+        .unwrap()
+        .is_err());
     assert!(a.backup_now().is_err());
-    assert_eq!(a.list_backups().unwrap().len(),1);
-    assert_eq!(std::fs::read(&original).unwrap(),original_bytes);
+    assert_eq!(a.list_backups().unwrap().len(), 1);
+    assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
     assert!(a.prepare_backup(false).unwrap().is_some());
     drop(lock);
-    let receipt=a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
-    let new=a.accept_backup(receipt).unwrap();
+    let receipt = a.prepare_backup(false).unwrap().unwrap().execute().unwrap();
+    let new = a.accept_backup(receipt).unwrap();
     assert!(new.is_file());
-    assert_eq!(a.list_backups().unwrap().len(),1);
+    assert_eq!(a.list_backups().unwrap().len(), 1);
     assert!(a.prepare_backup(false).unwrap().is_none());
 }
 
 #[test]
-fn failed_recovery_capture_blocks_destructive_and_unchecked_update_operations(){
-    let dir=std::env::temp_dir().join(format!("kf-recovery-fail-{}",PersonId::new()));
+fn failed_recovery_capture_blocks_destructive_and_unchecked_update_operations() {
+    let dir = std::env::temp_dir().join(format!("kf-recovery-fail-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let a=Application::open(kinforge_config::Config{database_path:dir.join("live.db"),backup_on_open:false,..Default::default()}).unwrap();
-    let p=a.add_person(Some("Preserve"),None,Sex::Unknown,None).unwrap();
-    let recovery=a.recovery_directory().unwrap();
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let a = Application::open(kinforge_config::Config {
+        database_path: dir.join("live.db"),
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let p = a
+        .add_person(Some("Preserve"), None, Sex::Unknown, None)
+        .unwrap();
+    let recovery = a.recovery_directory().unwrap();
     std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
-    std::fs::write(&recovery,b"not a directory").unwrap();
-    let mut changed=p.clone();changed.notes=Some("Must not commit".into());
+    std::fs::write(&recovery, b"not a directory").unwrap();
+    let mut changed = p.clone();
+    changed.notes = Some("Must not commit".into());
     assert!(a.update_person(changed.clone()).is_err());
-    assert!(a.update_person_checked(&p,changed.clone()).is_err());
+    assert!(a.update_person_checked(&p, changed.clone()).is_err());
     assert!(a.delete_person(&p.id).is_err());
-    assert_eq!(a.get_person(&p.id).unwrap(),p);
+    assert_eq!(a.get_person(&p.id).unwrap(), p);
     std::fs::remove_file(&recovery).unwrap();
     a.update_person(changed.clone()).unwrap();
-    assert_eq!(a.get_person(&p.id).unwrap(),changed);
-    let usage=a.recovery_details().unwrap();
-    assert_eq!(usage.points.len(),1);
-    let restored=dir.join("restored.db");
-    Application::restore_backup_to(&usage.points[0].path,&restored).unwrap();
-    assert_eq!(kinforge_storage::Database::open(restored).unwrap().get_person(&p.id).unwrap(),p);
+    assert_eq!(a.get_person(&p.id).unwrap(), changed);
+    let usage = a.recovery_details().unwrap();
+    assert_eq!(usage.points.len(), 1);
+    let restored = dir.join("restored.db");
+    Application::restore_backup_to(&usage.points[0].path, &restored).unwrap();
+    assert_eq!(
+        kinforge_storage::Database::open(restored)
+            .unwrap()
+            .get_person(&p.id)
+            .unwrap(),
+        p
+    );
 }
 
 #[test]
-fn media_library_checked_operations_preserve_originals_and_reject_stale_deletion(){
-    let dir=std::env::temp_dir().join(format!("kf-media-library-{}",MediaId::new()));
-    std::fs::create_dir(&dir).unwrap();
-    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let a=Application::open(kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:false,..Default::default()}).unwrap();
-    let p=a.add_person(Some("Synthetic"),None,Sex::Unknown,None).unwrap();
-    let src=a.add_source("Register",None,None,None,None,None).unwrap();
-    let ev=a.add_event(p.id.clone(),EventType::Birth,None,None,None).unwrap();
-    let input=dir.join("original.bin");std::fs::write(&input,b"immutable scan").unwrap();
-    let media=Media::new("Original",MediaType::Document);
-    assert!(a.preserve_media(media.clone(),&input,Some((MediaEntityType::Person,PersonId::new().as_str()))).is_err());
-    assert!(a.list_media().unwrap().is_empty());assert!(a.list_original_info().unwrap().is_empty());
-    let media=a.preserve_media(media,&input,Some((MediaEntityType::Source,src.id.as_str()))).unwrap();
-    let mut updated=media.clone();updated.title="Revised metadata".into();
-    a.update_media_checked(&media,updated.clone()).unwrap();
-    assert!(a.update_media_checked(&media,media.clone()).is_err());
-    let links=a.list_media_links_for_media(&media.id).unwrap();
-    let added=a.attach_media(&media.id,MediaEntityType::Person,&p.id.as_str()).unwrap();
-    assert!(a.attach_media(&media.id,MediaEntityType::Person,&p.id.as_str()).is_err());
-    a.attach_media(&media.id,MediaEntityType::Event,&ev.id.as_str()).unwrap();
-    assert!(a.delete_media_checked(&updated,&links,true).is_err());
-    a.detach_media_checked(&added).unwrap();assert!(a.detach_media_checked(&added).is_err());
-    a.verify_original(&media.id).unwrap();
-    let links=a.list_media_links_for_media(&media.id).unwrap();
-    a.delete_media_checked(&updated,&links,true).unwrap();
-    assert!(a.get_media(&media.id).is_err());assert!(a.list_original_info().unwrap().is_empty());
-    assert_eq!(std::fs::read(&input).unwrap(),b"immutable scan");
-    let point=a.recovery_details().unwrap().points.remove(0);
-    let restored=dir.join("restored.db");Application::restore_backup_to(&point.path,&restored).unwrap();
-    let db=kinforge_storage::Database::open(restored).unwrap();
-    assert_eq!(db.get_media(&media.id).unwrap(),updated);
-    assert_eq!(db.get_original(&media.id).unwrap().bytes,b"immutable scan");
-    assert_eq!(db.list_media_links_for_media(&media.id).unwrap(),links);
-}
-
-#[test]
-fn reference_upgrade_does_not_replace_original_or_permit_stale_delete(){
-    let dir=std::env::temp_dir().join(format!("kf-media-upgrade-{}",MediaId::new()));
-    std::fs::create_dir(&dir).unwrap();
-    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let a=app();
-    assert!(a.create_media(Media::new(" ",MediaType::Other),None).is_err());
-    let m=a.create_media(Media::new("Reference",MediaType::Document),None).unwrap();
-    let path=dir.join("scan.txt");std::fs::write(&path,b"first").unwrap();
-    a.preserve_existing_media(&m,&path).unwrap();
-    assert!(a.delete_media_checked(&m,&[],false).is_err());
-    std::fs::write(&path,b"second").unwrap();
-    assert!(a.preserve_existing_media(&m,&path).is_err());
-    assert_eq!(a.database().get_original(&m.id).unwrap().bytes,b"first");
-}
-
-#[test]
-fn reviewed_merge_preserves_all_evidence_and_restores_both_identities(){
-    let dir=std::env::temp_dir().join(format!("kf-reviewed-merge-{}",PersonId::new()));
+fn media_library_checked_operations_preserve_originals_and_reject_stale_deletion() {
+    let dir = std::env::temp_dir().join(format!("kf-media-library-{}", MediaId::new()));
     std::fs::create_dir(&dir).unwrap();
     struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=kinforge_config::Config{database_path:dir.join("tree.db"),backup_on_open:false,..Default::default()};
-    let a=Application::open(cfg.clone()).unwrap();
-    let from=a.add_person(Some("Johannes"),Some("Example"),Sex::Male,Some("First reading")).unwrap();
-    let to=a.add_person(Some("Johannes"),Some("Example"),Sex::Unknown,Some("Second reading")).unwrap();
-    let child=a.add_person(Some("Child"),None,Sex::Unknown,None).unwrap();
-    let source=a.add_source("Synthetic register",None,None,None,None,None).unwrap();
-    let e1=a.add_event(from.id.clone(),EventType::Birth,Some(EventDate::Verbatim("1837".into())),None,Some("First")).unwrap();
-    let e2=a.add_event(to.id.clone(),EventType::Birth,Some(EventDate::Verbatim("1838".into())),None,Some("Second")).unwrap();
-    let c1=a.add_citation(source.id.clone(),e1.id.clone(),Some("folio 1"),ConfidenceLevel::Primary,Some("First evidence")).unwrap();
-    let c2=a.add_citation(source.id.clone(),e2.id.clone(),Some("folio 2"),ConfidenceLevel::Primary,Some("Second evidence")).unwrap();
-    let r1=a.add_relationship(RelationshipType::ParentChild,from.id.clone(),child.id.clone(),Some("First link")).unwrap();
-    let r2=a.add_relationship(RelationshipType::ParentChild,to.id.clone(),child.id.clone(),Some("Second link")).unwrap();
-    let task=a.add_task("Review",Some(from.id.clone()),TaskPriority::High,None).unwrap();
-    let mut claim=EvidenceClaim::new(from.id.clone(),source.id.clone());claim.field="Mother".into();claim.proposed_value="Reading A".into();
-    a.create_claim(claim.clone()).unwrap();
-    let mut other_claim=EvidenceClaim::new(to.id.clone(),source.id.clone());other_claim.field="Mother".into();other_claim.proposed_value="Reading B".into();
-    a.create_claim(other_claim.clone()).unwrap();
-    let scan=dir.join("original.bin");std::fs::write(&scan,b"preserved research evidence").unwrap();
-    let m=a.import_original("Scan",MediaType::Document,&scan,Some((MediaEntityType::Person,from.id.as_str()))).unwrap();
-    let shared=a.attach_media(&m.id,MediaEntityType::Person,&to.id.as_str()).unwrap();
-    let before_links=a.list_media_links_for_media(&m.id).unwrap();
-    let event_link=a.attach_media(&m.id,MediaEntityType::Event,&e1.id.as_str()).unwrap();
-    assert_eq!(a.duplicate_person_candidates(&to.id).unwrap(),vec![from.clone()]);
-    let review=a.review_person_merge(&from.id,&to.id).unwrap();
-    assert!(review.blockers.is_empty());assert!(review.warnings.len()>=4);
-    assert_eq!(review.source.events[0].1,vec![c1.clone()]);
-    let result=a.commit_person_merge(&review).unwrap();
-    assert_eq!(result.person.id,to.id);assert_eq!(result.person.sex,Sex::Male);
-    assert!(result.person.notes.as_ref().unwrap().contains("First reading"));
-    assert!(result.person.notes.as_ref().unwrap().contains("Second reading"));
-    assert!(a.get_person(&from.id).is_err());
-    assert_eq!(a.list_events_for_person(&to.id).unwrap().len(),2);
-    assert_eq!(a.list_citations_for_event(&e1.id).unwrap(),vec![c1]);
-    assert_eq!(a.list_citations_for_event(&e2.id).unwrap(),vec![c2]);
-    let mut expected=r1;expected.person1_id=to.id.clone();
-    assert_eq!(a.get_relationship(&expected.id).unwrap(),expected);
-    assert_eq!(a.get_relationship(&r2.id).unwrap(),r2);
-    assert_eq!(a.get_task(&task.id).unwrap().person_id,Some(to.id.clone()));
-    claim.person_id=to.id.clone();let claims=a.list_claims().unwrap();
-    assert!(claims.contains(&claim));assert!(claims.contains(&other_claim));
-    let links=a.list_media_links_for_media(&m.id).unwrap();
-    assert_eq!(links.len(),3);assert!(links.contains(&shared));assert!(links.contains(&event_link));
-    for mut l in before_links{l.entity_id=to.id.as_str();assert!(links.contains(&l));}
-    assert_eq!(a.list_media_for_person(&to.id).unwrap(),vec![m.clone()]);
-    assert_eq!(a.database().get_original(&m.id).unwrap().bytes,b"preserved research evidence");
-    let restored=dir.join("recovered.db");Application::restore_backup_to(&result.recovery.unwrap(),&restored).unwrap();
-    let db=kinforge_storage::Database::open(restored).unwrap();
-    assert_eq!(db.get_person(&from.id).unwrap(),from);assert_eq!(db.get_person(&to.id).unwrap(),to);
-    assert_eq!(db.get_event(&e1.id).unwrap(),e1);assert_eq!(db.get_event(&e2.id).unwrap(),e2);
-    assert_eq!(db.get_original(&m.id).unwrap().bytes,b"preserved research evidence");
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let a = Application::open(kinforge_config::Config {
+        database_path: dir.join("family.db"),
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let p = a
+        .add_person(Some("Synthetic"), None, Sex::Unknown, None)
+        .unwrap();
+    let src = a
+        .add_source("Register", None, None, None, None, None)
+        .unwrap();
+    let ev = a
+        .add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
+    let input = dir.join("original.bin");
+    std::fs::write(&input, b"immutable scan").unwrap();
+    let media = Media::new("Original", MediaType::Document);
+    assert!(a
+        .preserve_media(
+            media.clone(),
+            &input,
+            Some((MediaEntityType::Person, PersonId::new().as_str()))
+        )
+        .is_err());
+    assert!(a.list_media().unwrap().is_empty());
+    assert!(a.list_original_info().unwrap().is_empty());
+    let media = a
+        .preserve_media(
+            media,
+            &input,
+            Some((MediaEntityType::Source, src.id.as_str())),
+        )
+        .unwrap();
+    let mut updated = media.clone();
+    updated.title = "Revised metadata".into();
+    a.update_media_checked(&media, updated.clone()).unwrap();
+    assert!(a.update_media_checked(&media, media.clone()).is_err());
+    let links = a.list_media_links_for_media(&media.id).unwrap();
+    let added = a
+        .attach_media(&media.id, MediaEntityType::Person, &p.id.as_str())
+        .unwrap();
+    assert!(a
+        .attach_media(&media.id, MediaEntityType::Person, &p.id.as_str())
+        .is_err());
+    a.attach_media(&media.id, MediaEntityType::Event, &ev.id.as_str())
+        .unwrap();
+    assert!(a.delete_media_checked(&updated, &links, true).is_err());
+    a.detach_media_checked(&added).unwrap();
+    assert!(a.detach_media_checked(&added).is_err());
+    a.verify_original(&media.id).unwrap();
+    let links = a.list_media_links_for_media(&media.id).unwrap();
+    a.delete_media_checked(&updated, &links, true).unwrap();
+    assert!(a.get_media(&media.id).is_err());
+    assert!(a.list_original_info().unwrap().is_empty());
+    assert_eq!(std::fs::read(&input).unwrap(), b"immutable scan");
+    let point = a.recovery_details().unwrap().points.remove(0);
+    let restored = dir.join("restored.db");
+    Application::restore_backup_to(&point.path, &restored).unwrap();
+    let db = kinforge_storage::Database::open(restored).unwrap();
+    assert_eq!(db.get_media(&media.id).unwrap(), updated);
+    assert_eq!(db.get_original(&media.id).unwrap().bytes, b"immutable scan");
+    assert_eq!(db.list_media_links_for_media(&media.id).unwrap(), links);
 }
 
 #[test]
-fn reviewed_merge_rejects_local_external_and_cross_session_staleness(){
-    let dir=std::env::temp_dir().join(format!("kf-merge-stale-{}",PersonId::new()));std::fs::create_dir(&dir).unwrap();
-    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=kinforge_config::Config{database_path:dir.join("tree.db"),backup_on_open:false,..Default::default()};
-    let a=Application::open(cfg.clone()).unwrap();
-    let p=a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();let q=a.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
-    let review=a.review_person_merge(&p.id,&q.id).unwrap();
-    a.add_event(p.id.clone(),EventType::Birth,None,None,None).unwrap();
+fn reference_upgrade_does_not_replace_original_or_permit_stale_delete() {
+    let dir = std::env::temp_dir().join(format!("kf-media-upgrade-{}", MediaId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let a = app();
+    assert!(a
+        .create_media(Media::new(" ", MediaType::Other), None)
+        .is_err());
+    let m = a
+        .create_media(Media::new("Reference", MediaType::Document), None)
+        .unwrap();
+    let path = dir.join("scan.txt");
+    std::fs::write(&path, b"first").unwrap();
+    a.preserve_existing_media(&m, &path).unwrap();
+    assert!(a.delete_media_checked(&m, &[], false).is_err());
+    std::fs::write(&path, b"second").unwrap();
+    assert!(a.preserve_existing_media(&m, &path).is_err());
+    assert_eq!(a.database().get_original(&m.id).unwrap().bytes, b"first");
+}
+
+#[test]
+fn reviewed_merge_preserves_all_evidence_and_restores_both_identities() {
+    let dir = std::env::temp_dir().join(format!("kf-reviewed-merge-{}", PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("tree.db"),
+        backup_on_open: false,
+        ..Default::default()
+    };
+    let a = Application::open(cfg.clone()).unwrap();
+    let from = a
+        .add_person(
+            Some("Johannes"),
+            Some("Example"),
+            Sex::Male,
+            Some("First reading"),
+        )
+        .unwrap();
+    let to = a
+        .add_person(
+            Some("Johannes"),
+            Some("Example"),
+            Sex::Unknown,
+            Some("Second reading"),
+        )
+        .unwrap();
+    let child = a
+        .add_person(Some("Child"), None, Sex::Unknown, None)
+        .unwrap();
+    let source = a
+        .add_source("Synthetic register", None, None, None, None, None)
+        .unwrap();
+    let e1 = a
+        .add_event(
+            from.id.clone(),
+            EventType::Birth,
+            Some(EventDate::Verbatim("1837".into())),
+            None,
+            Some("First"),
+        )
+        .unwrap();
+    let e2 = a
+        .add_event(
+            to.id.clone(),
+            EventType::Birth,
+            Some(EventDate::Verbatim("1838".into())),
+            None,
+            Some("Second"),
+        )
+        .unwrap();
+    let c1 = a
+        .add_citation(
+            source.id.clone(),
+            e1.id.clone(),
+            Some("folio 1"),
+            ConfidenceLevel::Primary,
+            Some("First evidence"),
+        )
+        .unwrap();
+    let c2 = a
+        .add_citation(
+            source.id.clone(),
+            e2.id.clone(),
+            Some("folio 2"),
+            ConfidenceLevel::Primary,
+            Some("Second evidence"),
+        )
+        .unwrap();
+    let r1 = a
+        .add_relationship(
+            RelationshipType::ParentChild,
+            from.id.clone(),
+            child.id.clone(),
+            Some("First link"),
+        )
+        .unwrap();
+    let r2 = a
+        .add_relationship(
+            RelationshipType::ParentChild,
+            to.id.clone(),
+            child.id.clone(),
+            Some("Second link"),
+        )
+        .unwrap();
+    let task = a
+        .add_task("Review", Some(from.id.clone()), TaskPriority::High, None)
+        .unwrap();
+    let mut claim = EvidenceClaim::new(from.id.clone(), source.id.clone());
+    claim.field = "Mother".into();
+    claim.proposed_value = "Reading A".into();
+    a.create_claim(claim.clone()).unwrap();
+    let mut other_claim = EvidenceClaim::new(to.id.clone(), source.id.clone());
+    other_claim.field = "Mother".into();
+    other_claim.proposed_value = "Reading B".into();
+    a.create_claim(other_claim.clone()).unwrap();
+    let scan = dir.join("original.bin");
+    std::fs::write(&scan, b"preserved research evidence").unwrap();
+    let m = a
+        .import_original(
+            "Scan",
+            MediaType::Document,
+            &scan,
+            Some((MediaEntityType::Person, from.id.as_str())),
+        )
+        .unwrap();
+    let shared = a
+        .attach_media(&m.id, MediaEntityType::Person, &to.id.as_str())
+        .unwrap();
+    let before_links = a.list_media_links_for_media(&m.id).unwrap();
+    let event_link = a
+        .attach_media(&m.id, MediaEntityType::Event, &e1.id.as_str())
+        .unwrap();
+    assert_eq!(
+        a.duplicate_person_candidates(&to.id).unwrap(),
+        vec![from.clone()]
+    );
+    let review = a.review_person_merge(&from.id, &to.id).unwrap();
+    assert!(review.blockers.is_empty());
+    assert!(review.warnings.len() >= 4);
+    assert_eq!(review.source.events[0].1, vec![c1.clone()]);
+    let result = a.commit_person_merge(&review).unwrap();
+    assert_eq!(result.person.id, to.id);
+    assert_eq!(result.person.sex, Sex::Male);
+    assert!(result
+        .person
+        .notes
+        .as_ref()
+        .unwrap()
+        .contains("First reading"));
+    assert!(result
+        .person
+        .notes
+        .as_ref()
+        .unwrap()
+        .contains("Second reading"));
+    assert!(a.get_person(&from.id).is_err());
+    assert_eq!(a.list_events_for_person(&to.id).unwrap().len(), 2);
+    assert_eq!(a.list_citations_for_event(&e1.id).unwrap(), vec![c1]);
+    assert_eq!(a.list_citations_for_event(&e2.id).unwrap(), vec![c2]);
+    let mut expected = r1;
+    expected.person1_id = to.id.clone();
+    assert_eq!(a.get_relationship(&expected.id).unwrap(), expected);
+    assert_eq!(a.get_relationship(&r2.id).unwrap(), r2);
+    assert_eq!(a.get_task(&task.id).unwrap().person_id, Some(to.id.clone()));
+    claim.person_id = to.id.clone();
+    let claims = a.list_claims().unwrap();
+    assert!(claims.contains(&claim));
+    assert!(claims.contains(&other_claim));
+    let links = a.list_media_links_for_media(&m.id).unwrap();
+    assert_eq!(links.len(), 3);
+    assert!(links.contains(&shared));
+    assert!(links.contains(&event_link));
+    for mut l in before_links {
+        l.entity_id = to.id.as_str();
+        assert!(links.contains(&l));
+    }
+    assert_eq!(a.list_media_for_person(&to.id).unwrap(), vec![m.clone()]);
+    assert_eq!(
+        a.database().get_original(&m.id).unwrap().bytes,
+        b"preserved research evidence"
+    );
+    let restored = dir.join("recovered.db");
+    Application::restore_backup_to(&result.recovery.unwrap(), &restored).unwrap();
+    let db = kinforge_storage::Database::open(restored).unwrap();
+    assert_eq!(db.get_person(&from.id).unwrap(), from);
+    assert_eq!(db.get_person(&to.id).unwrap(), to);
+    assert_eq!(db.get_event(&e1.id).unwrap(), e1);
+    assert_eq!(db.get_event(&e2.id).unwrap(), e2);
+    assert_eq!(
+        db.get_original(&m.id).unwrap().bytes,
+        b"preserved research evidence"
+    );
+}
+
+#[test]
+fn reviewed_merge_rejects_local_external_and_cross_session_staleness() {
+    let dir = std::env::temp_dir().join(format!("kf-merge-stale-{}", PersonId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("tree.db"),
+        backup_on_open: false,
+        ..Default::default()
+    };
+    let a = Application::open(cfg.clone()).unwrap();
+    let p = a
+        .add_person(Some("First"), None, Sex::Unknown, None)
+        .unwrap();
+    let q = a
+        .add_person(Some("Second"), None, Sex::Unknown, None)
+        .unwrap();
+    let review = a.review_person_merge(&p.id, &q.id).unwrap();
+    a.add_event(p.id.clone(), EventType::Birth, None, None, None)
+        .unwrap();
     assert!(a.commit_person_merge(&review).is_err());
-    let review=a.review_person_merge(&p.id,&q.id).unwrap();
-    let b=Application::open(cfg).unwrap();
+    let review = a.review_person_merge(&p.id, &q.id).unwrap();
+    let b = Application::open(cfg).unwrap();
     assert!(b.commit_person_merge(&review).is_err());
-    b.add_event(q.id.clone(),EventType::Death,None,None,None).unwrap();
+    b.add_event(q.id.clone(), EventType::Death, None, None, None)
+        .unwrap();
     assert!(a.commit_person_merge(&review).is_err());
-    assert_eq!(a.recovery_details().unwrap().points.len(),0);
-    assert_eq!(a.list_people().unwrap().len(),2);
-    let review=a.review_person_merge(&p.id,&q.id).unwrap();
-    let recovery=a.recovery_directory().unwrap();std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();std::fs::write(&recovery,b"not a directory").unwrap();
-    assert!(a.commit_person_merge(&review).is_err());assert_eq!(a.list_people().unwrap().len(),2);
+    assert_eq!(a.recovery_details().unwrap().points.len(), 0);
+    assert_eq!(a.list_people().unwrap().len(), 2);
+    let review = a.review_person_merge(&p.id, &q.id).unwrap();
+    let recovery = a.recovery_directory().unwrap();
+    std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
+    std::fs::write(&recovery, b"not a directory").unwrap();
+    assert!(a.commit_person_merge(&review).is_err());
+    assert_eq!(a.list_people().unwrap().len(), 2);
     std::fs::remove_file(recovery).unwrap();
     a.commit_person_merge(&review).unwrap();
-    assert_eq!(a.list_people().unwrap().len(),1);
+    assert_eq!(a.list_people().unwrap().len(), 1);
 }
 
 #[test]
-fn reviewed_merge_blockers_prevent_relationship_cycles_and_conflicting_sex(){
-    let a=app();
-    let p=a.add_person(Some("First"),None,Sex::Male,None).unwrap();
-    let q=a.add_person(Some("Second"),None,Sex::Female,None).unwrap();
-    let r=a.add_person(Some("Third"),None,Sex::Unknown,None).unwrap();
-    let s=a.add_person(Some("Fourth"),None,Sex::Unknown,None).unwrap();
-    a.add_relationship(RelationshipType::ParentChild,p.id.clone(),r.id.clone(),None).unwrap();
-    a.add_relationship(RelationshipType::ParentChild,r.id.clone(),s.id.clone(),None).unwrap();
-    for target in [&q.id,&r.id,&s.id]{
-        let review=a.review_person_merge(&p.id,target).unwrap();assert!(!review.blockers.is_empty());
-        assert!(a.commit_person_merge(&review).is_err());assert_eq!(a.list_people().unwrap().len(),4);
+fn reviewed_merge_blockers_prevent_relationship_cycles_and_conflicting_sex() {
+    let a = app();
+    let p = a.add_person(Some("First"), None, Sex::Male, None).unwrap();
+    let q = a
+        .add_person(Some("Second"), None, Sex::Female, None)
+        .unwrap();
+    let r = a
+        .add_person(Some("Third"), None, Sex::Unknown, None)
+        .unwrap();
+    let s = a
+        .add_person(Some("Fourth"), None, Sex::Unknown, None)
+        .unwrap();
+    a.add_relationship(
+        RelationshipType::ParentChild,
+        p.id.clone(),
+        r.id.clone(),
+        None,
+    )
+    .unwrap();
+    a.add_relationship(
+        RelationshipType::ParentChild,
+        r.id.clone(),
+        s.id.clone(),
+        None,
+    )
+    .unwrap();
+    for target in [&q.id, &r.id, &s.id] {
+        let review = a.review_person_merge(&p.id, target).unwrap();
+        assert!(!review.blockers.is_empty());
+        assert!(a.commit_person_merge(&review).is_err());
+        assert_eq!(a.list_people().unwrap().len(), 4);
     }
 }
 
 #[test]
-fn backup_policy_probe_preserves_existing_copies_and_rejects_overlap(){
+fn backup_policy_probe_preserves_existing_copies_and_rejects_overlap() {
     use kinforge_config::BackupPolicy;
-    let dir=std::env::temp_dir().join(format!("kf-policy-probe-{}",PersonId::new()));
+    let dir = std::env::temp_dir().join(format!("kf-policy-probe-{}", PersonId::new()));
     std::fs::create_dir(&dir).unwrap();
-    struct Cleanup(std::path::PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-    let _cleanup=Cleanup(dir.clone());
-    let cfg=kinforge_config::Config{database_path:dir.join("family.db"),backup_on_open:false,secondary_backup_dir:Some(dir.join("old-nas")),..Default::default()};
-    let mut a=Application::open_desktop(cfg).unwrap();
-    a.add_person(Some("Evidence"),None,Sex::Unknown,None).unwrap();
-    let primary=a.backup_now().unwrap();
-    let key=kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
-    let old=a.config.secondary_backup_dir.as_ref().unwrap().join("family.db").join(&key).join(primary.file_name().unwrap());
-    let old_bytes=std::fs::read(&old).unwrap();
-    let mut p=BackupPolicy::from_config(&a.config);
-    for bad in [a.backup_directory().unwrap(),a.recovery_directory().unwrap(),dir.clone(),std::path::PathBuf::from("relative") ]{
-        p.secondary_backup_dir=Some(bad);assert!(Application::validate_backup_policy(&a.config.database_path,&p).is_err());
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
-    let bad=dir.join("not-dir");std::fs::write(&bad,b"do not replace").unwrap();
-    p.secondary_backup_dir=Some(bad.clone());assert!(Application::validate_backup_policy(&a.config.database_path,&p).is_err());
-    assert_eq!(std::fs::read(&bad).unwrap(),b"do not replace");
-    let next=dir.join("new-nas");p.secondary_backup_dir=Some(next.clone());
-    Application::validate_backup_policy(&a.config.database_path,&p).unwrap();
-    let namespace=next.join("family.db").join(&key);
-    assert!(std::fs::read_dir(&namespace).unwrap().all(|e|e.unwrap().file_name()==".backup.lock"));
-    let lock=std::fs::OpenOptions::new().read(true).write(true).open(namespace.join(".backup.lock")).unwrap();lock.try_lock().unwrap();
-    assert!(Application::validate_backup_policy(&a.config.database_path,&p).is_err());drop(lock);
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("family.db"),
+        backup_on_open: false,
+        secondary_backup_dir: Some(dir.join("old-nas")),
+        ..Default::default()
+    };
+    let mut a = Application::open_desktop(cfg).unwrap();
+    a.add_person(Some("Evidence"), None, Sex::Unknown, None)
+        .unwrap();
+    let primary = a.backup_now().unwrap();
+    let key = kinforge_storage::backup::backup_namespace(&a.backup_directory().unwrap()).unwrap();
+    let old = a
+        .config
+        .secondary_backup_dir
+        .as_ref()
+        .unwrap()
+        .join("family.db")
+        .join(&key)
+        .join(primary.file_name().unwrap());
+    let old_bytes = std::fs::read(&old).unwrap();
+    let mut p = BackupPolicy::from_config(&a.config);
+    for bad in [
+        a.backup_directory().unwrap(),
+        a.recovery_directory().unwrap(),
+        dir.clone(),
+        std::path::PathBuf::from("relative"),
+    ] {
+        p.secondary_backup_dir = Some(bad);
+        assert!(Application::validate_backup_policy(&a.config.database_path, &p).is_err());
+    }
+    let bad = dir.join("not-dir");
+    std::fs::write(&bad, b"do not replace").unwrap();
+    p.secondary_backup_dir = Some(bad.clone());
+    assert!(Application::validate_backup_policy(&a.config.database_path, &p).is_err());
+    assert_eq!(std::fs::read(&bad).unwrap(), b"do not replace");
+    let next = dir.join("new-nas");
+    p.secondary_backup_dir = Some(next.clone());
+    Application::validate_backup_policy(&a.config.database_path, &p).unwrap();
+    let namespace = next.join("family.db").join(&key);
+    assert!(std::fs::read_dir(&namespace)
+        .unwrap()
+        .all(|e| e.unwrap().file_name() == ".backup.lock"));
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(namespace.join(".backup.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    assert!(Application::validate_backup_policy(&a.config.database_path, &p).is_err());
+    drop(lock);
     assert!(a.prepare_backup(false).unwrap().is_none());
     assert!(a.apply_backup_policy(&p));
     assert!(a.prepare_backup(false).unwrap().is_some());
-    let new=a.backup_if_changed().unwrap().unwrap();
-    let copy=namespace.join(new.file_name().unwrap());
-    assert!(copy.is_file());assert_eq!(std::fs::read(&old).unwrap(),old_bytes);
-    let restored=dir.join("restored.db");Application::restore_backup_to(&copy,&restored).unwrap();
-    assert_eq!(kinforge_storage::Database::open(restored).unwrap().list_people().unwrap().len(),1);
+    let new = a.backup_if_changed().unwrap().unwrap();
+    let copy = namespace.join(new.file_name().unwrap());
+    assert!(copy.is_file());
+    assert_eq!(std::fs::read(&old).unwrap(), old_bytes);
+    let restored = dir.join("restored.db");
+    Application::restore_backup_to(&copy, &restored).unwrap();
+    assert_eq!(
+        kinforge_storage::Database::open(restored)
+            .unwrap()
+            .list_people()
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(a.prepare_backup(false).unwrap().is_none());
-    p.automatic_backup_minutes=3;assert!(!a.apply_backup_policy(&p));assert!(a.prepare_backup(false).unwrap().is_none());
+    p.automatic_backup_minutes = 3;
+    assert!(!a.apply_backup_policy(&p));
+    assert!(a.prepare_backup(false).unwrap().is_none());
 }
 
 #[test]
 fn event_edits_and_reviewed_merges_preserve_all_adoption_participants() {
-    let a=app();
-    let child=a.add_person(Some("Child"),None,Sex::Unknown,None).unwrap();
-    let first=a.add_person(Some("First"),None,Sex::Unknown,None).unwrap();
-    let second=a.add_person(Some("Second"),None,Sex::Unknown,None).unwrap();
-    let duplicate=a.add_person(Some("Duplicate"),None,Sex::Unknown,None).unwrap();
-    let mut event=kinforge_core::models::Event::new(EventType::Adoption,child.id.clone());
-    event.partner_id=Some(first.id.clone());
-    event.additional_parent_id=Some(second.id.clone());
+    let a = app();
+    let child = a
+        .add_person(Some("Child"), None, Sex::Unknown, None)
+        .unwrap();
+    let first = a
+        .add_person(Some("First"), None, Sex::Unknown, None)
+        .unwrap();
+    let second = a
+        .add_person(Some("Second"), None, Sex::Unknown, None)
+        .unwrap();
+    let duplicate = a
+        .add_person(Some("Duplicate"), None, Sex::Unknown, None)
+        .unwrap();
+    let mut event = kinforge_core::models::Event::new(EventType::Adoption, child.id.clone());
+    event.partner_id = Some(first.id.clone());
+    event.additional_parent_id = Some(second.id.clone());
     a.database().insert_event(&event).unwrap();
     for altered in [
-        {let mut e=event.clone();e.person_id=duplicate.id.clone();e},
-        {let mut e=event.clone();e.partner_id=Some(duplicate.id.clone());e},
-        {let mut e=event.clone();e.additional_parent_id=Some(duplicate.id.clone());e},
-        {let mut e=event.clone();e.additional_parent_id=None;e}
+        {
+            let mut e = event.clone();
+            e.person_id = duplicate.id.clone();
+            e
+        },
+        {
+            let mut e = event.clone();
+            e.partner_id = Some(duplicate.id.clone());
+            e
+        },
+        {
+            let mut e = event.clone();
+            e.additional_parent_id = Some(duplicate.id.clone());
+            e
+        },
+        {
+            let mut e = event.clone();
+            e.additional_parent_id = None;
+            e
+        },
     ] {
         assert!(a.update_event(altered).is_err());
-        assert_eq!(a.get_event(&event.id).unwrap(),event);
+        assert_eq!(a.get_event(&event.id).unwrap(), event);
     }
-    for (source,target) in [(&child.id,&second.id),(&first.id,&second.id),(&second.id,&first.id)] {
-        let review=a.review_person_merge(source,target).unwrap();
-        assert!(review.blockers.iter().any(|s|s.contains("same joint event")));
+    for (source, target) in [
+        (&child.id, &second.id),
+        (&first.id, &second.id),
+        (&second.id, &first.id),
+    ] {
+        let review = a.review_person_merge(source, target).unwrap();
+        assert!(review
+            .blockers
+            .iter()
+            .any(|s| s.contains("same joint event")));
         assert!(a.commit_person_merge(&review).is_err());
-        assert_eq!(a.get_event(&event.id).unwrap(),event);
+        assert_eq!(a.get_event(&event.id).unwrap(), event);
     }
-    event.description=Some("Reviewed adoption".into());
+    event.description = Some("Reviewed adoption".into());
     a.update_event(event.clone()).unwrap();
-    assert_eq!(a.get_event(&event.id).unwrap(),event);
-    let review=a.review_person_merge(&second.id,&duplicate.id).unwrap();
+    assert_eq!(a.get_event(&event.id).unwrap(), event);
+    let review = a.review_person_merge(&second.id, &duplicate.id).unwrap();
     assert!(review.blockers.is_empty());
     a.commit_person_merge(&review).unwrap();
-    event.additional_parent_id=Some(duplicate.id.clone());
-    assert_eq!(a.get_event(&event.id).unwrap(),event);
-    assert_eq!(a.list_events_for_person(&duplicate.id).unwrap(),vec![event]);
-    assert_eq!(a.list_people().unwrap().len(),3);
+    event.additional_parent_id = Some(duplicate.id.clone());
+    assert_eq!(a.get_event(&event.id).unwrap(), event);
+    assert_eq!(
+        a.list_events_for_person(&duplicate.id).unwrap(),
+        vec![event]
+    );
+    assert_eq!(a.list_people().unwrap().len(), 3);
 }

@@ -79,11 +79,23 @@ pub fn handle(cmd: CitationCommands, app: &Application) -> Result<()> {
                 .get_event(&c.event_id)
                 .map(|e| e.event_type.to_string())
                 .unwrap_or_else(|_| "?".to_string());
-            println!("{} {}", "ID:        ".cyan(), c.id.to_string().bright_black());
+            println!(
+                "{} {}",
+                "ID:        ".cyan(),
+                c.id.to_string().bright_black()
+            );
             println!("{} {}", "Source:    ".cyan(), src.bold());
-            println!("{} {}", "Source ID: ".cyan(), c.source_id.to_string().bright_black());
+            println!(
+                "{} {}",
+                "Source ID: ".cyan(),
+                c.source_id.to_string().bright_black()
+            );
             println!("{} {}", "Event:     ".cyan(), event_label.bright_cyan());
-            println!("{} {}", "Event ID:  ".cyan(), c.event_id.to_string().bright_black());
+            println!(
+                "{} {}",
+                "Event ID:  ".cyan(),
+                c.event_id.to_string().bright_black()
+            );
             if let Some(ref p) = c.page {
                 println!("{} {}", "Page:      ".cyan(), p.yellow());
             }
@@ -141,21 +153,13 @@ pub fn handle(cmd: CitationCommands, app: &Application) -> Result<()> {
                 citation.notes = Some(n);
             }
             app.update_citation(citation)?;
-            println!(
-                "{} {}",
-                "Updated:".green().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Updated:".green().bold(), id.bright_black());
         }
 
         CitationCommands::Delete { id } => {
             let cid = app.resolve_citation_id(&id)?;
             app.delete_citation(&cid)?;
-            println!(
-                "{} {}",
-                "Deleted:".yellow().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Deleted:".yellow().bold(), id.bright_black());
         }
     }
     Ok(())

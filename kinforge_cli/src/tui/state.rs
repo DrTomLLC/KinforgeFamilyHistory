@@ -43,15 +43,26 @@ impl Tab {
 
 /// Ordered list of event types available in the TUI add-event popup.
 pub const TUI_EVENT_TYPES: &[&str] = &[
-    "Birth", "Death", "Marriage", "Divorce", "Baptism", "Burial",
-    "Residence", "Occupation", "Census", "Military",
-    "Emigration", "Immigration", "Naturalization", "Education",
+    "Birth",
+    "Death",
+    "Marriage",
+    "Divorce",
+    "Baptism",
+    "Burial",
+    "Residence",
+    "Occupation",
+    "Census",
+    "Military",
+    "Emigration",
+    "Immigration",
+    "Naturalization",
+    "Education",
 ];
 
 /// Relationship types (display label, parse token) for the TUI add-relationship popup.
 pub const TUI_REL_TYPES: &[(&str, &str)] = &[
     ("Parent of", "parent"),
-    ("Child of", "parent"),   // will flip person order
+    ("Child of", "parent"), // will flip person order
     ("Spouse", "spouse"),
     ("Sibling", "sibling"),
     ("Half-sibling", "halfsibling"),
@@ -249,14 +260,14 @@ pub struct TuiState {
     pub source_edit_id: Option<SourceId>,
     pub source_edit_title: String,
     pub source_edit_author: String,
-    pub source_edit_year: String,    // stored as string for typing; parsed on Enter
-    pub source_edit_field: u8,       // 0 = title, 1 = author, 2 = year
+    pub source_edit_year: String, // stored as string for typing; parsed on Enter
+    pub source_edit_field: u8,    // 0 = title, 1 = author, 2 = year
 
     // Inline event creation (from person detail panel)
-    pub event_create_type_idx: usize,   // index into TUI_EVENT_TYPES
-    pub event_create_date: String,      // YYYY-MM-DD or empty
+    pub event_create_type_idx: usize, // index into TUI_EVENT_TYPES
+    pub event_create_date: String,    // YYYY-MM-DD or empty
     pub event_create_place: String,
-    pub event_create_field: u8,         // 0 = type, 1 = date, 2 = place
+    pub event_create_field: u8, // 0 = type, 1 = date, 2 = place
     pub event_create_person_id: Option<PersonId>,
 
     // Inline event edit (from person detail panel)
@@ -264,7 +275,7 @@ pub struct TuiState {
     pub event_edit_type_idx: usize,
     pub event_edit_date: String,
     pub event_edit_place: String,
-    pub event_edit_field: u8,           // 0 = type, 1 = date, 2 = place
+    pub event_edit_field: u8, // 0 = type, 1 = date, 2 = place
 
     // Delete confirmation for events (separate from person/source confirm)
     pub confirm_event_id: Option<EventId>,
@@ -288,11 +299,11 @@ pub struct TuiState {
 
     // Inline citation creation (from person detail panel, selected event)
     pub citation_event_id: Option<EventId>,
-    pub citation_source_buf: String,         // search fragment typed by user
+    pub citation_source_buf: String, // search fragment typed by user
     pub citation_source_matches: Vec<(SourceId, String)>, // (id, title) filtered
-    pub citation_source_cursor: usize,       // which match is highlighted
+    pub citation_source_cursor: usize, // which match is highlighted
     pub citation_page_buf: String,
-    pub citation_field: u8,                  // 0 = source search, 1 = page
+    pub citation_field: u8, // 0 = source search, 1 = page
 }
 
 impl TuiState {
@@ -326,9 +337,18 @@ impl TuiState {
         let tasks = app.list_tasks().unwrap_or_default();
         let task_rows = build_filtered_task_rows(&tasks, TaskStatusFilter::All);
         let first_task = first_task_item_idx(&task_rows);
-        let tasks_pending = tasks.iter().filter(|t| t.status == TaskStatus::Pending).count();
-        let tasks_in_progress = tasks.iter().filter(|t| t.status == TaskStatus::InProgress).count();
-        let tasks_done = tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
+        let tasks_pending = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Pending)
+            .count();
+        let tasks_in_progress = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::InProgress)
+            .count();
+        let tasks_done = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Done)
+            .count();
 
         // Load sources with citation counts
         let sources = load_sources(app);
@@ -441,13 +461,13 @@ impl TuiState {
         match self.sort_order {
             SortOrder::Name => {
                 indices.sort_by(|&a, &b| {
-                    self.people[a].display_name.cmp(&self.people[b].display_name)
+                    self.people[a]
+                        .display_name
+                        .cmp(&self.people[b].display_name)
                 });
             }
             SortOrder::BirthYear => {
-                indices.sort_by(|&a, &b| {
-                    self.people[a].birth_year.cmp(&self.people[b].birth_year)
-                });
+                indices.sort_by(|&a, &b| self.people[a].birth_year.cmp(&self.people[b].birth_year));
             }
         }
         self.filtered_people = indices;
@@ -465,9 +485,21 @@ impl TuiState {
     pub fn reload_tasks(&mut self, app: &Application) {
         self.tasks = app.list_tasks().unwrap_or_default();
         self.task_rows = build_filtered_task_rows(&self.tasks, self.task_status_filter);
-        self.tasks_pending = self.tasks.iter().filter(|t| t.status == TaskStatus::Pending).count();
-        self.tasks_in_progress = self.tasks.iter().filter(|t| t.status == TaskStatus::InProgress).count();
-        self.tasks_done = self.tasks.iter().filter(|t| t.status == TaskStatus::Done).count();
+        self.tasks_pending = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Pending)
+            .count();
+        self.tasks_in_progress = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::InProgress)
+            .count();
+        self.tasks_done = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Done)
+            .count();
         // Clamp cursor
         let max_item = self
             .task_rows
@@ -478,7 +510,10 @@ impl TuiState {
             self.tasks_selected = max_item;
         }
         // Skip to next selectable row if on a header
-        if matches!(self.task_rows.get(self.tasks_selected), Some(TaskRow::Header(_))) {
+        if matches!(
+            self.task_rows.get(self.tasks_selected),
+            Some(TaskRow::Header(_))
+        ) {
             self.tasks_selected = first_task_item_idx(&self.task_rows);
         }
     }
@@ -499,7 +534,11 @@ impl TuiState {
                     _ => None,
                 });
             let display_name = p.display_name();
-            self.people.push(PersonRow { id: p.id, display_name, birth_year });
+            self.people.push(PersonRow {
+                id: p.id,
+                display_name,
+                birth_year,
+            });
         }
         self.recompute_filter();
         // Select the last person (just added)
@@ -519,7 +558,8 @@ impl TuiState {
 
     pub fn recompute_source_filter(&mut self) {
         let q = self.source_search_query.to_lowercase();
-        self.filtered_sources = self.sources
+        self.filtered_sources = self
+            .sources
             .iter()
             .enumerate()
             .filter(|(_, s)| s.title.to_lowercase().contains(&q))

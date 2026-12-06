@@ -6,7 +6,10 @@ pub enum PluginEvent {
     /// A new person was added to the database.
     PersonAdded { name: String },
     /// A new life event was recorded.
-    EventAdded { event_type: String, person_name: String },
+    EventAdded {
+        event_type: String,
+        person_name: String,
+    },
     /// A new relationship was recorded.
     RelationshipAdded { rel_type: String },
     /// A new research task was created.
@@ -102,22 +105,34 @@ pub mod plugins {
 
     impl ConsoleLogPlugin {
         pub fn new() -> Self {
-            Self { prefix: "[kinforge]".to_string() }
+            Self {
+                prefix: "[kinforge]".to_string(),
+            }
         }
 
         pub fn with_prefix(prefix: impl Into<String>) -> Self {
-            Self { prefix: prefix.into() }
+            Self {
+                prefix: prefix.into(),
+            }
         }
     }
 
     impl Default for ConsoleLogPlugin {
-        fn default() -> Self { Self::new() }
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     impl KinforgePlugin for ConsoleLogPlugin {
-        fn id(&self) -> &str { "builtin.console_log" }
-        fn name(&self) -> &str { "Console Logger" }
-        fn version(&self) -> &str { env!("CARGO_PKG_VERSION") }
+        fn id(&self) -> &str {
+            "builtin.console_log"
+        }
+        fn name(&self) -> &str {
+            "Console Logger"
+        }
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
 
         fn on_load(&mut self) -> KinforgeResult<()> {
             eprintln!("{} ConsoleLogPlugin loaded", self.prefix);
@@ -131,14 +146,22 @@ pub mod plugins {
 
         fn on_event(&mut self, event: &PluginEvent) {
             match event {
-                PluginEvent::PersonAdded { name } =>
-                    eprintln!("{} person added: {}", self.prefix, name),
-                PluginEvent::EventAdded { event_type, person_name } =>
-                    eprintln!("{} event added: {} for {}", self.prefix, event_type, person_name),
-                PluginEvent::RelationshipAdded { rel_type } =>
-                    eprintln!("{} relationship added: {}", self.prefix, rel_type),
-                PluginEvent::TaskAdded { description } =>
-                    eprintln!("{} task added: {}", self.prefix, description),
+                PluginEvent::PersonAdded { name } => {
+                    eprintln!("{} person added: {}", self.prefix, name)
+                }
+                PluginEvent::EventAdded {
+                    event_type,
+                    person_name,
+                } => eprintln!(
+                    "{} event added: {} for {}",
+                    self.prefix, event_type, person_name
+                ),
+                PluginEvent::RelationshipAdded { rel_type } => {
+                    eprintln!("{} relationship added: {}", self.prefix, rel_type)
+                }
+                PluginEvent::TaskAdded { description } => {
+                    eprintln!("{} task added: {}", self.prefix, description)
+                }
             }
         }
     }
@@ -168,20 +191,27 @@ pub mod plugins {
         pub fn summary(&self) -> String {
             format!(
                 "EventCounter: {} people  {} events  {} relationships  {} tasks",
-                self.people_added, self.events_added,
-                self.relationships_added, self.tasks_added
+                self.people_added, self.events_added, self.relationships_added, self.tasks_added
             )
         }
     }
 
     impl Default for EventCounterPlugin {
-        fn default() -> Self { Self::new() }
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     impl KinforgePlugin for EventCounterPlugin {
-        fn id(&self) -> &str { "builtin.event_counter" }
-        fn name(&self) -> &str { "Event Counter" }
-        fn version(&self) -> &str { env!("CARGO_PKG_VERSION") }
+        fn id(&self) -> &str {
+            "builtin.event_counter"
+        }
+        fn name(&self) -> &str {
+            "Event Counter"
+        }
+        fn version(&self) -> &str {
+            env!("CARGO_PKG_VERSION")
+        }
 
         fn on_unload(&mut self) -> KinforgeResult<()> {
             eprintln!("{}", self.summary());

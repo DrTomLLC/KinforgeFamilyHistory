@@ -74,7 +74,12 @@ pub enum TaskCommands {
 
 pub fn handle(cmd: TaskCommands, app: &Application) -> Result<()> {
     match cmd {
-        TaskCommands::Add { description, priority, person, notes } => {
+        TaskCommands::Add {
+            description,
+            priority,
+            person,
+            notes,
+        } => {
             let prio: TaskPriority = priority.parse()?;
             let person_id = person
                 .as_deref()
@@ -95,7 +100,11 @@ pub fn handle(cmd: TaskCommands, app: &Application) -> Result<()> {
             print_task(&t, app);
         }
 
-        TaskCommands::List { status, priority, person } => {
+        TaskCommands::List {
+            status,
+            priority,
+            person,
+        } => {
             let mut tasks = if let Some(ref p) = person {
                 let pid = app.resolve_person_id(p)?;
                 app.list_tasks_for_person(&pid)?
@@ -119,38 +128,66 @@ pub fn handle(cmd: TaskCommands, app: &Application) -> Result<()> {
                 return Ok(());
             }
 
-            let pending: Vec<_> = tasks.iter().filter(|t| t.status == TaskStatus::Pending).collect();
-            let in_progress: Vec<_> = tasks.iter().filter(|t| t.status == TaskStatus::InProgress).collect();
-            let done: Vec<_> = tasks.iter().filter(|t| t.status == TaskStatus::Done).collect();
+            let pending: Vec<_> = tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Pending)
+                .collect();
+            let in_progress: Vec<_> = tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::InProgress)
+                .collect();
+            let done: Vec<_> = tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Done)
+                .collect();
 
-            println!(
-                "{}\n",
-                "  Research Tasks  ".bold().bright_cyan().on_black()
-            );
+            println!("{}\n", "  Research Tasks  ".bold().bright_cyan().on_black());
 
             if !in_progress.is_empty() {
                 println!("{}", "In Progress:".yellow().bold());
-                for t in &in_progress { print_task_row(t, app); }
+                for t in &in_progress {
+                    print_task_row(t, app);
+                }
                 println!();
             }
             if !pending.is_empty() {
                 println!("{}", "Pending:".cyan().bold());
-                for t in &pending { print_task_row(t, app); }
+                for t in &pending {
+                    print_task_row(t, app);
+                }
                 println!();
             }
             if !done.is_empty() {
                 println!("{}", "Done:".bright_black().bold());
-                for t in &done { print_task_row(t, app); }
+                for t in &done {
+                    print_task_row(t, app);
+                }
             }
         }
 
-        TaskCommands::Update { id, description, priority, status, notes, person, clear_person } => {
+        TaskCommands::Update {
+            id,
+            description,
+            priority,
+            status,
+            notes,
+            person,
+            clear_person,
+        } => {
             let tid = app.resolve_task_id(&id)?;
             let mut t = app.get_task(&tid)?;
-            if let Some(d) = description { t.description = d; }
-            if let Some(p) = priority { t.priority = p.parse()?; }
-            if let Some(s) = status { t.status = s.parse()?; }
-            if let Some(n) = notes { t.notes = Some(n); }
+            if let Some(d) = description {
+                t.description = d;
+            }
+            if let Some(p) = priority {
+                t.priority = p.parse()?;
+            }
+            if let Some(s) = status {
+                t.status = s.parse()?;
+            }
+            if let Some(n) = notes {
+                t.notes = Some(n);
+            }
             if clear_person {
                 t.person_id = None;
             } else if let Some(p) = person {
@@ -158,11 +195,7 @@ pub fn handle(cmd: TaskCommands, app: &Application) -> Result<()> {
             }
             t.touch();
             let updated = app.update_task(t)?;
-            println!(
-                "{} {}",
-                "Updated task".green(),
-                updated.description.bold()
-            );
+            println!("{} {}", "Updated task".green(), updated.description.bold());
         }
 
         TaskCommands::Done { id } => {
@@ -182,11 +215,7 @@ pub fn handle(cmd: TaskCommands, app: &Application) -> Result<()> {
             t.status = TaskStatus::InProgress;
             t.touch();
             let updated = app.update_task(t)?;
-            println!(
-                "{} {}",
-                "Started:".yellow(),
-                updated.description.bold()
-            );
+            println!("{} {}", "Started:".yellow(), updated.description.bold());
         }
 
         TaskCommands::Delete { id } => {

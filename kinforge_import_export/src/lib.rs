@@ -5,7 +5,10 @@ pub use gedcom::{export_gedcom, import_gedcom};
 pub use json::{export_json, import_json};
 
 /// Publish a consistent GEDCOM exchange file, without overwriting data.
-pub fn export_gedcom_file(db: &kinforge_storage::Database, path: &std::path::Path) -> kinforge_core::KinforgeResult<()> {
+pub fn export_gedcom_file(
+    db: &kinforge_storage::Database,
+    path: &std::path::Path,
+) -> kinforge_core::KinforgeResult<()> {
     export_gedcom_file_report(db, path).map(|_| ())
 }
 
@@ -25,15 +28,26 @@ impl GedcomCoverage {
     fn inspect(db: &kinforge_storage::Database) -> kinforge_core::KinforgeResult<Self> {
         let media = db.list_media()?;
         let mut media_links = 0;
-        for m in &media { media_links += db.list_media_links_for_media(&m.id)?.len(); }
+        for m in &media {
+            media_links += db.list_media_links_for_media(&m.id)?.len();
+        }
         let places = db.list_places()?;
-        let used: std::collections::HashSet<_> = db.list_all_events()?.into_iter().filter_map(|e| e.place_id).collect();
+        let used: std::collections::HashSet<_> = db
+            .list_all_events()?
+            .into_iter()
+            .filter_map(|e| e.place_id)
+            .collect();
         Ok(Self {
-            media: media.len(), media_links,
+            media: media.len(),
+            media_links,
             managed_originals: db.list_original_info()?.len(),
-            research_tasks: db.list_tasks()?.len(), evidence_claims: db.list_claims()?.len(),
+            research_tasks: db.list_tasks()?.len(),
+            evidence_claims: db.list_claims()?.len(),
             unused_places: places.iter().filter(|p| !used.contains(&p.id)).count(),
-            places_with_coordinates_or_hierarchy: places.iter().filter(|p| p.latitude.is_some() || p.longitude.is_some() || p.parent_id.is_some()).count(),
+            places_with_coordinates_or_hierarchy: places
+                .iter()
+                .filter(|p| p.latitude.is_some() || p.longitude.is_some() || p.parent_id.is_some())
+                .count(),
         })
     }
 }
@@ -43,19 +57,29 @@ impl std::fmt::Display for GedcomCoverage {
     }
 }
 
-pub fn export_gedcom_file_report(db: &kinforge_storage::Database, path: &std::path::Path) -> kinforge_core::KinforgeResult<GedcomCoverage> {
+pub fn export_gedcom_file_report(
+    db: &kinforge_storage::Database,
+    path: &std::path::Path,
+) -> kinforge_core::KinforgeResult<GedcomCoverage> {
     db.atomic(|| {
         let coverage = GedcomCoverage::inspect(db)?;
-        kinforge_storage::backup::publish_new_file(path, |file| export_gedcom(db, &mut std::io::BufWriter::new(file)))?;
+        kinforge_storage::backup::publish_new_file(path, |file| {
+            export_gedcom(db, &mut std::io::BufWriter::new(file))
+        })?;
         Ok(coverage)
     })
 }
 
 /// Publish a consistent JSON export to a new path without overwriting data.
-pub fn export_json_file(db: &kinforge_storage::Database, path: &std::path::Path) -> kinforge_core::KinforgeResult<()> {
-    db.atomic(|| kinforge_storage::backup::publish_new_file(path, |file| {
-        export_json(db, &mut std::io::BufWriter::new(file))
-    }))
+pub fn export_json_file(
+    db: &kinforge_storage::Database,
+    path: &std::path::Path,
+) -> kinforge_core::KinforgeResult<()> {
+    db.atomic(|| {
+        kinforge_storage::backup::publish_new_file(path, |file| {
+            export_json(db, &mut std::io::BufWriter::new(file))
+        })
+    })
 }
 
 /// Statistics returned after any import operation.
@@ -87,44 +111,69 @@ mod exchange_coverage_tests {
         place.longitude = Some(7.0);
         db.insert_place(&place).unwrap();
         db.insert_place(&Place::new("Unused place")).unwrap();
-        let mut birth = Event::new(EventType::Birth,a.id.clone());
+        let mut birth = Event::new(EventType::Birth, a.id.clone());
         birth.place_id = Some(place.id.clone());
         db.insert_event(&birth).unwrap();
         let source = Source::new("Synthetic register");
         db.insert_source(&source).unwrap();
-        let mut claim = EvidenceClaim::new(a.id.clone(),source.id);
+        let mut claim = EvidenceClaim::new(a.id.clone(), source.id);
         claim.field = "Mother".into();
         claim.proposed_value = "Unresolved".into();
         db.insert_claim(&claim).unwrap();
         db.insert_task(&Task::new("Synthetic task")).unwrap();
-        let media = Media::new("Synthetic original",MediaType::Document);
+        let media = Media::new("Synthetic original", MediaType::Document);
         db.insert_media(&media).unwrap();
-        db.insert_media_link(&MediaLink::new(media.id.clone(),MediaEntityType::Person,a.id.as_str())).unwrap();
-        let original = kinforge_storage::originals::ManagedOriginal::new(media.id.clone(),"test.bin".into(),vec![1,2,3]).unwrap();
+        db.insert_media_link(&MediaLink::new(
+            media.id.clone(),
+            MediaEntityType::Person,
+            a.id.as_str(),
+        ))
+        .unwrap();
+        let original = kinforge_storage::originals::ManagedOriginal::new(
+            media.id.clone(),
+            "test.bin".into(),
+            vec![1, 2, 3],
+        )
+        .unwrap();
         db.insert_original(&original).unwrap();
 
-        let dir = std::env::temp_dir().join(format!("kf-exchange-{}",PersonId::new()));
+        let dir = std::env::temp_dir().join(format!("kf-exchange-{}", PersonId::new()));
         std::fs::create_dir(&dir).unwrap();
         struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
         let _cleanup = Cleanup(dir.clone());
         let output = dir.join("exchange.ged");
-        let coverage = export_gedcom_file_report(&db,&output).unwrap();
-        assert_eq!(coverage,GedcomCoverage{media:1,media_links:1,managed_originals:1,research_tasks:1,evidence_claims:1,unused_places:1,places_with_coordinates_or_hierarchy:1});
+        let coverage = export_gedcom_file_report(&db, &output).unwrap();
+        assert_eq!(
+            coverage,
+            GedcomCoverage {
+                media: 1,
+                media_links: 1,
+                managed_originals: 1,
+                research_tasks: 1,
+                evidence_claims: 1,
+                unused_places: 1,
+                places_with_coordinates_or_hierarchy: 1
+            }
+        );
         assert!(coverage.to_string().contains("not a native backup"));
-        let bytes=std::fs::read(&output).unwrap();
-        assert!(export_gedcom_file_report(&db,&output).is_err());
-        assert_eq!(std::fs::read(&output).unwrap(),bytes);
+        let bytes = std::fs::read(&output).unwrap();
+        assert!(export_gedcom_file_report(&db, &output).is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
 
-        let mut joint=Event::new(EventType::Marriage,a.id.clone());
-        joint.partner_id=Some(b.id.clone());
+        let mut joint = Event::new(EventType::Marriage, a.id.clone());
+        joint.partner_id = Some(b.id.clone());
         db.insert_event(&joint).unwrap();
-        let failed=dir.join("failed.ged");
-        assert!(export_gedcom_file_report(&db,&failed).is_err());
+        let failed = dir.join("failed.ged");
+        assert!(export_gedcom_file_report(&db, &failed).is_err());
         assert!(!failed.exists());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(),1);
-        assert_eq!(db.list_original_info().unwrap().len(),1);
-        assert_eq!(db.list_claims().unwrap().len(),1);
-        assert_eq!(db.list_all_events().unwrap().len(),2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(db.list_original_info().unwrap().len(), 1);
+        assert_eq!(db.list_claims().unwrap().len(), 1);
+        assert_eq!(db.list_all_events().unwrap().len(), 2);
     }
 }

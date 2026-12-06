@@ -69,20 +69,32 @@ fn parse_event_date(date_str: &str, qualifier: &str, date2_str: Option<&str>) ->
         }
         return Ok(EventDate::Verbatim(value.to_owned()));
     }
-    let parse = |value: &str| EventDate::parse_calendar_input(value).ok_or_else(|| {
-        anyhow::anyhow!("Invalid date '{}'. Use YYYY, YYYY-MM or YYYY-MM-DD, or --qualifier verbatim.", value)
-    });
+    let parse = |value: &str| {
+        EventDate::parse_calendar_input(value).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Invalid date '{}'. Use YYYY, YYYY-MM or YYYY-MM-DD, or --qualifier verbatim.",
+                value
+            )
+        })
+    };
     let format = |date: &EventDate| match date {
         EventDate::Exact(d) => d.format("%d %b %Y").to_string().to_uppercase(),
         other => other.to_string(),
     };
     let first = parse(date_str)?;
     if matches!(qualifier.as_str(), "between" | "bet") {
-        let second = parse(date2_str.ok_or_else(|| anyhow::anyhow!("--date2 is required for between"))?)?;
+        let second =
+            parse(date2_str.ok_or_else(|| anyhow::anyhow!("--date2 is required for between"))?)?;
         return match (&first, &second) {
             (EventDate::Exact(a), EventDate::Exact(b)) if a <= b => Ok(EventDate::Between(*a, *b)),
-            (EventDate::Exact(_), EventDate::Exact(_)) => bail!("Between start date must precede end date"),
-            _ => Ok(EventDate::Verbatim(format!("BET {} AND {}", format(&first), format(&second)))),
+            (EventDate::Exact(_), EventDate::Exact(_)) => {
+                bail!("Between start date must precede end date")
+            }
+            _ => Ok(EventDate::Verbatim(format!(
+                "BET {} AND {}",
+                format(&first),
+                format(&second)
+            ))),
         };
     }
     let (kind, prefix) = match qualifier.as_str() {
@@ -93,8 +105,10 @@ fn parse_event_date(date_str: &str, qualifier: &str, date2_str: Option<&str>) ->
         other => bail!("Unknown date qualifier '{}'", other),
     };
     match first {
-        EventDate::Exact(date) => EventDate::from_parts(kind, Some(&date.format("%Y-%m-%d").to_string()), None)
-            .ok_or_else(|| anyhow::anyhow!("Could not represent date")),
+        EventDate::Exact(date) => {
+            EventDate::from_parts(kind, Some(&date.format("%Y-%m-%d").to_string()), None)
+                .ok_or_else(|| anyhow::anyhow!("Could not represent date"))
+        }
         EventDate::Verbatim(value) => Ok(EventDate::Verbatim(format!("{prefix} {value}"))),
         _ => unreachable!("Calendar input returns only exact or partial dates"),
     }
@@ -168,7 +182,11 @@ pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {
             let eid = app.resolve_event_id(&id)?;
             let e = app.get_event(&eid)?;
             println!("{} {}", "ID:   ".cyan(), e.id.to_string().bright_black());
-            println!("{} {}", "Type: ".cyan(), e.event_type.to_string().bright_cyan());
+            println!(
+                "{} {}",
+                "Type: ".cyan(),
+                e.event_type.to_string().bright_cyan()
+            );
             if let Some(ref d) = e.date {
                 println!("{} {}", "Date: ".cyan(), d.to_string().yellow());
             }
@@ -182,7 +200,10 @@ pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {
             }
             let citations = app.list_citations_for_event(&eid)?;
             if !citations.is_empty() {
-                println!("\n{}", format!("Citations ({}):", citations.len()).cyan().bold());
+                println!(
+                    "\n{}",
+                    format!("Citations ({}):", citations.len()).cyan().bold()
+                );
                 for c in &citations {
                     let src_title = app
                         .get_source(&c.source_id)
@@ -228,21 +249,13 @@ pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {
                 event.notes = Some(n);
             }
             app.update_event(event)?;
-            println!(
-                "{} {}",
-                "Updated:".green().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Updated:".green().bold(), id.bright_black());
         }
 
         EventCommands::Delete { id } => {
             let eid = app.resolve_event_id(&id)?;
             app.delete_event(&eid)?;
-            println!(
-                "{} {}",
-                "Deleted:".yellow().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Deleted:".yellow().bold(), id.bright_black());
         }
     }
     Ok(())
@@ -266,10 +279,22 @@ mod precision_tests {
 
     #[test]
     fn cli_partial_and_original_dates_are_not_fabricated() {
-        assert_eq!(parse_event_date("1837", "exact", None).unwrap(), EventDate::Verbatim("1837".into()));
-        assert_eq!(parse_event_date("1837-12", "approximate", None).unwrap(), EventDate::Verbatim("ABT DEC 1837".into()));
-        assert_eq!(parse_event_date("1836", "between", Some("1838")).unwrap(), EventDate::Verbatim("BET 1836 AND 1838".into()));
-        assert_eq!(parse_event_date("@#DJULIAN@ 10 DEC 1837", "verbatim", None).unwrap(), EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into()));
+        assert_eq!(
+            parse_event_date("1837", "exact", None).unwrap(),
+            EventDate::Verbatim("1837".into())
+        );
+        assert_eq!(
+            parse_event_date("1837-12", "approximate", None).unwrap(),
+            EventDate::Verbatim("ABT DEC 1837".into())
+        );
+        assert_eq!(
+            parse_event_date("1836", "between", Some("1838")).unwrap(),
+            EventDate::Verbatim("BET 1836 AND 1838".into())
+        );
+        assert_eq!(
+            parse_event_date("@#DJULIAN@ 10 DEC 1837", "verbatim", None).unwrap(),
+            EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into())
+        );
         assert!(parse_event_date("1837-02-30", "exact", None).is_err());
         assert!(parse_event_date("1837-12-11", "between", Some("1837-12-10")).is_err());
     }

@@ -51,13 +51,19 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
             println!(
                 "  {} {}",
                 "✔".bright_green().bold(),
-                format!("Pushed {} records to {}", result.records_pushed, dir.display())
-                    .bright_white()
+                format!(
+                    "Pushed {} records to {}",
+                    result.records_pushed,
+                    dir.display()
+                )
+                .bright_white()
             );
             if let Some(path) = result.snapshot_path {
                 println!("  Immutable snapshot: {}", path.display());
             }
-            println!("  Managed original bytes are included; external file references are not copied.");
+            println!(
+                "  Managed original bytes are included; external file references are not copied."
+            );
             println!();
         }
 
@@ -107,9 +113,18 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
             let status = backend.status(app.database())?;
 
             println!("  {}", "Local database:".bold());
-            println!("    People        : {}", status.local_people.to_string().bright_white());
-            println!("    Events        : {}", status.local_events.to_string().bright_white());
-            println!("    Sources       : {}", status.local_sources.to_string().bright_white());
+            println!(
+                "    People        : {}",
+                status.local_people.to_string().bright_white()
+            );
+            println!(
+                "    Events        : {}",
+                status.local_events.to_string().bright_white()
+            );
+            println!(
+                "    Sources       : {}",
+                status.local_sources.to_string().bright_white()
+            );
             println!(
                 "    Relationships : {}",
                 status.local_relationships.to_string().bright_white()
@@ -119,8 +134,7 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
             if status.remote_device_id.is_none() {
                 println!(
                     "  {}",
-                    "Remote: no manifest found — has this directory been pushed to yet?"
-                        .yellow()
+                    "Remote: no manifest found — has this directory been pushed to yet?".yellow()
                 );
             } else {
                 println!("  {}", "Remote snapshot:".bold());
@@ -150,17 +164,12 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
                     );
                 }
                 if let Some(device_id) = &status.remote_device_id {
-                    println!(
-                        "    Device ID     : {}",
-                        device_id.bright_black()
-                    );
+                    println!("    Device ID     : {}", device_id.bright_black());
                 }
 
                 // Diff hints
-                let people_diff =
-                    status.remote_people as i64 - status.local_people as i64;
-                let events_diff =
-                    status.remote_events as i64 - status.local_events as i64;
+                let people_diff = status.remote_people as i64 - status.local_people as i64;
+                let events_diff = status.remote_events as i64 - status.local_events as i64;
 
                 if people_diff != 0 || events_diff != 0 {
                     println!();

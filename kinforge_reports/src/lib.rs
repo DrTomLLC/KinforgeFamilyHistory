@@ -337,20 +337,17 @@ fn build_descendant_tree(
     let indent = "  ".repeat(depth as usize);
     let person = db.get_person(person_id)?;
 
-    let birth_year = db
-        .list_events_for_person(person_id)
-        .ok()
-        .and_then(|evts| {
-            evts.into_iter()
-                .find(|e| matches!(e.event_type, EventType::Birth))
-                .and_then(|e| e.date)
-                .and_then(|d| match d {
-                    EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                        Some(nd.format("b.%Y").to_string())
-                    }
-                    _ => None,
-                })
-        });
+    let birth_year = db.list_events_for_person(person_id).ok().and_then(|evts| {
+        evts.into_iter()
+            .find(|e| matches!(e.event_type, EventType::Birth))
+            .and_then(|e| e.date)
+            .and_then(|d| match d {
+                EventDate::Exact(nd) | EventDate::Approximate(nd) => {
+                    Some(nd.format("b.%Y").to_string())
+                }
+                _ => None,
+            })
+    });
 
     if let Some(ref year) = birth_year {
         out.push_str(&format!(
@@ -402,7 +399,11 @@ pub fn family_group_sheet(db: &Database, person_id: &PersonId) -> KinforgeResult
         "ID:     ".cyan(),
         person.id.to_string().bright_black()
     ));
-    out.push_str(&format!("{}  {}\n", "Sex:    ".cyan(), fmt_sex(&person.sex)));
+    out.push_str(&format!(
+        "{}  {}\n",
+        "Sex:    ".cyan(),
+        fmt_sex(&person.sex)
+    ));
     append_vital_events(db, person_id, &mut out)?;
 
     let rels = db.list_relationships_for_person(person_id)?;
@@ -620,7 +621,8 @@ pub fn sources_report(db: &Database) -> KinforgeResult<String> {
     }
 
     for source in &sources {
-        let citation_count = db.list_citations_for_source(&source.id)
+        let citation_count = db
+            .list_citations_for_source(&source.id)
             .map(|c| c.len())
             .unwrap_or(0);
 
@@ -636,7 +638,10 @@ pub fn sources_report(db: &Database) -> KinforgeResult<String> {
         let cit_str = if citation_count == 0 {
             format!(" {}", "[no citations]".bright_red())
         } else {
-            format!(" {}", format!("[{} citation(s)]", citation_count).bright_black())
+            format!(
+                " {}",
+                format!("[{} citation(s)]", citation_count).bright_black()
+            )
         };
 
         out.push_str(&format!(
@@ -673,9 +678,7 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
     ));
 
     // Helper: get event of given type
-    let get_event = |etype: EventType| {
-        events.iter().find(|e| e.event_type == etype).cloned()
-    };
+    let get_event = |etype: EventType| events.iter().find(|e| e.event_type == etype).cloned();
 
     // ── Birth sentence ────────────────────────────────────────────────────
     let birth = get_event(EventType::Birth);
@@ -700,7 +703,11 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
         out.push_str(&format!(
             "{} was born{}{}.  ",
             name.bold(),
-            if date_str.is_empty() { String::new() } else { format!(" {}", date_str) },
+            if date_str.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", date_str)
+            },
             place_str
         ));
     } else {
@@ -720,7 +727,11 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
         out.push_str(&format!(
             "{} was baptised{}{}.",
             pronoun,
-            if date_str.is_empty() { String::new() } else { format!(" {}", date_str) },
+            if date_str.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", date_str)
+            },
             place_str
         ));
     }
@@ -740,15 +751,13 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
         let parent_names: Vec<String> = parent_rels
             .iter()
             .filter_map(|r| {
-                db.get_person(&r.person1_id)
-                    .ok()
-                    .map(|p| {
-                        if r.rel_type == kinforge_core::models::RelationshipType::AdoptiveParent {
-                            format!("{} (adoptive)", p.display_name())
-                        } else {
-                            p.display_name()
-                        }
-                    })
+                db.get_person(&r.person1_id).ok().map(|p| {
+                    if r.rel_type == kinforge_core::models::RelationshipType::AdoptiveParent {
+                        format!("{} (adoptive)", p.display_name())
+                    } else {
+                        p.display_name()
+                    }
+                })
             })
             .collect();
         out.push_str(&format!(
@@ -807,29 +816,31 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
     // ── Other events (excluding Birth/Baptism) ────────────────────────────
     let mut other_events: Vec<_> = events
         .iter()
-        .filter(|e| {
-            !matches!(
-                e.event_type,
-                EventType::Birth | EventType::Baptism
-            )
-        })
+        .filter(|e| !matches!(e.event_type, EventType::Birth | EventType::Baptism))
         .collect();
     other_events.sort_by(|a, b| {
         let key = |e: &&kinforge_core::models::Event| -> i32 {
-            e.date.as_ref().and_then(|d| {
-                use kinforge_core::models::EventDate;
-                use chrono::Datelike;
-                match d {
-                    EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year()),
-                    _ => None,
-                }
-            }).unwrap_or(i32::MAX)
+            e.date
+                .as_ref()
+                .and_then(|d| {
+                    use chrono::Datelike;
+                    use kinforge_core::models::EventDate;
+                    match d {
+                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year()),
+                        _ => None,
+                    }
+                })
+                .unwrap_or(i32::MAX)
         };
         key(a).cmp(&key(b))
     });
 
     for event in &other_events {
-        let date_str = event.date.as_ref().map(format_date_prose).unwrap_or_default();
+        let date_str = event
+            .date
+            .as_ref()
+            .map(format_date_prose)
+            .unwrap_or_default();
         let place_str = if let Some(ref pid) = event.place_id {
             db.get_place(pid)
                 .ok()
@@ -839,22 +850,134 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
             String::new()
         };
         let event_verb = match event.event_type {
-            EventType::Death => format!("{} died{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::Burial => format!("{} was buried{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::Marriage => format!("{} married{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::Divorce => format!("{} was divorced{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }),
-            EventType::DivorceFiled => format!("A divorce filing involving {} was recorded{}{}", name, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::Christening => format!("{} was christened{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::AdultChristening => format!("{} was christened as an adult{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::Emigration => format!("{} emigrated{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::Immigration => format!("{} immigrated{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            EventType::Census => format!("{} appeared in a census{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
+            EventType::Death => format!(
+                "{} died{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::Burial => format!(
+                "{} was buried{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::Marriage => format!(
+                "{} married{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::Divorce => format!(
+                "{} was divorced{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                }
+            ),
+            EventType::DivorceFiled => format!(
+                "A divorce filing involving {} was recorded{}{}",
+                name,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::Christening => format!(
+                "{} was christened{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::AdultChristening => format!(
+                "{} was christened as an adult{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::Emigration => format!(
+                "{} emigrated{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::Immigration => format!(
+                "{} immigrated{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            EventType::Census => format!(
+                "{} appeared in a census{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
             EventType::Occupation => {
-                let desc = event.description.as_deref().or(event.notes.as_deref()).unwrap_or("unknown occupation");
+                let desc = event
+                    .description
+                    .as_deref()
+                    .or(event.notes.as_deref())
+                    .unwrap_or("unknown occupation");
                 format!("{} worked as {}", pronoun, desc)
             }
-            EventType::Residence => format!("{} resided{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
-            ref other => format!("{} [{}]{}{}", pronoun, format!("{:?}", other).to_lowercase(), if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
+            EventType::Residence => format!(
+                "{} resided{}{}",
+                pronoun,
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
+            ref other => format!(
+                "{} [{}]{}{}",
+                pronoun,
+                format!("{:?}", other).to_lowercase(),
+                if date_str.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", date_str)
+                },
+                place_str
+            ),
         };
         let notes_str = event
             .notes
@@ -935,8 +1058,8 @@ const HTML_CSS: &str = r#"
 
 /// Export all data as a self-contained single-file HTML document.
 pub fn html_export(db: &Database) -> KinforgeResult<String> {
-    use kinforge_core::models::{EventType, Sex};
     use chrono::Local;
+    use kinforge_core::models::{EventType, Sex};
 
     let people = db.list_people()?;
     let today = Local::now().format("%d %B %Y").to_string();
@@ -963,10 +1086,12 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
     ));
 
     // ── Index table ───────────────────────────────────────────────────────
-    out.push_str(r#"<div id="toc"><h2>Index of People</h2>
+    out.push_str(
+        r#"<div id="toc"><h2>Index of People</h2>
 <table>
 <tr><th>Name</th><th>Sex</th><th>Born</th><th>Died</th></tr>
-"#);
+"#,
+    );
 
     for p in &people {
         let name = p.display_name();
@@ -1018,10 +1143,16 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
         let events = db.list_events_for_person(&p.id).unwrap_or_default();
         let relationships = db.list_relationships_for_person(&p.id).unwrap_or_default();
 
-        let birth_yr = events.iter().find(|e| e.event_type == EventType::Birth)
-            .and_then(|e| e.date.as_ref()).and_then(year_from_date);
-        let death_yr = events.iter().find(|e| e.event_type == EventType::Death)
-            .and_then(|e| e.date.as_ref()).and_then(year_from_date);
+        let birth_yr = events
+            .iter()
+            .find(|e| e.event_type == EventType::Birth)
+            .and_then(|e| e.date.as_ref())
+            .and_then(year_from_date);
+        let death_yr = events
+            .iter()
+            .find(|e| e.event_type == EventType::Death)
+            .and_then(|e| e.date.as_ref())
+            .and_then(year_from_date);
 
         let life_dates = match (birth_yr, death_yr) {
             (Some(b), Some(d)) => format!("{} – {}", b, d),
@@ -1059,7 +1190,9 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
         } else {
             out.push_str("<table class=\"events\"><tr><th>Event</th><th>Date</th><th>Place</th><th>Notes</th></tr>\n");
             for e in &events {
-                let date_str = e.date.as_ref()
+                let date_str = e
+                    .date
+                    .as_ref()
                     .map(|d| {
                         use kinforge_core::models::EventDate;
                         match d {
@@ -1067,13 +1200,17 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
                             EventDate::Approximate(nd) => format!("c. {}", nd.format("%Y")),
                             EventDate::Before(nd) => format!("bef. {}", nd.format("%Y")),
                             EventDate::After(nd) => format!("aft. {}", nd.format("%Y")),
-                            EventDate::Between(n1, n2) => format!("{}/{}",n1.format("%Y"),n2.format("%Y")),
+                            EventDate::Between(n1, n2) => {
+                                format!("{}/{}", n1.format("%Y"), n2.format("%Y"))
+                            }
                             EventDate::Verbatim(value) => value.clone(),
-        EventDate::Unknown => String::new(),
+                            EventDate::Unknown => String::new(),
                         }
                     })
                     .unwrap_or_default();
-                let place_str = e.place_id.as_ref()
+                let place_str = e
+                    .place_id
+                    .as_ref()
                     .and_then(|pid| db.get_place(pid).ok())
                     .map(|pl| pl.name.clone())
                     .unwrap_or_default();
@@ -1092,9 +1229,14 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
         if !relationships.is_empty() {
             out.push_str("<div class=\"rel-section\"><strong>Relationships:</strong> ");
             for rel in &relationships {
-                let other_id = if rel.person1_id == p.id { &rel.person2_id } else { &rel.person1_id };
+                let other_id = if rel.person1_id == p.id {
+                    &rel.person2_id
+                } else {
+                    &rel.person1_id
+                };
                 let other_anchor = format!("p-{}", other_id.as_str().replace('-', ""));
-                let other_name = db.get_person(other_id)
+                let other_name = db
+                    .get_person(other_id)
                     .map(|op| op.display_name())
                     .unwrap_or_else(|_| other_id.to_string());
                 let rel_label = rel.rel_type.to_string();
@@ -1160,10 +1302,14 @@ pub fn places_report(db: &Database) -> KinforgeResult<String> {
     let mut out = String::new();
     out.push_str(&format!(
         "{}\n\n",
-        format!("  {} place{} in database  ", places.len(), if places.len() == 1 { "" } else { "s" })
-            .bold()
-            .bright_cyan()
-            .on_black()
+        format!(
+            "  {} place{} in database  ",
+            places.len(),
+            if places.len() == 1 { "" } else { "s" }
+        )
+        .bold()
+        .bright_cyan()
+        .on_black()
     ));
 
     if place_rows.is_empty() {
@@ -1173,7 +1319,9 @@ pub fn places_report(db: &Database) -> KinforgeResult<String> {
 
     for (place, count) in &place_rows {
         let coord_str = match (place.latitude, place.longitude) {
-            (Some(lat), Some(lon)) => format!(" {}", format!("({:.4}°, {:.4}°)", lat, lon).bright_black()),
+            (Some(lat), Some(lon)) => {
+                format!(" {}", format!("({:.4}°, {:.4}°)", lat, lon).bright_black())
+            }
             _ => String::new(),
         };
         let parent_str = if let Some(ref par_id) = place.parent_id {
@@ -1184,7 +1332,10 @@ pub fn places_report(db: &Database) -> KinforgeResult<String> {
             String::new()
         };
         let count_str = if *count > 0 {
-            format!("  {}", format!("{} event{}", count, if *count == 1 { "" } else { "s" }).yellow())
+            format!(
+                "  {}",
+                format!("{} event{}", count, if *count == 1 { "" } else { "s" }).yellow()
+            )
         } else {
             format!("  {}", "no events".bright_black())
         };
@@ -1219,8 +1370,10 @@ pub fn global_timeline_report(db: &Database, limit: usize) -> KinforgeResult<Str
     all_events.sort_by(|a, b| {
         let key = |e: &Event| -> Option<NaiveDate> {
             e.date.as_ref().and_then(|d| match d {
-                EventDate::Exact(nd) | EventDate::Approximate(nd)
-                | EventDate::Before(nd) | EventDate::After(nd)
+                EventDate::Exact(nd)
+                | EventDate::Approximate(nd)
+                | EventDate::Before(nd)
+                | EventDate::After(nd)
                 | EventDate::Between(nd, _) => Some(*nd),
                 EventDate::Unknown | EventDate::Verbatim(_) => None,
             })
@@ -1239,18 +1392,25 @@ pub fn global_timeline_report(db: &Database, limit: usize) -> KinforgeResult<Str
     out.push_str(&format!(
         "{}\n{}\n\n",
         format!("  Global Timeline ({} events, showing {})  ", total, shown)
-            .bold().bright_cyan().on_black(),
+            .bold()
+            .bright_cyan()
+            .on_black(),
         "─".repeat(44).bright_black()
     ));
 
     for e in all_events.iter().take(limit) {
-        let person_name = db.get_person(&e.person_id)
+        let person_name = db
+            .get_person(&e.person_id)
             .map(|p| p.display_name())
             .unwrap_or_else(|_| e.person_id.to_string());
-        let date_str = e.date.as_ref()
+        let date_str = e
+            .date
+            .as_ref()
             .map(|d| d.to_string().yellow().to_string())
             .unwrap_or_else(|| "undated".bright_black().to_string());
-        let place_str = e.place_id.as_ref()
+        let place_str = e
+            .place_id
+            .as_ref()
             .and_then(|pid| db.get_place(pid).ok())
             .map(|pl| format!(" @ {}", pl.name.green()))
             .unwrap_or_default();
@@ -1329,7 +1489,8 @@ pub fn summary_report(db: &Database) -> KinforgeResult<String> {
     let _ = places;
 
     // Top 5 surnames
-    let mut surname_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut surname_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for p in &people {
         if let Some(sn) = p.names.first().and_then(|n| n.surname.as_deref()) {
             if !sn.is_empty() {
@@ -1351,7 +1512,8 @@ pub fn summary_report(db: &Database) -> KinforgeResult<String> {
     }
 
     // Top 5 event types
-    let mut type_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut type_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for e in &all_events {
         *type_counts.entry(e.event_type.to_string()).or_insert(0) += 1;
     }
@@ -1399,8 +1561,8 @@ pub fn census_report(db: &Database) -> KinforgeResult<String> {
     use chrono::Datelike;
 
     const CENSUS_YEARS: &[i32] = &[
-        1790, 1800, 1810, 1820, 1830, 1840, 1850, 1860,
-        1870, 1880, 1890, 1900, 1910, 1920, 1930, 1940,
+        1790, 1800, 1810, 1820, 1830, 1840, 1850, 1860, 1870, 1880, 1890, 1900, 1910, 1920, 1930,
+        1940,
     ];
 
     let people = db.list_people()?;
@@ -1415,14 +1577,16 @@ pub fn census_report(db: &Database) -> KinforgeResult<String> {
     let mut snapshots: Vec<PersonSnapshot> = Vec::with_capacity(people.len());
     for person in &people {
         let events = db.list_events_for_person(&person.id)?;
-        let birth_year = events.iter()
+        let birth_year = events
+            .iter()
             .find(|e| matches!(e.event_type, EventType::Birth))
             .and_then(|e| e.date.as_ref())
             .and_then(|d| match d {
                 EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year()),
                 _ => None,
             });
-        let death_year = events.iter()
+        let death_year = events
+            .iter()
             .find(|e| matches!(e.event_type, EventType::Death))
             .and_then(|e| e.date.as_ref())
             .and_then(|d| match d {
@@ -1439,12 +1603,16 @@ pub fn census_report(db: &Database) -> KinforgeResult<String> {
     let mut out = String::new();
     out.push_str(&format!(
         "{}\n{}\n\n",
-        "  US Census Snapshots (1790–1940)  ".bold().bright_cyan().on_black(),
+        "  US Census Snapshots (1790–1940)  "
+            .bold()
+            .bright_cyan()
+            .on_black(),
         "─".repeat(38).bright_black()
     ));
 
     for &year in CENSUS_YEARS {
-        let alive: Vec<&PersonSnapshot> = snapshots.iter()
+        let alive: Vec<&PersonSnapshot> = snapshots
+            .iter()
             .filter(|p| {
                 let born_before = p.birth_year.map(|by| by <= year).unwrap_or(false);
                 let not_dead = p.death_year.map(|dy| dy >= year).unwrap_or(true);
@@ -1463,7 +1631,10 @@ pub fn census_report(db: &Database) -> KinforgeResult<String> {
         ));
         for p in &alive {
             let birth = p.birth_year.map(|y| format!("b.{}", y)).unwrap_or_default();
-            let death = p.death_year.map(|y| format!(" d.{}", y)).unwrap_or_default();
+            let death = p
+                .death_year
+                .map(|y| format!(" d.{}", y))
+                .unwrap_or_default();
             out.push_str(&format!(
                 "    {}  {}{}\n",
                 p.name.bold(),
@@ -1475,7 +1646,10 @@ pub fn census_report(db: &Database) -> KinforgeResult<String> {
     }
 
     if out.lines().count() <= 3 {
-        out.push_str(&format!("  {}\n", "(no people with birth years in 1790–1940 range)".bright_black()));
+        out.push_str(&format!(
+            "  {}\n",
+            "(no people with birth years in 1790–1940 range)".bright_black()
+        ));
     }
 
     Ok(out)
@@ -1493,15 +1667,26 @@ pub fn birthdays_report(db: &Database) -> KinforgeResult<String> {
 
     for person in &people {
         let events = db.list_events_for_person(&person.id)?;
-        if let Some(birth) = events.iter().find(|e| matches!(e.event_type, EventType::Birth)) {
+        if let Some(birth) = events
+            .iter()
+            .find(|e| matches!(e.event_type, EventType::Birth))
+        {
             if let Some(nd) = birth.date.as_ref().and_then(|d| match d {
                 EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(*nd),
                 _ => None,
             }) {
-                let place_name = birth.place_id.as_ref()
+                let place_name = birth
+                    .place_id
+                    .as_ref()
                     .and_then(|pid| db.get_place(pid).ok())
                     .map(|pl| pl.name);
-                entries.push((nd.month(), nd.day(), nd.year(), person.display_name(), place_name));
+                entries.push((
+                    nd.month(),
+                    nd.day(),
+                    nd.year(),
+                    person.display_name(),
+                    place_name,
+                ));
             }
         }
     }
@@ -1509,20 +1694,36 @@ pub fn birthdays_report(db: &Database) -> KinforgeResult<String> {
     entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
     let month_names = [
-        "", "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December",
+        "",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
     ];
 
     let mut out = String::new();
     out.push_str(&format!(
         "{}\n{}\n\n",
         format!("  Birthdays ({} with known date)  ", entries.len())
-            .bold().bright_cyan().on_black(),
+            .bold()
+            .bright_cyan()
+            .on_black(),
         "─".repeat(38).bright_black()
     ));
 
     if entries.is_empty() {
-        out.push_str(&format!("  {}\n", "(no birth dates recorded)".bright_black()));
+        out.push_str(&format!(
+            "  {}\n",
+            "(no birth dates recorded)".bright_black()
+        ));
         return Ok(out);
     }
 
@@ -1530,9 +1731,13 @@ pub fn birthdays_report(db: &Database) -> KinforgeResult<String> {
     for (month, day, year, name, place) in &entries {
         if *month != current_month {
             current_month = *month;
-            out.push_str(&format!("\n  {}\n", month_names[*month as usize].bold().cyan()));
+            out.push_str(&format!(
+                "\n  {}\n",
+                month_names[*month as usize].bold().cyan()
+            ));
         }
-        let place_str = place.as_deref()
+        let place_str = place
+            .as_deref()
             .map(|p| format!("  @ {}", p.green()))
             .unwrap_or_default();
         out.push_str(&format!(
@@ -1568,9 +1773,9 @@ pub fn missing_data_report(db: &Database) -> KinforgeResult<String> {
         if events.is_empty() {
             issues.push("no events");
         } else {
-            let has_birth_date = events.iter().any(|e| {
-                matches!(e.event_type, EventType::Birth) && e.date.is_some()
-            });
+            let has_birth_date = events
+                .iter()
+                .any(|e| matches!(e.event_type, EventType::Birth) && e.date.is_some());
             if !has_birth_date {
                 issues.push("no birth date");
             }
@@ -1581,7 +1786,10 @@ pub fn missing_data_report(db: &Database) -> KinforgeResult<String> {
         }
 
         if !issues.is_empty() {
-            rows.push(Row { name: person.display_name(), issues });
+            rows.push(Row {
+                name: person.display_name(),
+                issues,
+            });
         }
     }
 
@@ -1589,7 +1797,9 @@ pub fn missing_data_report(db: &Database) -> KinforgeResult<String> {
     out.push_str(&format!(
         "{}\n{}\n\n",
         format!("  Missing Data ({} people with gaps)  ", rows.len())
-            .bold().bright_cyan().on_black(),
+            .bold()
+            .bright_cyan()
+            .on_black(),
         "─".repeat(42).bright_black()
     ));
 
@@ -1600,11 +1810,7 @@ pub fn missing_data_report(db: &Database) -> KinforgeResult<String> {
 
     for row in &rows {
         let issues_str = row.issues.join(", ");
-        out.push_str(&format!(
-            "  {}  {}\n",
-            row.name.bold(),
-            issues_str.yellow()
-        ));
+        out.push_str(&format!("  {}  {}\n", row.name.bold(), issues_str.yellow()));
     }
 
     Ok(out)
@@ -1623,14 +1829,19 @@ pub fn surnames_report(db: &Database) -> KinforgeResult<String> {
     let mut surname_data: HashMap<String, (usize, Vec<i32>)> = HashMap::new();
 
     for person in &people {
-        let surname = person.names.first()
+        let surname = person
+            .names
+            .first()
             .and_then(|n| n.surname.as_deref())
             .map(|s| s.to_string());
 
         if let Some(sn) = surname {
-            if sn.is_empty() { continue; }
+            if sn.is_empty() {
+                continue;
+            }
             let events = db.list_events_for_person(&person.id).unwrap_or_default();
-            let birth_year: Option<i32> = events.iter()
+            let birth_year: Option<i32> = events
+                .iter()
                 .find(|e| matches!(e.event_type, EventType::Birth))
                 .and_then(|e| e.date.as_ref())
                 .and_then(|d| match d {
@@ -1647,13 +1858,15 @@ pub fn surnames_report(db: &Database) -> KinforgeResult<String> {
 
     // sort by frequency desc, then name asc
     let mut surnames: Vec<(&String, &(usize, Vec<i32>))> = surname_data.iter().collect();
-    surnames.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
+    surnames.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.0.cmp(b.0)));
 
     let mut out = String::new();
     out.push_str(&format!(
         "{}\n{}\n\n",
         format!("  Surnames ({} distinct)  ", surnames.len())
-            .bold().bright_cyan().on_black(),
+            .bold()
+            .bright_cyan()
+            .on_black(),
         "─".repeat(36).bright_black()
     ));
 
@@ -1671,9 +1884,11 @@ pub fn surnames_report(db: &Database) -> KinforgeResult<String> {
             if min_d == max_d {
                 format!("  {}s", min_d.to_string().bright_black())
             } else {
-                format!("  {}s\u{2013}{}s",
+                format!(
+                    "  {}s\u{2013}{}s",
                     min_d.to_string().bright_black(),
-                    max_d.to_string().bright_black())
+                    max_d.to_string().bright_black()
+                )
             }
         };
         out.push_str(&format!(
@@ -1712,14 +1927,18 @@ pub fn completeness_report(db: &Database) -> KinforgeResult<String> {
 
     for person in &people {
         let events = db.list_events_for_person(&person.id).unwrap_or_default();
-        let rels = db.list_relationships_for_person(&person.id).unwrap_or_default();
+        let rels = db
+            .list_relationships_for_person(&person.id)
+            .unwrap_or_default();
 
         let mut score = 0u8;
         let mut max = 8u8; // birth date (2) + birth place (1) + sex (1) + rels (1) + citations (2) + death date (2 if applicable)
         let mut missing: Vec<&'static str> = Vec::new();
 
         // Birth date (2 pts)
-        let birth_evt = events.iter().find(|e| matches!(e.event_type, EventType::Birth));
+        let birth_evt = events
+            .iter()
+            .find(|e| matches!(e.event_type, EventType::Birth));
         if birth_evt.map(|e| e.date.is_some()).unwrap_or(false) {
             score += 2;
         } else {
@@ -1741,7 +1960,9 @@ pub fn completeness_report(db: &Database) -> KinforgeResult<String> {
         }
 
         // Death date (2 pts) — only if a death event exists
-        let death_evt = events.iter().find(|e| matches!(e.event_type, EventType::Death));
+        let death_evt = events
+            .iter()
+            .find(|e| matches!(e.event_type, EventType::Death));
         if let Some(death) = death_evt {
             max += 2;
             if death.date.is_some() {
@@ -1789,7 +2010,9 @@ pub fn completeness_report(db: &Database) -> KinforgeResult<String> {
     out.push_str(&format!(
         "{}\n{}\n\n",
         format!("  Completeness ({} people)  ", entries.len())
-            .bold().bright_cyan().on_black(),
+            .bold()
+            .bright_cyan()
+            .on_black(),
         "─".repeat(38).bright_black()
     ));
 
@@ -1878,8 +2101,9 @@ pub fn anniversary_report(db: &Database, days: u32) -> KinforgeResult<String> {
             let next_occ = if candidate >= today {
                 candidate
             } else {
-                NaiveDate::from_ymd_opt(this_year + 1, month, day)
-                    .unwrap_or_else(|| NaiveDate::from_ymd_opt(this_year + 1, month, day - 1).unwrap())
+                NaiveDate::from_ymd_opt(this_year + 1, month, day).unwrap_or_else(|| {
+                    NaiveDate::from_ymd_opt(this_year + 1, month, day - 1).unwrap()
+                })
             };
 
             if next_occ <= window_end {
@@ -1901,8 +2125,14 @@ pub fn anniversary_report(db: &Database, days: u32) -> KinforgeResult<String> {
     let mut out = String::new();
     out.push_str(&format!(
         "{}\n{}\n\n",
-        format!("  Upcoming Anniversaries — next {} days ({} found)  ", days, hits.len())
-            .bold().bright_cyan().on_black(),
+        format!(
+            "  Upcoming Anniversaries — next {} days ({} found)  ",
+            days,
+            hits.len()
+        )
+        .bold()
+        .bright_cyan()
+        .on_black(),
         "─".repeat(52).bright_black()
     ));
 
@@ -1912,8 +2142,7 @@ pub fn anniversary_report(db: &Database, days: u32) -> KinforgeResult<String> {
     }
 
     let month_names = [
-        "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
 
     for hit in &hits {

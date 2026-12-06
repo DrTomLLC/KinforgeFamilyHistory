@@ -11,7 +11,11 @@ pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     if !exists {
         return Ok(0);
     }
-    conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version", [], |row| row.get(0))
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )
 }
 
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
@@ -239,7 +243,6 @@ CREATE INDEX IF NOT EXISTS idx_tasks_person_id ON research_tasks(person_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON research_tasks(status);
 ";
 
-
 const MIGRATION_6: &str = "
 CREATE TABLE managed_originals (
     media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
@@ -344,13 +347,17 @@ mod safety_tests {
     #[test]
     fn failed_migration_rolls_back_all_schema_changes() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE person_names (id TEXT PRIMARY KEY)").unwrap();
+        conn.execute_batch("CREATE TABLE person_names (id TEXT PRIMARY KEY)")
+            .unwrap();
         assert!(run_migrations(&conn).is_err());
         assert_eq!(schema_version(&conn).unwrap(), 0);
-        let people_exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='people')",
-            [], |r| r.get(0),
-        ).unwrap();
+        let people_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='people')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert!(!people_exists);
     }
 
@@ -358,21 +365,45 @@ mod safety_tests {
     fn version_nine_upgrade_retains_individual_events_and_protects_joint_participants() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON; CREATE TABLE schema_version(version INTEGER NOT NULL); INSERT INTO schema_version VALUES(9);").unwrap();
-        for sql in [MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9] {
+        for sql in [
+            MIGRATION_1,
+            MIGRATION_2,
+            MIGRATION_3,
+            MIGRATION_4,
+            MIGRATION_6,
+            MIGRATION_7,
+            MIGRATION_8,
+            MIGRATION_9,
+        ] {
             conn.execute_batch(sql).unwrap();
         }
         conn.execute_batch("INSERT INTO people(id) VALUES('p1'),('p2'); INSERT INTO events(id,person_id,event_type,notes) VALUES('e1','p1','Marriage','Original record');").unwrap();
         run_migrations(&conn).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), 13);
-        let stored: (String,Option<String>) = conn.query_row("SELECT notes,partner_id FROM events WHERE id='e1'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(stored,("Original record".to_owned(),None));
-        assert!(conn.execute("UPDATE events SET partner_id='p1' WHERE id='e1'", []).is_err());
-        assert!(conn.execute("UPDATE events SET partner_id='missing' WHERE id='e1'", []).is_err());
-        conn.execute("UPDATE events SET partner_id='p2' WHERE id='e1'", []).unwrap();
-        assert!(conn.execute("DELETE FROM people WHERE id='p1'", []).is_err());
-        assert!(conn.execute("DELETE FROM people WHERE id='p2'", []).is_err());
+        let stored: (String, Option<String>) = conn
+            .query_row(
+                "SELECT notes,partner_id FROM events WHERE id='e1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("Original record".to_owned(), None));
+        assert!(conn
+            .execute("UPDATE events SET partner_id='p1' WHERE id='e1'", [])
+            .is_err());
+        assert!(conn
+            .execute("UPDATE events SET partner_id='missing' WHERE id='e1'", [])
+            .is_err());
+        conn.execute("UPDATE events SET partner_id='p2' WHERE id='e1'", [])
+            .unwrap();
+        assert!(conn
+            .execute("DELETE FROM people WHERE id='p1'", [])
+            .is_err());
+        assert!(conn
+            .execute("DELETE FROM people WHERE id='p2'", [])
+            .is_err());
         run_migrations(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(),13);
+        assert_eq!(schema_version(&conn).unwrap(), 13);
     }
 
     #[test]

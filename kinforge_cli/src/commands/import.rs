@@ -33,7 +33,6 @@ pub fn handle(cmd: ImportCommands, app: &Application) -> Result<()> {
                 format!("{} sources", stats.sources).bold(),
                 "added".bright_black()
             );
-
         }
         ImportCommands::Json { input } => {
             let file = File::open(&input)?;

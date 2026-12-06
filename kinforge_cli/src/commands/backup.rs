@@ -14,24 +14,44 @@ pub enum BackupCommands {
     /// Create a manual backup of the database right now
     Create,
     /// Restore a verified backup to a NEW file without opening the live database.
-    Restore { backup: std::path::PathBuf, output: std::path::PathBuf },
+    Restore {
+        backup: std::path::PathBuf,
+        output: std::path::PathBuf,
+    },
 }
 
 pub fn handle(cmd: BackupCommands, app: &Application) -> Result<()> {
     match cmd {
-        BackupCommands::RecoveryGc=>{
-            let (count,bytes)=app.collect_recovery_orphans()?;
-            println!("Removed {count} unreferenced chunks ({}); recovery points retained.",format_size(bytes));
+        BackupCommands::RecoveryGc => {
+            let (count, bytes) = app.collect_recovery_orphans()?;
+            println!(
+                "Removed {count} unreferenced chunks ({}); recovery points retained.",
+                format_size(bytes)
+            );
         }
-        BackupCommands::Recovery=>{
-            let usage=app.recovery_details()?;
-            println!("{} protected points; {} stored, {} logical",usage.points.len(),format_size(usage.stored_bytes),format_size(usage.logical_bytes));
-            for point in usage.points{println!("{}  {}",format_size(point.logical_bytes),point.path.display());}
+        BackupCommands::Recovery => {
+            let usage = app.recovery_details()?;
+            println!(
+                "{} protected points; {} stored, {} logical",
+                usage.points.len(),
+                format_size(usage.stored_bytes),
+                format_size(usage.logical_bytes)
+            );
+            for point in usage.points {
+                println!(
+                    "{}  {}",
+                    format_size(point.logical_bytes),
+                    point.path.display()
+                );
+            }
         }
         BackupCommands::List => {
             let backups = app.list_backups()?;
             if backups.is_empty() {
-                println!("{}", "  No backups found.  ".bold().bright_black().on_black());
+                println!(
+                    "{}",
+                    "  No backups found.  ".bold().bright_black().on_black()
+                );
                 println!(
                     "{}",
                     "  Run 'kinforge backup create' or set backup_on_open = true in config."
@@ -51,11 +71,7 @@ pub fn handle(cmd: BackupCommands, app: &Application) -> Result<()> {
 
             for (i, b) in backups.iter().enumerate() {
                 let size_str = format_size(b.size_bytes);
-                let name = b
-                    .path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("?");
+                let name = b.path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
                 let prefix = if i == 0 { "latest" } else { "      " };
                 println!(
                     "  {} {}  {}  {}",

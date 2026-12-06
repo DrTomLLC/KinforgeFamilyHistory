@@ -106,7 +106,11 @@ pub fn handle(cmd: SourceCommands, app: &Application) -> Result<()> {
         SourceCommands::Show { id } => {
             let sid = app.resolve_source_id(&id)?;
             let s = app.get_source(&sid)?;
-            println!("{} {}", "ID:         ".cyan(), s.id.to_string().bright_black());
+            println!(
+                "{} {}",
+                "ID:         ".cyan(),
+                s.id.to_string().bright_black()
+            );
             println!("{} {}", "Title:      ".cyan(), s.title.bold());
             if let Some(ref a) = s.author {
                 println!("{} {}", "Author:     ".cyan(), a);
@@ -189,21 +193,13 @@ pub fn handle(cmd: SourceCommands, app: &Application) -> Result<()> {
                 source.notes = Some(n);
             }
             app.update_source(source)?;
-            println!(
-                "{} {}",
-                "Updated:".green().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Updated:".green().bold(), id.bright_black());
         }
 
         SourceCommands::Delete { id } => {
             let sid = app.resolve_source_id(&id)?;
             app.delete_source(&sid)?;
-            println!(
-                "{} {}",
-                "Deleted:".yellow().bold(),
-                id.bright_black()
-            );
+            println!("{} {}", "Deleted:".yellow().bold(), id.bright_black());
         }
     }
     Ok(())

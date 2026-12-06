@@ -169,7 +169,9 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
                                 .list_events_for_person(&p.id)
                                 .unwrap_or_default()
                                 .into_iter()
-                                .find(|e| matches!(e.event_type, kinforge_core::models::EventType::Birth))
+                                .find(|e| {
+                                    matches!(e.event_type, kinforge_core::models::EventType::Birth)
+                                })
                                 .and_then(|e| e.date)
                                 .and_then(|d| match d {
                                     kinforge_core::models::EventDate::Exact(nd)
@@ -248,7 +250,12 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
             print!("{}", report);
         }
 
-        PersonCommands::Update { id, sex, notes, clear_notes } => {
+        PersonCommands::Update {
+            id,
+            sex,
+            notes,
+            clear_notes,
+        } => {
             let pid = app.resolve_person_id(&id)?;
             let mut person = app.get_person(&pid)?;
             if let Some(s) = sex {
@@ -291,7 +298,10 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
             let pid = app.resolve_person_id(&id)?;
             let given_opt = given.map(|g| if g.is_empty() { None } else { Some(g) });
             let surname_opt = surname.map(|s| if s.is_empty() { None } else { Some(s) });
-            let nt_opt = name_type.as_deref().map(|s| s.parse::<NameType>()).transpose()?;
+            let nt_opt = name_type
+                .as_deref()
+                .map(|s| s.parse::<NameType>())
+                .transpose()?;
             let person = app.update_name_on_person(&pid, index, given_opt, surname_opt, nt_opt)?;
             println!(
                 "{} name [{}] on {} {}",
@@ -320,9 +330,7 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
             let rels = app.list_relationships_for_person(&pid)?;
             let parents: Vec<_> = rels
                 .iter()
-                .filter(|r| {
-                    r.rel_type == RelationshipType::ParentChild && r.person2_id == pid
-                })
+                .filter(|r| r.rel_type == RelationshipType::ParentChild && r.person2_id == pid)
                 .collect();
             if parents.is_empty() {
                 println!(
@@ -357,9 +365,7 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
             let rels = app.list_relationships_for_person(&pid)?;
             let children: Vec<_> = rels
                 .iter()
-                .filter(|r| {
-                    r.rel_type == RelationshipType::ParentChild && r.person1_id == pid
-                })
+                .filter(|r| r.rel_type == RelationshipType::ParentChild && r.person1_id == pid)
                 .collect();
             if children.is_empty() {
                 println!(
@@ -453,7 +459,11 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
             );
         }
 
-        PersonCommands::AddGodparent { id, godparent, notes } => {
+        PersonCommands::AddGodparent {
+            id,
+            godparent,
+            notes,
+        } => {
             let child_id = app.resolve_person_id(&id)?;
             let gp_id = app.resolve_person_id(&godparent)?;
             let child_name = app.get_person(&child_id)?.display_name();

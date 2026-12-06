@@ -7,8 +7,8 @@ use std::path::PathBuf;
 mod commands;
 mod tui;
 use commands::{
-    backup::BackupCommands, citation::CitationCommands, config::ConfigCommands, event::EventCommands,
-    export::ExportCommands, import::ImportCommands, media::MediaCommands,
+    backup::BackupCommands, citation::CitationCommands, config::ConfigCommands,
+    event::EventCommands, export::ExportCommands, import::ImportCommands, media::MediaCommands,
     person::PersonCommands, place::PlaceCommands, plugin::PluginCommands,
     relationship::RelationshipCommands, report::ReportCommands, search::SearchCommands,
     source::SourceCommands, sync::SyncCommands, task::TaskCommands,
@@ -134,7 +134,13 @@ fn main() -> Result<()> {
     }
     // Build config
     let mut config = if let Some(ref cfg_path) = cli.config {
-        if matches!(&cli.command,Commands::Config(ConfigCommands::Init)) && !cfg_path.try_exists()? { Config::default() } else { Config::load(cfg_path)? }
+        if matches!(&cli.command, Commands::Config(ConfigCommands::Init))
+            && !cfg_path.try_exists()?
+        {
+            Config::default()
+        } else {
+            Config::load(cfg_path)?
+        }
     } else {
         Config::load_user()?
     };
@@ -158,7 +164,7 @@ fn main() -> Result<()> {
         Commands::Place(cmd) => commands::place::handle(cmd, &app)?,
         Commands::Source(cmd) => commands::source::handle(cmd, &app)?,
         Commands::Citation(cmd) => commands::citation::handle(cmd, &app)?,
-        Commands::Claim(cmd) => commands::claim::handle(cmd,&app)?,
+        Commands::Claim(cmd) => commands::claim::handle(cmd, &app)?,
         Commands::Report(cmd) => commands::report::handle(cmd, &app)?,
         Commands::Export(cmd) => commands::export::handle(cmd, &app)?,
         Commands::Import(cmd) => commands::import::handle(cmd, &app)?,

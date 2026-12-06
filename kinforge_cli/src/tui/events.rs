@@ -2,8 +2,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use kinforge_core::models::{EventId, PersonId, RelationshipId, Sex, SourceId, TaskId};
 
 use super::state::{
-    build_filtered_task_rows, first_task_item_idx, InputMode, Tab, TaskRow,
-    TuiState, TUI_EVENT_TYPES, TUI_REL_TYPES,
+    build_filtered_task_rows, first_task_item_idx, InputMode, Tab, TaskRow, TuiState,
+    TUI_EVENT_TYPES, TUI_REL_TYPES,
 };
 
 pub enum Action {
@@ -15,17 +15,17 @@ pub enum Action {
     CreateTask(String),
     CycleTaskPriority(TaskId),
     DeleteTask(TaskId),
-    CreatePerson(String, String, Sex),  // (given, surname, sex)
+    CreatePerson(String, String, Sex),    // (given, surname, sex)
     EditPerson(PersonId, String, String), // (id, given, surname)
-    CreateSource(String, String),  // (title, author)
+    CreateSource(String, String),         // (title, author)
     DeletePerson(PersonId),
     CreateEvent(PersonId, String, String, String), // (person_id, type_name, date_str, place_str)
     DeleteSource(SourceId),
     EditTask(TaskId, String, kinforge_core::models::TaskPriority),
     CreateRelationship(PersonId, String, PersonId), // (person1, rel_type_token, person2)
     EditSource(SourceId, String, String, Option<i32>), // (id, title, author, year)
-    UpdatePersonNotes(PersonId, String),                // (id, notes text)
-    EditEvent(EventId, String, String, String),         // (id, type_name, date_str, place_str)
+    UpdatePersonNotes(PersonId, String),            // (id, notes text)
+    EditEvent(EventId, String, String, String),     // (id, type_name, date_str, place_str)
     DeleteEvent(EventId),
     DeleteRelationship(RelationshipId),
     StartTask(TaskId),
@@ -89,8 +89,7 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                 Tab::People => {
                     if state.detail_open {
                         if !state.detail_events.is_empty() {
-                            state.detail_event_cursor =
-                                state.detail_event_cursor.saturating_sub(1);
+                            state.detail_event_cursor = state.detail_event_cursor.saturating_sub(1);
                         } else {
                             state.detail_scroll = state.detail_scroll.saturating_sub(1);
                         }
@@ -101,8 +100,7 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                 Tab::Tasks => move_task_up(state),
                 Tab::Sources => {
                     if state.source_detail_open {
-                        state.source_detail_scroll =
-                            state.source_detail_scroll.saturating_sub(1);
+                        state.source_detail_scroll = state.source_detail_scroll.saturating_sub(1);
                     } else if state.sources_selected > 0 {
                         state.sources_selected -= 1;
                     }
@@ -133,8 +131,7 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                 Tab::Tasks => move_task_down(state),
                 Tab::Sources => {
                     if state.source_detail_open {
-                        state.source_detail_scroll =
-                            state.source_detail_scroll.saturating_add(1);
+                        state.source_detail_scroll = state.source_detail_scroll.saturating_add(1);
                     } else {
                         let max = state.sources.len().saturating_sub(1);
                         if state.sources_selected < max {
@@ -161,9 +158,15 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
         // Jump to top
         KeyCode::Char('g') => {
             match state.active_tab {
-                Tab::People if !state.detail_open => { state.people_selected = 0; }
-                Tab::Tasks => { state.tasks_selected = first_task_item_idx(&state.task_rows); }
-                Tab::Sources if !state.source_detail_open => { state.sources_selected = 0; }
+                Tab::People if !state.detail_open => {
+                    state.people_selected = 0;
+                }
+                Tab::Tasks => {
+                    state.tasks_selected = first_task_item_idx(&state.task_rows);
+                }
+                Tab::Sources if !state.source_detail_open => {
+                    state.sources_selected = 0;
+                }
                 _ => {}
             }
             Action::None
@@ -176,7 +179,11 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                     state.people_selected = state.filtered_people.len().saturating_sub(1);
                 }
                 Tab::Tasks => {
-                    if let Some(idx) = state.task_rows.iter().rposition(|r| matches!(r, TaskRow::Item(_))) {
+                    if let Some(idx) = state
+                        .task_rows
+                        .iter()
+                        .rposition(|r| matches!(r, TaskRow::Item(_)))
+                    {
                         state.tasks_selected = idx;
                     }
                 }
@@ -194,7 +201,11 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                 Tab::People if !state.detail_open => {
                     state.people_selected = state.people_selected.saturating_sub(10);
                 }
-                Tab::Tasks => { for _ in 0..10 { move_task_up(state); } }
+                Tab::Tasks => {
+                    for _ in 0..10 {
+                        move_task_up(state);
+                    }
+                }
                 Tab::Sources if !state.source_detail_open => {
                     state.sources_selected = state.sources_selected.saturating_sub(10);
                 }
@@ -210,7 +221,11 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                     let max = state.filtered_people.len().saturating_sub(1);
                     state.people_selected = (state.people_selected + 10).min(max);
                 }
-                Tab::Tasks => { for _ in 0..10 { move_task_down(state); } }
+                Tab::Tasks => {
+                    for _ in 0..10 {
+                        move_task_down(state);
+                    }
+                }
                 Tab::Sources if !state.source_detail_open => {
                     let max = state.sources.len().saturating_sub(1);
                     state.sources_selected = (state.sources_selected + 10).min(max);
@@ -236,7 +251,10 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
             Tab::Tasks => {
                 if state.task_detail_open {
                     state.task_detail_open = false;
-                } else if matches!(state.task_rows.get(state.tasks_selected), Some(TaskRow::Item(_))) {
+                } else if matches!(
+                    state.task_rows.get(state.tasks_selected),
+                    Some(TaskRow::Item(_))
+                ) {
                     state.task_detail_open = true;
                 }
                 Action::None
@@ -267,7 +285,12 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
         // Edit source: press 'e' in Sources tab (when no detail open)
         KeyCode::Char('e') if state.active_tab == Tab::Sources && !state.source_detail_open => {
             let info = state.selected_source().map(|s| {
-                (s.id.clone(), s.title.clone(), s.author.clone().unwrap_or_default(), s.year)
+                (
+                    s.id.clone(),
+                    s.title.clone(),
+                    s.author.clone().unwrap_or_default(),
+                    s.year,
+                )
             });
             if let Some((sid, title, author, year)) = info {
                 state.source_edit_id = Some(sid);
@@ -282,7 +305,9 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
 
         // Delete source: press 'x' in Sources tab (when no detail open)
         KeyCode::Char('x') if state.active_tab == Tab::Sources && !state.source_detail_open => {
-            let info = state.selected_source().map(|s| (s.title.clone(), s.id.clone()));
+            let info = state
+                .selected_source()
+                .map(|s| (s.title.clone(), s.id.clone()));
             if let Some((title, sid)) = info {
                 state.confirm_name = title;
                 state.confirm_source_id = Some(sid);
@@ -293,7 +318,9 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
         }
 
         // New person: press 'n' in People tab (when no detail/search open)
-        KeyCode::Char('n') if state.active_tab == Tab::People && !state.detail_open && !state.search_active => {
+        KeyCode::Char('n')
+            if state.active_tab == Tab::People && !state.detail_open && !state.search_active =>
+        {
             state.person_create_given.clear();
             state.person_create_surname.clear();
             state.person_create_field = 0;
@@ -305,11 +332,16 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
         KeyCode::Char('e') if state.active_tab == Tab::People => {
             let info = if state.detail_open {
                 state.detail_person_id.as_ref().and_then(|pid| {
-                    state.people.iter().find(|p| &p.id == pid)
+                    state
+                        .people
+                        .iter()
+                        .find(|p| &p.id == pid)
                         .map(|p| (p.id.clone(), p.display_name.clone()))
                 })
             } else {
-                state.selected_person().map(|r| (r.id.clone(), r.display_name.clone()))
+                state
+                    .selected_person()
+                    .map(|r| (r.id.clone(), r.display_name.clone()))
             };
             if let Some((pid, _)) = info {
                 // Prefill from the PersonRow display_name — parse "Given Surname" split
@@ -353,19 +385,27 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
             let idx = state.detail_event_cursor;
             if let Some(evt) = state.detail_events.get(idx) {
                 let type_name = evt.event_type.to_string();
-                let type_idx = TUI_EVENT_TYPES.iter()
+                let type_idx = TUI_EVENT_TYPES
+                    .iter()
                     .position(|&t| t.eq_ignore_ascii_case(&type_name))
                     .unwrap_or(0);
-                let date_str = evt.date.as_ref().map(|d| {
-                    match d {
+                let date_str = evt
+                    .date
+                    .as_ref()
+                    .map(|d| match d {
                         kinforge_core::models::EventDate::Exact(nd)
-                        | kinforge_core::models::EventDate::Approximate(nd) =>
-                            nd.format("%Y-%m-%d").to_string(),
+                        | kinforge_core::models::EventDate::Approximate(nd) => {
+                            nd.format("%Y-%m-%d").to_string()
+                        }
                         _ => String::new(),
-                    }
-                }).unwrap_or_default();
-                let place_str = state.detail_event_places
-                    .get(idx).and_then(|p| p.as_deref()).unwrap_or("").to_string();
+                    })
+                    .unwrap_or_default();
+                let place_str = state
+                    .detail_event_places
+                    .get(idx)
+                    .and_then(|p| p.as_deref())
+                    .unwrap_or("")
+                    .to_string();
                 state.event_edit_id = Some(evt.id.clone());
                 state.event_edit_type_idx = type_idx;
                 state.event_edit_date = date_str;
@@ -431,7 +471,9 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                 state.citation_page_buf.clear();
                 state.citation_field = 0;
                 // Populate all sources as initial matches
-                state.citation_source_matches = state.sources.iter()
+                state.citation_source_matches = state
+                    .sources
+                    .iter()
                     .map(|s| (s.id.clone(), s.title.clone()))
                     .collect();
                 state.citation_source_cursor = 0;
@@ -470,7 +512,9 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
 
         // Delete person: press 'x' in People tab (opens confirm popup)
         KeyCode::Char('x') if state.active_tab == Tab::People && !state.detail_open => {
-            let info = state.selected_person().map(|r| (r.display_name.clone(), r.id.clone()));
+            let info = state
+                .selected_person()
+                .map(|r| (r.display_name.clone(), r.id.clone()));
             if let Some((name, pid)) = info {
                 state.confirm_name = name;
                 state.confirm_person_id = Some(pid);
@@ -480,7 +524,9 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
         }
 
         // Toggle sort order: press 's' in People tab
-        KeyCode::Char('s') if state.active_tab == Tab::People && !state.detail_open && !state.search_active => {
+        KeyCode::Char('s')
+            if state.active_tab == Tab::People && !state.detail_open && !state.search_active =>
+        {
             state.sort_order = state.sort_order.next();
             state.recompute_filter();
             Action::None
@@ -641,10 +687,14 @@ fn handle_search(state: &mut TuiState, key: KeyEvent) -> Action {
         KeyCode::Down | KeyCode::Char('j') => {
             if in_sources {
                 let max = state.filtered_sources.len().saturating_sub(1);
-                if state.sources_selected < max { state.sources_selected += 1; }
+                if state.sources_selected < max {
+                    state.sources_selected += 1;
+                }
             } else {
                 let max = state.filtered_people.len().saturating_sub(1);
-                if state.people_selected < max { state.people_selected += 1; }
+                if state.people_selected < max {
+                    state.people_selected += 1;
+                }
             }
         }
         KeyCode::Char(c) => {
@@ -712,20 +762,20 @@ fn handle_person_create(state: &mut TuiState, key: KeyEvent) -> Action {
                 return Action::CreatePerson(given, surname, sex);
             }
         }
-        KeyCode::Backspace => {
-            match state.person_create_field {
-                0 => { state.person_create_given.pop(); }
-                1 => { state.person_create_surname.pop(); }
-                _ => {}
+        KeyCode::Backspace => match state.person_create_field {
+            0 => {
+                state.person_create_given.pop();
             }
-        }
-        KeyCode::Char(c) => {
-            match state.person_create_field {
-                0 => state.person_create_given.push(c),
-                1 => state.person_create_surname.push(c),
-                _ => {}
+            1 => {
+                state.person_create_surname.pop();
             }
-        }
+            _ => {}
+        },
+        KeyCode::Char(c) => match state.person_create_field {
+            0 => state.person_create_given.push(c),
+            1 => state.person_create_surname.push(c),
+            _ => {}
+        },
         _ => {}
     }
     Action::None
@@ -848,8 +898,7 @@ fn handle_task_edit(state: &mut TuiState, key: KeyEvent) -> Action {
         }
         // Left/Right cycle priority when on field 1
         KeyCode::Left if state.task_edit_field == 1 => {
-            state.task_edit_priority_idx =
-                state.task_edit_priority_idx.saturating_sub(1);
+            state.task_edit_priority_idx = state.task_edit_priority_idx.saturating_sub(1);
         }
         KeyCode::Right if state.task_edit_field == 1 => {
             if state.task_edit_priority_idx < 2 {
@@ -899,8 +948,7 @@ fn handle_event_create(state: &mut TuiState, key: KeyEvent) -> Action {
             }
         }
         KeyCode::Right if state.event_create_field == 0 => {
-            state.event_create_type_idx =
-                (state.event_create_type_idx + 1) % TUI_EVENT_TYPES.len();
+            state.event_create_type_idx = (state.event_create_type_idx + 1) % TUI_EVENT_TYPES.len();
         }
         KeyCode::Enter => {
             let type_name = TUI_EVENT_TYPES[state.event_create_type_idx].to_string();
@@ -913,13 +961,21 @@ fn handle_event_create(state: &mut TuiState, key: KeyEvent) -> Action {
             state.mode = InputMode::Normal;
         }
         KeyCode::Backspace => match state.event_create_field {
-            1 => { state.event_create_date.pop(); }
-            2 => { state.event_create_place.pop(); }
+            1 => {
+                state.event_create_date.pop();
+            }
+            2 => {
+                state.event_create_place.pop();
+            }
             _ => {}
         },
         KeyCode::Char(c) => match state.event_create_field {
-            1 => { state.event_create_date.push(c); }
-            2 => { state.event_create_place.push(c); }
+            1 => {
+                state.event_create_date.push(c);
+            }
+            2 => {
+                state.event_create_place.push(c);
+            }
             _ => {}
         },
         _ => {}
@@ -978,22 +1034,24 @@ fn handle_source_edit(state: &mut TuiState, key: KeyEvent) -> Action {
             }
             state.mode = InputMode::Normal;
         }
-        KeyCode::Backspace => {
-            match state.source_edit_field {
-                0 => { state.source_edit_title.pop(); }
-                1 => { state.source_edit_author.pop(); }
-                2 => { state.source_edit_year.pop(); }
-                _ => {}
+        KeyCode::Backspace => match state.source_edit_field {
+            0 => {
+                state.source_edit_title.pop();
             }
-        }
-        KeyCode::Char(c) => {
-            match state.source_edit_field {
-                0 => state.source_edit_title.push(c),
-                1 => state.source_edit_author.push(c),
-                2 if c.is_ascii_digit() || c == '-' => state.source_edit_year.push(c),
-                _ => {}
+            1 => {
+                state.source_edit_author.pop();
             }
-        }
+            2 => {
+                state.source_edit_year.pop();
+            }
+            _ => {}
+        },
+        KeyCode::Char(c) => match state.source_edit_field {
+            0 => state.source_edit_title.push(c),
+            1 => state.source_edit_author.push(c),
+            2 if c.is_ascii_digit() || c == '-' => state.source_edit_year.push(c),
+            _ => {}
+        },
         _ => {}
     }
     Action::None
@@ -1019,8 +1077,7 @@ fn handle_event_edit(state: &mut TuiState, key: KeyEvent) -> Action {
             }
         }
         KeyCode::Right if state.event_edit_field == 0 => {
-            state.event_edit_type_idx =
-                (state.event_edit_type_idx + 1) % TUI_EVENT_TYPES.len();
+            state.event_edit_type_idx = (state.event_edit_type_idx + 1) % TUI_EVENT_TYPES.len();
         }
         KeyCode::Enter => {
             if let Some(eid) = state.event_edit_id.take() {
@@ -1033,13 +1090,21 @@ fn handle_event_edit(state: &mut TuiState, key: KeyEvent) -> Action {
             state.mode = InputMode::Normal;
         }
         KeyCode::Backspace => match state.event_edit_field {
-            1 => { state.event_edit_date.pop(); }
-            2 => { state.event_edit_place.pop(); }
+            1 => {
+                state.event_edit_date.pop();
+            }
+            2 => {
+                state.event_edit_place.pop();
+            }
             _ => {}
         },
         KeyCode::Char(c) => match state.event_edit_field {
-            1 => { state.event_edit_date.push(c); }
-            2 => { state.event_edit_place.push(c); }
+            1 => {
+                state.event_edit_date.push(c);
+            }
+            2 => {
+                state.event_edit_place.push(c);
+            }
             _ => {}
         },
         _ => {}
@@ -1097,7 +1162,9 @@ fn handle_rel_create(state: &mut TuiState, key: KeyEvent) -> Action {
         KeyCode::Enter => {
             if let Some(pid1) = state.rel_create_person1_id.take() {
                 let query = state.rel_create_person2_buf.to_lowercase();
-                let pid2 = state.people.iter()
+                let pid2 = state
+                    .people
+                    .iter()
                     .find(|p| p.display_name.to_lowercase().contains(&query) && p.id != pid1)
                     .map(|p| p.id.clone());
                 if let Some(pid2) = pid2 {
@@ -1139,8 +1206,7 @@ fn handle_citation_create(state: &mut TuiState, key: KeyEvent) -> Action {
             state.citation_field = if state.citation_field == 0 { 1 } else { 0 };
         }
         KeyCode::Up if state.citation_field == 0 => {
-            state.citation_source_cursor =
-                state.citation_source_cursor.saturating_sub(1);
+            state.citation_source_cursor = state.citation_source_cursor.saturating_sub(1);
         }
         KeyCode::Down if state.citation_field == 0 => {
             let max = state.citation_source_matches.len().saturating_sub(1);
@@ -1150,8 +1216,10 @@ fn handle_citation_create(state: &mut TuiState, key: KeyEvent) -> Action {
         }
         KeyCode::Enter => {
             if let Some(eid) = state.citation_event_id.take() {
-                if let Some((sid, _)) =
-                    state.citation_source_matches.get(state.citation_source_cursor).cloned()
+                if let Some((sid, _)) = state
+                    .citation_source_matches
+                    .get(state.citation_source_cursor)
+                    .cloned()
                 {
                     let page = state.citation_page_buf.trim().to_string();
                     state.mode = InputMode::Normal;
@@ -1166,7 +1234,9 @@ fn handle_citation_create(state: &mut TuiState, key: KeyEvent) -> Action {
             state.citation_source_buf.pop();
             // Refilter
             let q = state.citation_source_buf.to_lowercase();
-            state.citation_source_matches = state.sources.iter()
+            state.citation_source_matches = state
+                .sources
+                .iter()
                 .filter(|s| s.title.to_lowercase().contains(&q))
                 .map(|s| (s.id.clone(), s.title.clone()))
                 .collect();
@@ -1179,7 +1249,9 @@ fn handle_citation_create(state: &mut TuiState, key: KeyEvent) -> Action {
             state.citation_source_buf.push(c);
             // Refilter
             let q = state.citation_source_buf.to_lowercase();
-            state.citation_source_matches = state.sources.iter()
+            state.citation_source_matches = state
+                .sources
+                .iter()
                 .filter(|s| s.title.to_lowercase().contains(&q))
                 .map(|s| (s.id.clone(), s.title.clone()))
                 .collect();

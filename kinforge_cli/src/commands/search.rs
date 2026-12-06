@@ -93,9 +93,20 @@ pub enum SearchCommands {
 
 pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
     match cmd {
-        SearchCommands::People { name, given, surname, sex, birth_year_from, birth_year_to } => {
-            if name.is_none() && given.is_none() && surname.is_none() && sex.is_none()
-                && birth_year_from.is_none() && birth_year_to.is_none()
+        SearchCommands::People {
+            name,
+            given,
+            surname,
+            sex,
+            birth_year_from,
+            birth_year_to,
+        } => {
+            if name.is_none()
+                && given.is_none()
+                && surname.is_none()
+                && sex.is_none()
+                && birth_year_from.is_none()
+                && birth_year_to.is_none()
             {
                 println!(
                     "{}",
@@ -120,10 +131,13 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
 
             // Apply birth-year range filter via EventQuery
             if birth_year_from.is_some() || birth_year_to.is_some() {
-                let mut eq = EventQuery::new()
-                    .of_type(kinforge_core::models::EventType::Birth);
-                if let Some(f) = birth_year_from { eq = eq.from_year(f); }
-                if let Some(t) = birth_year_to  { eq = eq.to_year(t); }
+                let mut eq = EventQuery::new().of_type(kinforge_core::models::EventType::Birth);
+                if let Some(f) = birth_year_from {
+                    eq = eq.from_year(f);
+                }
+                if let Some(t) = birth_year_to {
+                    eq = eq.to_year(t);
+                }
                 let birth_events = eq.run(app.database())?;
                 let valid_ids: std::collections::HashSet<_> =
                     birth_events.iter().map(|e| &e.person_id).collect();
@@ -145,11 +159,14 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
                 );
                 for p in &results {
                     let birth_str = if birth_year_from.is_some() || birth_year_to.is_some() {
-                        let dates: Vec<_> = app.list_events_for_person(&p.id)?
-                            .into_iter().filter(|e| e.event_type == kinforge_core::models::EventType::Birth)
+                        let dates: Vec<_> = app
+                            .list_events_for_person(&p.id)?
+                            .into_iter()
+                            .filter(|e| e.event_type == kinforge_core::models::EventType::Birth)
                             .filter_map(|e| e.date)
-                            .filter(|d| d.overlaps_years(birth_year_from,birth_year_to))
-                            .map(|d| d.to_string()).collect();
+                            .filter(|d| d.overlaps_years(birth_year_from, birth_year_to))
+                            .map(|d| d.to_string())
+                            .collect();
                         format!(" b.{}", dates.join(" | "))
                     } else {
                         String::new()
@@ -165,7 +182,12 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
             }
         }
 
-        SearchCommands::Sources { title, author, from_year, to_year } => {
+        SearchCommands::Sources {
+            title,
+            author,
+            from_year,
+            to_year,
+        } => {
             if title.is_none() && author.is_none() && from_year.is_none() && to_year.is_none() {
                 println!(
                     "{}",
@@ -182,10 +204,12 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
                 q = q.author_contains(a.as_str());
             }
             if from_year.is_some() || to_year.is_some() {
-                let f=from_year.unwrap_or(i32::MIN);
-                let t=to_year.unwrap_or(i32::MAX);
-                if f>t { anyhow::bail!("Invalid source year range"); }
-                q=q.year_range(f,t);
+                let f = from_year.unwrap_or(i32::MIN);
+                let t = to_year.unwrap_or(i32::MAX);
+                if f > t {
+                    anyhow::bail!("Invalid source year range");
+                }
+                q = q.year_range(f, t);
             }
             let results = q.run(app.database())?;
             if results.is_empty() {
@@ -249,13 +273,23 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
             }
         }
 
-        SearchCommands::Events { place, event_type, person, from_year, to_year } => {
-            if place.is_none() && event_type.is_none() && person.is_none()
-                && from_year.is_none() && to_year.is_none()
+        SearchCommands::Events {
+            place,
+            event_type,
+            person,
+            from_year,
+            to_year,
+        } => {
+            if place.is_none()
+                && event_type.is_none()
+                && person.is_none()
+                && from_year.is_none()
+                && to_year.is_none()
             {
                 println!(
                     "{}",
-                    "Provide --place, --event-type, --person, and/or --from-year/--to-year.".yellow()
+                    "Provide --place, --event-type, --person, and/or --from-year/--to-year."
+                        .yellow()
                 );
                 return Ok(());
             }
@@ -382,7 +416,10 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
             }
 
             if total == 0 {
-                println!("{}", "No citations found for matching sources.".bright_black());
+                println!(
+                    "{}",
+                    "No citations found for matching sources.".bright_black()
+                );
             } else {
                 println!(
                     "{}\n",
@@ -400,11 +437,7 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
         SearchCommands::Fulltext { query } => {
             let results = app.search_fulltext(&query)?;
             if results.is_empty() {
-                println!(
-                    "{} '{}'",
-                    "No results for".bright_black(),
-                    query.yellow()
-                );
+                println!("{} '{}'", "No results for".bright_black(), query.yellow());
                 return Ok(());
             }
             println!(
@@ -427,11 +460,17 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
             }
         }
 
-        SearchCommands::Tasks { query, status, priority, person } => {
+        SearchCommands::Tasks {
+            query,
+            status,
+            priority,
+            person,
+        } => {
             if query.is_none() && status.is_none() && priority.is_none() && person.is_none() {
                 println!(
                     "{}",
-                    "Provide at least one filter: --query, --status, --priority, or --person.".yellow()
+                    "Provide at least one filter: --query, --status, --priority, or --person."
+                        .yellow()
                 );
                 return Ok(());
             }
@@ -477,7 +516,8 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
                         TaskPriority::Medium => "MED  ".yellow(),
                         TaskPriority::Low => "LOW  ".bright_black(),
                     };
-                    let person_str = t.person_id
+                    let person_str = t
+                        .person_id
                         .as_ref()
                         .and_then(|pid| app.get_person(pid).ok())
                         .map(|p| format!("  ({})", p.display_name().bright_black()))

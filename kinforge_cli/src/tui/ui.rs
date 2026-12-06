@@ -6,7 +6,9 @@ use ratatui::{
     Frame,
 };
 
-use super::state::{InputMode, Tab, TaskRow, TaskStatusFilter, TuiState, TUI_EVENT_TYPES, TUI_REL_TYPES};
+use super::state::{
+    InputMode, Tab, TaskRow, TaskStatusFilter, TuiState, TUI_EVENT_TYPES, TUI_REL_TYPES,
+};
 use kinforge_core::models::{TaskPriority, TaskStatus};
 
 pub fn draw(frame: &mut Frame, state: &TuiState) {
@@ -107,7 +109,12 @@ fn draw_confirm_delete_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 52_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 1;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 3 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 3,
+    };
 
     let name = truncate(&state.confirm_name, 30);
     let msg = format!("  Delete \"{}\"?  y = confirm · any key = cancel", name);
@@ -131,7 +138,12 @@ fn draw_person_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 50_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 2;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 5 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 5,
+    };
 
     let cursor = "_";
     let given_text = if state.person_edit_field == 0 {
@@ -151,12 +163,26 @@ fn draw_person_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Given:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(given_text, if state.person_edit_field == 0 { active } else { inactive }),
+            Span::styled(
+                given_text,
+                if state.person_edit_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Surname: ", Style::default().fg(Color::Cyan)),
-            Span::styled(surname_text, if state.person_edit_field == 1 { active } else { inactive }),
+            Span::styled(
+                surname_text,
+                if state.person_edit_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
     ];
 
@@ -206,17 +232,38 @@ fn draw_person_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Given:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(given_text, if state.person_create_field == 0 { active } else { inactive }),
+            Span::styled(
+                given_text,
+                if state.person_create_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Surname: ", Style::default().fg(Color::Cyan)),
-            Span::styled(surname_text, if state.person_create_field == 1 { active } else { inactive }),
+            Span::styled(
+                surname_text,
+                if state.person_create_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Sex:     ", Style::default().fg(Color::Cyan)),
-            Span::styled(sex_text, if state.person_create_field == 2 { active } else { inactive }),
+            Span::styled(
+                sex_text,
+                if state.person_create_field == 2 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
     ];
 
@@ -235,7 +282,12 @@ fn draw_event_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 58_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 3;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 7 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 7,
+    };
 
     let type_name = TUI_EVENT_TYPES[state.event_create_type_idx];
     let type_text = if state.event_create_field == 0 {
@@ -262,19 +314,46 @@ fn draw_event_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Type:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(type_text, if state.event_create_field == 0 { active } else { inactive }),
+            Span::styled(
+                type_text,
+                if state.event_create_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
-        Line::from(Span::styled("          ←/→ cycle types", Style::default().fg(Color::DarkGray))),
+        Line::from(Span::styled(
+            "          ←/→ cycle types",
+            Style::default().fg(Color::DarkGray),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Date:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(date_text, if state.event_create_field == 1 { active } else { inactive }),
-            Span::styled(" (YYYY-MM-DD, optional)", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                date_text,
+                if state.event_create_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
+            Span::styled(
+                " (YYYY-MM-DD, optional)",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Place:  ", Style::default().fg(Color::Cyan)),
-            Span::styled(place_text, if state.event_create_field == 2 { active } else { inactive }),
+            Span::styled(
+                place_text,
+                if state.event_create_field == 2 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
     ];
 
@@ -293,7 +372,12 @@ fn draw_rel_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 60_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 3;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 6 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 6,
+    };
 
     let (rel_label, _) = TUI_REL_TYPES[state.rel_create_type_idx];
     let rel_text = if state.rel_create_field == 1 {
@@ -315,15 +399,35 @@ fn draw_rel_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Type:    ", Style::default().fg(Color::Cyan)),
-            Span::styled(rel_text, if state.rel_create_field == 1 { active } else { inactive }),
+            Span::styled(
+                rel_text,
+                if state.rel_create_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
-        Line::from(Span::styled("           Tab: switch  ←/→: cycle type", Style::default().fg(Color::DarkGray))),
+        Line::from(Span::styled(
+            "           Tab: switch  ←/→: cycle type",
+            Style::default().fg(Color::DarkGray),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Person:  ", Style::default().fg(Color::Cyan)),
-            Span::styled(person2_text, if state.rel_create_field == 0 { active } else { inactive }),
+            Span::styled(
+                person2_text,
+                if state.rel_create_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
-        Line::from(Span::styled("           (type name fragment — first match used)", Style::default().fg(Color::DarkGray))),
+        Line::from(Span::styled(
+            "           (type name fragment — first match used)",
+            Style::default().fg(Color::DarkGray),
+        )),
     ];
 
     let para = Paragraph::new(lines).block(
@@ -341,7 +445,12 @@ fn draw_person_notes_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 64_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 1;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 3 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 3,
+    };
 
     let input_display = format!("  {}_", state.person_notes_buf);
     let para = Paragraph::new(Line::from(Span::styled(
@@ -363,7 +472,12 @@ fn draw_event_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 58_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 3;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 7 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 7,
+    };
 
     let type_name = TUI_EVENT_TYPES[state.event_edit_type_idx];
     let type_text = if state.event_edit_field == 0 {
@@ -389,19 +503,46 @@ fn draw_event_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Type:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(type_text, if state.event_edit_field == 0 { active } else { inactive }),
+            Span::styled(
+                type_text,
+                if state.event_edit_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
-        Line::from(Span::styled("          ←/→ cycle types", Style::default().fg(Color::DarkGray))),
+        Line::from(Span::styled(
+            "          ←/→ cycle types",
+            Style::default().fg(Color::DarkGray),
+        )),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Date:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(date_text, if state.event_edit_field == 1 { active } else { inactive }),
-            Span::styled(" (YYYY-MM-DD, optional)", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                date_text,
+                if state.event_edit_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
+            Span::styled(
+                " (YYYY-MM-DD, optional)",
+                Style::default().fg(Color::DarkGray),
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Place:  ", Style::default().fg(Color::Cyan)),
-            Span::styled(place_text, if state.event_edit_field == 2 { active } else { inactive }),
+            Span::styled(
+                place_text,
+                if state.event_edit_field == 2 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
     ];
 
@@ -420,7 +561,12 @@ fn draw_task_notes_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 64_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 1;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 3 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 3,
+    };
 
     let input_display = format!("  {}_", state.task_notes_buf);
     let para = Paragraph::new(Line::from(Span::styled(
@@ -443,19 +589,31 @@ fn draw_help_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_height = 22_u16.min(area.height.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + (area.height.saturating_sub(popup_height)) / 2;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: popup_height };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: popup_height,
+    };
 
-    let key = |k: &str| Span::styled(format!("{:<10}", k), Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+    let key = |k: &str| {
+        Span::styled(
+            format!("{:<10}", k),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )
+    };
     let desc = |d: &str| Span::styled(d.to_string(), Style::default().fg(Color::White));
-    let section = |s: &str| Line::from(Span::styled(
-        format!(" {}", s),
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-    ));
-    let row = |k: &str, d: &str| Line::from(vec![
-        Span::raw("  "),
-        key(k),
-        desc(d),
-    ]);
+    let section = |s: &str| {
+        Line::from(Span::styled(
+            format!(" {}", s),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+    };
+    let row = |k: &str, d: &str| Line::from(vec![Span::raw("  "), key(k), desc(d)]);
 
     let mut lines: Vec<Line> = vec![Line::from("")];
 
@@ -538,7 +696,12 @@ fn draw_citation_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 62_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 4;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 9 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 9,
+    };
 
     let cursor = "_";
     let source_query_text = if state.citation_field == 0 {
@@ -571,7 +734,14 @@ fn draw_citation_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Source:  ", Style::default().fg(Color::Cyan)),
-            Span::styled(source_query_text, if state.citation_field == 0 { active } else { inactive }),
+            Span::styled(
+                source_query_text,
+                if state.citation_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(Span::styled(
             format!("  {}", match_label),
@@ -584,7 +754,14 @@ fn draw_citation_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
         Line::from(""),
         Line::from(vec![
             Span::styled("  Page:    ", Style::default().fg(Color::Cyan)),
-            Span::styled(page_text, if state.citation_field == 1 { active } else { inactive }),
+            Span::styled(
+                page_text,
+                if state.citation_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
             Span::styled(" (optional)", Style::default().fg(Color::DarkGray)),
         ]),
     ];
@@ -631,10 +808,7 @@ fn draw_people_list(frame: &mut Frame, state: &TuiState, area: Rect) {
                 .unwrap_or_default();
             let line = Line::from(vec![
                 Span::raw(truncate(&row.display_name, 28)),
-                Span::styled(
-                    format!("  {}", year),
-                    Style::default().fg(Color::DarkGray),
-                ),
+                Span::styled(format!("  {}", year), Style::default().fg(Color::DarkGray)),
             ]);
             ListItem::new(line)
         })
@@ -691,20 +865,27 @@ fn draw_person_detail(frame: &mut Frame, state: &TuiState, area: Rect) {
                 .as_ref()
                 .map(|d| d.to_string())
                 .unwrap_or_else(|| "—".to_string());
-            let place_str = state.detail_event_places
+            let place_str = state
+                .detail_event_places
                 .get(i)
                 .and_then(|p| p.as_deref())
                 .map(|p| format!("  @ {}", truncate(p, 20)))
                 .unwrap_or_default();
             let prefix = if is_selected { "» " } else { "  " };
             let type_style = if is_selected {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::Yellow)
             };
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!("{}{:<13}", prefix, truncate(&event.event_type.to_string(), 13)),
+                    format!(
+                        "{}{:<13}",
+                        prefix,
+                        truncate(&event.event_type.to_string(), 13)
+                    ),
                     type_style,
                 ),
                 Span::raw(date_str),
@@ -735,7 +916,9 @@ fn draw_person_detail(frame: &mut Frame, state: &TuiState, area: Rect) {
             let is_selected = i == state.detail_rel_cursor;
             let prefix = if is_selected { "» " } else { "  " };
             let label_style = if is_selected {
-                Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Magenta)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::Magenta)
             };
@@ -754,7 +937,9 @@ fn draw_person_detail(frame: &mut Frame, state: &TuiState, area: Rect) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             " Notes",
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(Span::styled(
             " ────────────────────────────────",
@@ -843,17 +1028,13 @@ fn draw_tasks_list(frame: &mut Frame, state: &TuiState, area: Rect) {
                     TaskStatus::InProgress => {
                         Span::styled("[~] ", Style::default().fg(Color::Yellow))
                     }
-                    TaskStatus::Done => {
-                        Span::styled("[✓] ", Style::default().fg(Color::Green))
-                    }
+                    TaskStatus::Done => Span::styled("[✓] ", Style::default().fg(Color::Green)),
                 };
 
                 let prio_span = match task.priority {
                     TaskPriority::High => Span::styled(
                         "HIGH ",
-                        Style::default()
-                            .fg(Color::Red)
-                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                     ),
                     TaskPriority::Medium => {
                         Span::styled("MED  ", Style::default().fg(Color::Yellow))
@@ -886,7 +1067,11 @@ fn draw_tasks_list(frame: &mut Frame, state: &TuiState, area: Rect) {
     } else {
         String::new()
     };
-    let visible_count = state.task_rows.iter().filter(|r| matches!(r, TaskRow::Item(_))).count();
+    let visible_count = state
+        .task_rows
+        .iter()
+        .filter(|r| matches!(r, TaskRow::Item(_)))
+        .count();
     let title = format!(
         " Research Tasks ({}/{}){} ",
         visible_count,
@@ -895,11 +1080,7 @@ fn draw_tasks_list(frame: &mut Frame, state: &TuiState, area: Rect) {
     );
 
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(title),
-        )
+        .block(Block::default().borders(Borders::ALL).title(title))
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
@@ -944,16 +1125,26 @@ fn draw_task_detail(frame: &mut Frame, state: &TuiState, area: Rect) {
 
         lines.push(Line::from(vec![
             Span::styled("  Status    ", Style::default().fg(Color::Cyan)),
-            Span::styled(status_str, Style::default().fg(status_color).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                status_str,
+                Style::default()
+                    .fg(status_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
         ]));
         lines.push(Line::from(vec![
             Span::styled("  Priority  ", Style::default().fg(Color::Cyan)),
-            Span::styled(prio_str, Style::default().fg(prio_color).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                prio_str,
+                Style::default().fg(prio_color).add_modifier(Modifier::BOLD),
+            ),
         ]));
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             " Description",
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(Span::styled(
             " ────────────────────────────────",
@@ -970,7 +1161,9 @@ fn draw_task_detail(frame: &mut Frame, state: &TuiState, area: Rect) {
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
                     " Notes",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
                 )));
                 lines.push(Line::from(Span::styled(
                     " ────────────────────────────────",
@@ -988,7 +1181,10 @@ fn draw_task_detail(frame: &mut Frame, state: &TuiState, area: Rect) {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::styled("  Created   ", Style::default().fg(Color::DarkGray)),
-            Span::styled(&task.created[..10.min(task.created.len())], Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                &task.created[..10.min(task.created.len())],
+                Style::default().fg(Color::DarkGray),
+            ),
         ]));
     } else {
         lines.push(Line::from(Span::styled(
@@ -1036,7 +1232,12 @@ fn draw_task_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 60_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 2;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 5 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 5,
+    };
 
     let prio_labels = ["Low ◄", "Medium", "► High"];
     let prio_label = prio_labels[state.task_edit_priority_idx];
@@ -1059,12 +1260,26 @@ fn draw_task_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Desc:     ", Style::default().fg(Color::Cyan)),
-            Span::styled(desc_text, if state.task_edit_field == 0 { active } else { inactive }),
+            Span::styled(
+                desc_text,
+                if state.task_edit_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Priority: ", Style::default().fg(Color::Cyan)),
-            Span::styled(prio_text, if state.task_edit_field == 1 { active } else { inactive }),
+            Span::styled(
+                prio_text,
+                if state.task_edit_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
     ];
 
@@ -1130,12 +1345,26 @@ fn draw_source_create_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Title:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(title_text, if state.source_create_field == 0 { active } else { inactive }),
+            Span::styled(
+                title_text,
+                if state.source_create_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Author:  ", Style::default().fg(Color::Cyan)),
-            Span::styled(author_text, if state.source_create_field == 1 { active } else { inactive }),
+            Span::styled(
+                author_text,
+                if state.source_create_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
     ];
 
@@ -1154,18 +1383,29 @@ fn draw_source_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let popup_width = 62_u16.min(area.width.saturating_sub(4));
     let popup_x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let popup_y = area.y + area.height / 2 - 3;
-    let popup_area = Rect { x: popup_x, y: popup_y, width: popup_width, height: 7 };
+    let popup_area = Rect {
+        x: popup_x,
+        y: popup_y,
+        width: popup_width,
+        height: 7,
+    };
 
     let cursor = "_";
     let title_text = if state.source_edit_field == 0 {
         format!("{}{}", state.source_edit_title, cursor)
-    } else { state.source_edit_title.clone() };
+    } else {
+        state.source_edit_title.clone()
+    };
     let author_text = if state.source_edit_field == 1 {
         format!("{}{}", state.source_edit_author, cursor)
-    } else { state.source_edit_author.clone() };
+    } else {
+        state.source_edit_author.clone()
+    };
     let year_text = if state.source_edit_field == 2 {
         format!("{}{}", state.source_edit_year, cursor)
-    } else { state.source_edit_year.clone() };
+    } else {
+        state.source_edit_year.clone()
+    };
 
     let active = Style::default().fg(Color::Yellow);
     let inactive = Style::default().fg(Color::DarkGray);
@@ -1173,17 +1413,38 @@ fn draw_source_edit_popup(frame: &mut Frame, state: &TuiState, area: Rect) {
     let lines = vec![
         Line::from(vec![
             Span::styled("  Title:   ", Style::default().fg(Color::Cyan)),
-            Span::styled(title_text, if state.source_edit_field == 0 { active } else { inactive }),
+            Span::styled(
+                title_text,
+                if state.source_edit_field == 0 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Author:  ", Style::default().fg(Color::Cyan)),
-            Span::styled(author_text, if state.source_edit_field == 1 { active } else { inactive }),
+            Span::styled(
+                author_text,
+                if state.source_edit_field == 1 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled("  Year:    ", Style::default().fg(Color::Cyan)),
-            Span::styled(year_text, if state.source_edit_field == 2 { active } else { inactive }),
+            Span::styled(
+                year_text,
+                if state.source_edit_field == 2 {
+                    active
+                } else {
+                    inactive
+                },
+            ),
         ]),
     ];
 
@@ -1204,10 +1465,7 @@ fn draw_sources_list(frame: &mut Frame, state: &TuiState, area: Rect) {
         .iter()
         .map(|&idx| {
             let s = &state.sources[idx];
-            let year_str = s
-                .year
-                .map(|y| format!(" {}", y))
-                .unwrap_or_default();
+            let year_str = s.year.map(|y| format!(" {}", y)).unwrap_or_default();
             let cit_str = if s.citation_count > 0 {
                 format!(" [{} cit]", s.citation_count)
             } else {
@@ -1239,11 +1497,7 @@ fn draw_sources_list(frame: &mut Frame, state: &TuiState, area: Rect) {
     };
 
     let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(title),
-        )
+        .block(Block::default().borders(Borders::ALL).title(title))
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
@@ -1256,9 +1510,7 @@ fn draw_sources_list(frame: &mut Frame, state: &TuiState, area: Rect) {
 
 fn draw_source_detail(frame: &mut Frame, state: &TuiState, area: Rect) {
     let source = state.selected_source();
-    let title = source
-        .map(|s| s.title.as_str())
-        .unwrap_or("—");
+    let title = source.map(|s| s.title.as_str()).unwrap_or("—");
 
     let mut lines: Vec<Line> = Vec::new();
 
@@ -1359,7 +1611,9 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
                     ),
                     Span::styled(
                         format!("{:.1}", avg),
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
                     ),
                 ]));
             }
@@ -1371,7 +1625,9 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
                     ),
                     Span::styled(
                         format!("{}%", pct),
-                        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
                     ),
                 ]));
             }
@@ -1390,7 +1646,9 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "    Research Tasks",
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         )));
 
         let task_rows: [(&str, usize, Color); 3] = [
@@ -1421,7 +1679,9 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
             Span::styled(bar, Style::default().fg(Color::Green)),
             Span::styled(
                 format!("  {}%", pct),
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
             ),
         ]));
     }
@@ -1431,7 +1691,9 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "    Top Places",
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         )));
         for (name, count) in &state.top_places {
             lines.push(Line::from(vec![
@@ -1449,10 +1711,7 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
 
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
-        Span::styled(
-            "    Database          ",
-            Style::default().fg(Color::Cyan),
-        ),
+        Span::styled("    Database          ", Style::default().fg(Color::Cyan)),
         Span::styled(&state.db_path, Style::default().fg(Color::DarkGray)),
     ]));
 
@@ -1469,23 +1728,41 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
 
 fn draw_status(frame: &mut Frame, state: &TuiState, area: Rect) {
     let text = match state.mode {
-        InputMode::Search => if state.active_tab == Tab::Sources {
-            format!(" ESC: cancel  Backspace: delete  [{} match(es)]", state.filtered_sources.len())
-        } else {
-            format!(" ESC: cancel  Backspace: delete  [{} match(es)]", state.filtered_people.len())
-        },
+        InputMode::Search => {
+            if state.active_tab == Tab::Sources {
+                format!(
+                    " ESC: cancel  Backspace: delete  [{} match(es)]",
+                    state.filtered_sources.len()
+                )
+            } else {
+                format!(
+                    " ESC: cancel  Backspace: delete  [{} match(es)]",
+                    state.filtered_people.len()
+                )
+            }
+        }
         InputMode::TaskCreate => " Type task description  Enter: save  Esc: cancel".to_string(),
-        InputMode::TaskEdit => " Tab: switch field  ←/→: priority  Enter: save  Esc: cancel".to_string(),
+        InputMode::TaskEdit => {
+            " Tab: switch field  ←/→: priority  Enter: save  Esc: cancel".to_string()
+        }
         InputMode::PersonCreate => " Tab: switch field  Enter: save  Esc: cancel".to_string(),
         InputMode::PersonEdit => " Tab: switch field  Enter: save  Esc: cancel".to_string(),
         InputMode::SourceCreate => " Tab: switch field  Enter: save  Esc: cancel".to_string(),
         InputMode::ConfirmDelete => " y: confirm delete  any other key: cancel".to_string(),
-        InputMode::EventCreate => " Tab: next field  ←/→: cycle type  Enter: save  Esc: cancel".to_string(),
-        InputMode::RelationshipCreate => " Tab: switch field  ←/→: cycle type  Enter: save  Esc: cancel".to_string(),
+        InputMode::EventCreate => {
+            " Tab: next field  ←/→: cycle type  Enter: save  Esc: cancel".to_string()
+        }
+        InputMode::RelationshipCreate => {
+            " Tab: switch field  ←/→: cycle type  Enter: save  Esc: cancel".to_string()
+        }
         InputMode::SourceEdit => " Tab: switch field  Enter: save  Esc: cancel".to_string(),
         InputMode::PersonNotesEdit => " Type notes  Enter: save  Esc: cancel".to_string(),
-        InputMode::EventEdit => " Tab: next field  ←/→: cycle type  Enter: save  Esc: cancel".to_string(),
-        InputMode::CitationCreate => " Tab: switch field  ↑↓: select source  Enter: save  Esc: cancel".to_string(),
+        InputMode::EventEdit => {
+            " Tab: next field  ←/→: cycle type  Enter: save  Esc: cancel".to_string()
+        }
+        InputMode::CitationCreate => {
+            " Tab: switch field  ↑↓: select source  Enter: save  Esc: cancel".to_string()
+        }
         InputMode::Help => " Any key: close help".to_string(),
         InputMode::TaskNotesEdit => " Type notes  Enter: save  Esc: cancel".to_string(),
         InputMode::Normal => match state.active_tab {
