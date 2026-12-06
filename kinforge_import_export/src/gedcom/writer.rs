@@ -264,6 +264,7 @@ fn write_event<W: Write>(writer: &mut W, db: &Database, source_gid: &HashMap<Str
 
             if let Some(ref date) = event.date {
                 let expression = gedcom_date_str(date);
+                if expression.len() > 246 { return Err(KinforgeError::ImportExport("Date expression exceeds GEDCOM line length; use native archive to preserve it".into())); }
                 if expression.contains(['\r', '\n']) {
                     return Err(KinforgeError::ImportExport("Date expression contains a line break".into()));
                 }

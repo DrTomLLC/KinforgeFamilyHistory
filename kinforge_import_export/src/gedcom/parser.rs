@@ -480,8 +480,9 @@ struct PendingEvent {
 }
 
 fn append_text(slot: &mut Option<String>, value: &str, newline: bool) {
+    let previously_present = slot.is_some();
     let text = slot.get_or_insert_with(String::new);
-    if newline && !text.is_empty() {
+    if newline && previously_present {
         text.push('\n');
     }
     text.push_str(value);
@@ -566,7 +567,8 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
                     person.sex = match line.value.as_deref().map(str::trim) {
                         Some("M") => Sex::Male,
                         Some("F") => Sex::Female,
-                        _ => Sex::Unknown,
+                        Some("U") | None | Some("") => Sex::Unknown,
+                        Some(value) => return Err(KinforgeError::ImportExport(format!("Unsupported GEDCOM SEX {value:?}; retain the original file"))),
                     };
                 }
                 "NAME" => {
@@ -579,7 +581,7 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
                             return Err(KinforgeError::ImportExport(format!("Repeated name field {}",field.tag)));
                         }
                         let value = multiline_value(&rec.lines, j);
-                        let component = (!value.is_empty()).then_some(value.clone());
+                        let component = Some(value.clone());
                         match field.tag.as_str() {
                             "GIVN" => name.given = component,
                             "SURN" => name.surname = component,
@@ -619,7 +621,7 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
 
 fn event_description(lines: &[GedcomLine], index: usize) -> Option<String> {
     let value = multiline_value(lines,index);
-    if value.is_empty() { None } else { Some(value) }
+    if value.is_empty() && lines[index].value.is_none() { None } else { Some(value) }
 }
 
 fn parse_event_sublines(
@@ -649,7 +651,7 @@ fn parse_event_sublines(
                 "DATE" => {
                     if seen_date { return Err(KinforgeError::ImportExport("Repeated event DATE".into())); }
                     seen_date = true;
-                    event.date = line.value.as_deref().and_then(parse_gedcom_date);
+                    event.date = parse_gedcom_date(line.value.as_deref().unwrap_or_default());
                 }
                 "PLAC" => {
                     if seen_place { return Err(KinforgeError::ImportExport("Repeated event PLAC".into())); }
@@ -679,7 +681,7 @@ fn parse_gedcom_date(s: &str) -> Option<EventDate> {
         if value.is_empty() {
             None
         } else {
-            Some(EventDate::Verbatim(value.to_owned()))
+            Some(EventDate::Verbatim(s.to_owned()))
         }
     })
 }
@@ -1233,6 +1235,43 @@ mod safety_tests {
             assert_eq!(db.list_people().unwrap(),vec![existing]);
             assert!(db.list_sources().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn explicit_empty_fields_and_unparsed_date_text_are_preserved() {
+        let data=concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n2 NPFX \n2 NSFX \n",
+            "1 NOTE\n1 NOTE second\n1 OCCU \n2 DATE  @#DHEBREW@ 10 TSH 5600  \n2 NOTE \n",
+            "1 EVEN\n2 TYPE No description\n2 DATE\n0 TRLR\n");
+        let db=Database::open_in_memory().unwrap();
+        import_gedcom(data,&db).unwrap();
+        let check=|db:&Database| {
+            let person=db.list_people().unwrap().remove(0);
+            assert_eq!(person.names[0].prefix.as_deref(),Some(""));
+            assert_eq!(person.names[0].suffix.as_deref(),Some(""));
+            assert_eq!(person.notes.as_deref(),Some("\nsecond"));
+            let events=db.list_all_events().unwrap();
+            let occupation=events.iter().find(|e|e.event_type==EventType::Occupation).unwrap();
+            assert_eq!(occupation.description.as_deref(),Some(""));
+            assert_eq!(occupation.notes.as_deref(),Some(""));
+            assert_eq!(occupation.date,Some(EventDate::Verbatim(" @#DHEBREW@ 10 TSH 5600  ".into())));
+            let other=events.iter().find(|e|matches!(e.event_type,EventType::Other(_))).unwrap();
+            assert_eq!(other.description,None);
+            assert_eq!(other.date,Some(EventDate::Unknown));
+        };
+        check(&db);
+        let mut gedcom=Vec::new();
+        super::super::export_gedcom(&db,&mut gedcom).unwrap();
+        let restored=Database::open_in_memory().unwrap();
+        import_gedcom(std::str::from_utf8(&gedcom).unwrap(),&restored).unwrap();
+        check(&restored);
+        let invalid="0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n1 SEX X\n0 TRLR\n";
+        let empty=Database::open_in_memory().unwrap();
+        assert!(import_gedcom(invalid,&empty).is_err());
+        assert!(empty.list_people().unwrap().is_empty());
+        let mut event=db.list_all_events().unwrap().remove(0);
+        event.date=Some(EventDate::Verbatim("x".repeat(247)));
+        db.update_event(&event).unwrap();
+        assert!(super::super::export_gedcom(&db,&mut Vec::new()).is_err());
     }
 
     #[test]

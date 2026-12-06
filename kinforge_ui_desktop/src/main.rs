@@ -2012,7 +2012,7 @@ impl KinforgeApp {
                         ui.end_row();
                     });
                 ui.add_space(4.0);
-                if ui.button("  Import GEDCOM  ").clicked() {
+                if tracked_action(ui,"  Import GEDCOM  ").clicked() {
                     self.do_import_gedcom();
                 }
             });
@@ -2036,7 +2036,7 @@ impl KinforgeApp {
                         ui.end_row();
                     });
                 ui.add_space(4.0);
-                if ui.button("  Export GEDCOM  ").clicked() {
+                if tracked_action(ui,"  Export GEDCOM  ").clicked() {
                     self.do_export_gedcom();
                 }
             });
@@ -2606,5 +2606,69 @@ mod background_backup_tests {
         complete(&mut ui).unwrap();
         assert!(ui.backup_error.is_none());
         assert!(ui.app.as_ref().unwrap().prepare_backup(false).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod gedcom_pointer_tests {
+    use super::*;
+
+    fn frame(ctx:&egui::Context,app:&mut KinforgeApp,events:Vec<egui::Event>) {
+        let input=egui::RawInput {
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),
+            events,..Default::default()
+        };
+        let _=ctx.run(input,|ctx|app.tab_import_export(ctx));
+    }
+    fn click(ctx:&egui::Context,app:&mut KinforgeApp,label:&str) {
+        for _ in 0..4 {frame(ctx,app,vec![]);}
+        let pos=ACTION_RECTS.with(|rects|rects.borrow().get(label).expect("visible GEDCOM action").center());
+        frame(ctx,app,vec![egui::Event::PointerMoved(pos)]);
+        frame(ctx,app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+            pos,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}]);
+        frame(ctx,app,vec![egui::Event::PointerButton{
+            pos,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}]);
+    }
+
+    #[test]
+    fn desktop_gedcom_controls_import_export_and_handle_failure() {
+        let dir=std::env::temp_dir().join(format!("kf-desktop-exchange-{}",PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let _cleanup=Cleanup(dir.clone());
+        let source=dir.join("fixture.ged");
+        let invalid=dir.join("truncated.ged");
+        let output=dir.join("export.ged");
+        std::fs::write(&source,concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n",
+            "1 BIRT\n2 DATE @#DJULIAN@ 10 DEC 1837\n1 OCCU Weaver\n",
+            "1 EVEN\n2 TYPE Birth\n0 TRLR\n")).unwrap();
+        std::fs::write(&invalid,"0 HEAD\n0 @I2@ INDI\n1 NAME Invalid /Record/\n").unwrap();
+        let mut ui=KinforgeApp::new();
+        ui.app=Some(Application::open_in_memory().unwrap());
+        let ctx=egui::Context::default();
+        ui.import_path_str=source.to_string_lossy().into_owned();
+        click(&ctx,&mut ui,"  Import GEDCOM  ");
+        assert!(ui.ie_status.starts_with("Imported:"),"{}",ui.ie_status);
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(),1);
+        let events=ui.app.as_ref().unwrap().database().list_all_events().unwrap();
+        assert_eq!(events.len(),3);
+        assert!(events.iter().any(|e|e.event_type==EventType::Other("Birth".into())));
+        assert!(events.iter().any(|e|e.date==Some(EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into()))));
+        ui.import_path_str=invalid.to_string_lossy().into_owned();
+        click(&ctx,&mut ui,"  Import GEDCOM  ");
+        assert!(ui.ie_status.starts_with("Import error:"),"{}",ui.ie_status);
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(),1);
+        ui.export_path_str=output.to_string_lossy().into_owned();
+        click(&ctx,&mut ui,"  Export GEDCOM  ");
+        assert!(ui.ie_status.starts_with("Exported GEDCOM"),"{}",ui.ie_status);
+        assert!(ui.ie_status.contains("not a native backup"));
+        let original=std::fs::read(&output).unwrap();
+        let restored=Application::open_in_memory().unwrap();
+        restored.import_gedcom(std::str::from_utf8(&original).unwrap()).unwrap();
+        assert_eq!(restored.database().list_all_events().unwrap().len(),3);
+        click(&ctx,&mut ui,"  Export GEDCOM  ");
+        assert!(ui.ie_status.starts_with("Export error:"),"{}",ui.ie_status);
+        assert_eq!(std::fs::read(&output).unwrap(),original);
     }
 }
