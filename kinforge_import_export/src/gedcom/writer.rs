@@ -19,6 +19,9 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
     let sources = db.list_sources()?;
     let all_rels = db.list_all_relationships()?;
 
+    let mut relationship_extensions: HashMap<PersonId, Vec<&Relationship>> = HashMap::new();
+    for rel in &all_rels { relationship_extensions.entry(rel.person1_id.clone()).or_default().push(rel); }
+
     // Build short GEDCOM IDs: person UUID → "I<n>"
     let person_gid: HashMap<String, String> = people
         .iter()
@@ -193,6 +196,13 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
         if let Some(ref notes) = person.notes {
             write_text(writer, 1, "NOTE", notes)?;
         }
+        if let Some(relationships) = relationship_extensions.get(&person.id) {
+            for rel in relationships {
+                writeln!(writer, "1 _KF_REL @{}@", gid_for(&person_gid,&rel.person2_id)?)?;
+                writeln!(writer, "2 TYPE {}",rel.rel_type)?;
+                if let Some(notes) = &rel.notes { write_text(writer,2,"NOTE",notes)?; }
+            }
+        }
         if let Some(links) = family_links.get(&person.id) {
             for (family, pedigree) in links {
                 if let Some(pedigree) = pedigree {
@@ -239,6 +249,10 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
 fn write_event<W: Write>(writer: &mut W, db: &Database, source_gid: &HashMap<String,String>, event: &Event) -> KinforgeResult<()> {
             let tag = event_type_to_gedcom_tag(&event.event_type);
             writeln!(writer, "1 {}", tag)?;
+            if let EventType::Other(label) = &event.event_type {
+                if label.trim().is_empty() { return Err(KinforgeError::ImportExport("Empty custom event classification".into())); }
+                write_text(writer,2,"TYPE",label)?;
+            }
 
             if let Some(ref date) = event.date {
                 let expression = gedcom_date_str(date);
@@ -281,7 +295,7 @@ fn gid_for<'a>(map: &'a HashMap<String, String>, id: &PersonId) -> KinforgeResul
 }
 
 fn write_text<W: Write>(writer: &mut W, level: u8, tag: &str, value: &str) -> KinforgeResult<()> {
-    let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = value.replace("\r\n", "\n").replace('\r', "\n").replace('@', "@@");
     for (index, line) in normalized.split('\n').enumerate() {
         let first = if index == 0 { format!("{level} {tag} ") }
                     else { format!("{} CONT ", level + 1) };

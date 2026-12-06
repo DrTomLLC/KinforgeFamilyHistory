@@ -12,8 +12,111 @@ pub fn import_gedcom(content: &str, db: &Database) -> KinforgeResult<ImportStats
     db.atomic(|| import_gedcom_inner(content, db))
 }
 
+// Recognize only fields the importer actually represents. Reject unsupported
+// evidence rather than returning a successful but silently incomplete import.
+fn validate_record_fields(records: &[GedcomRecord]) -> KinforgeResult<()> {
+    let mut xrefs = std::collections::HashSet::new();
+    for rec in records {
+        if !matches!(rec.tag.as_str(), "INDI" | "FAM" | "SOUR") {
+            return Err(KinforgeError::ImportExport(format!("Unsupported GEDCOM record {} @{}@; retain the original file",rec.tag,rec.xref_id)));
+        }
+        if !xrefs.insert(&rec.xref_id) {
+            return Err(KinforgeError::ImportExport(format!("Duplicate GEDCOM identifier {}",rec.xref_id)));
+        }
+        let mut path: Vec<&str> = vec![rec.tag.as_str()];
+        let mut singleton_fields = std::collections::HashSet::new();
+        for (i,line) in rec.lines.iter().enumerate() {
+            let level = usize::from(line.level);
+            path.truncate(level);
+            let parent = path.last().copied().unwrap_or("");
+            let tag = line.tag.as_str();
+            let allowed = match path.as_slice() {
+                ["INDI"] => matches!(tag,"NAME"|"SEX"|"NOTE"|"FAMC"|"FAMS"|"ADOP"|"_KF_REL") || gedcom_tag_to_event_type(tag).is_some(),
+                ["FAM"] => matches!(tag,"HUSB"|"WIFE"|"CHIL"|"MARR"|"DIV"|"DIVF"),
+                ["SOUR"] => matches!(tag,"TITL"|"AUTH"|"PUBL"|"NOTE"|"DATE"|"REPO"),
+                ["INDI","NAME"] => matches!(tag,"GIVN"|"SURN"|"NPFX"|"NSFX"|"TYPE"|"CONT"|"CONC"),
+                ["INDI","FAMC"] => matches!(tag,"PEDI"|"STAT"),
+                ["INDI","_KF_REL"] => matches!(tag,"TYPE"|"NOTE"),
+                ["INDI",event] if *event == "ADOP" || gedcom_tag_to_event_type(event).is_some() =>
+                    matches!(tag,"DATE"|"PLAC"|"NOTE"|"SOUR"|"TYPE") || (*event == "ADOP" && tag == "FAMC"),
+                ["FAM","MARR"|"DIV"|"DIVF"] => matches!(tag,"DATE"|"PLAC"|"NOTE"|"SOUR"),
+                ["INDI","ADOP","FAMC"] => tag == "ADOP",
+                ["INDI"|"FAM",_,"SOUR"] => matches!(tag,"PAGE"|"NOTE"|"QUAY"|"_KF_CONFIDENCE"|"DATA"|"CONT"|"CONC"),
+                ["INDI"|"FAM",_,"SOUR","DATA"] => tag == "TEXT",
+                _ => matches!(tag,"CONT"|"CONC") && matches!(parent,"NOTE"|"PLAC"|"GIVN"|"SURN"|"NPFX"|"NSFX"|"TYPE"|"TITL"|"AUTH"|"PUBL"|"REPO"|"PAGE"|"TEXT"),
+            };
+            if !allowed {
+                return Err(KinforgeError::ImportExport(format!("Unsupported GEDCOM field {}.{} in @{}@; retain the original file",path.join("."),tag,rec.xref_id)));
+            }
+            if matches!(tag,"NOTE"|"REPO") && extract_xref(line.value.as_deref()).is_some() {
+                return Err(KinforgeError::ImportExport(format!("Unsupported shared {} reference in @{}@",tag,rec.xref_id)));
+            }
+            // No destructive last-value-wins behavior for singleton metadata.
+            if (level == 1 && ((rec.tag == "SOUR" && matches!(tag,"TITL"|"AUTH"|"PUBL"|"DATE"|"REPO")) || (rec.tag == "INDI" && tag == "SEX")))
+                && !singleton_fields.insert(tag) {
+                return Err(KinforgeError::ImportExport(format!("Repeated GEDCOM field {}.{} in @{}@",rec.tag,tag,rec.xref_id)));
+            }
+            if level == 1 && (rec.tag == "FAM" && matches!(tag,"MARR"|"DIV"|"DIVF") || rec.tag == "INDI" && (tag == "ADOP" || gedcom_tag_to_event_type(tag).is_some())) {
+                if line.value.as_deref().is_some_and(|v| !v.trim().is_empty() && v.trim() != "Y") {
+                    // Generic events can carry a description, and attributes can
+                    // carry their own value. Do not silently throw either away.
+                    return Err(KinforgeError::ImportExport(format!("Unsupported GEDCOM event value at {}.{} in @{}@ (line {})",rec.tag,tag,rec.xref_id,i+1)));
+                }
+            }
+            path.push(tag);
+        }
+    }
+    Ok(())
+}
+
+// The private extension carries exact relationship records, including duplicate
+// evidence records and notes. Standard family edges remain available to other
+// readers, and must agree with the extension before it can be trusted.
+fn resolve_relationship_extensions(records: &[GedcomRecord], people: &HashMap<String,PersonId>, standard: Vec<Relationship>) -> KinforgeResult<Vec<Relationship>> {
+    let mut extended = Vec::new();
+    for rec in records.iter().filter(|r| r.tag == "INDI") {
+        for (i,line) in rec.lines.iter().enumerate().filter(|(_,l)| l.level == 1 && l.tag == "_KF_REL") {
+            let target = extract_xref(line.value.as_deref()).and_then(|id| people.get(&id)).ok_or_else(|| KinforgeError::ImportExport("Unresolved _KF_REL target".into()))?;
+            let owner = people.get(&rec.xref_id).ok_or_else(|| KinforgeError::ImportExport("Unresolved _KF_REL owner".into()))?;
+            let mut kind = None;
+            let mut notes = None;
+            for (j,sub) in rec.lines.iter().enumerate().skip(i+1).take_while(|(_,l)| l.level > 1) {
+                match (sub.level,sub.tag.as_str()) {
+                    (2,"TYPE") => {
+                        if kind.is_some() { return Err(KinforgeError::ImportExport("Repeated _KF_REL TYPE".into())); }
+                        kind = Some(multiline_value(&rec.lines,j).parse::<RelationshipType>()?);
+                    }
+                    (2,"NOTE") => {
+                        if notes.is_some() { return Err(KinforgeError::ImportExport("Repeated _KF_REL NOTE".into())); }
+                        notes = Some(multiline_value(&rec.lines,j));
+                    }
+                    _ => {}
+                }
+            }
+            let mut rel = Relationship::new(kind.ok_or_else(|| KinforgeError::ImportExport("Missing _KF_REL TYPE".into()))?,owner.clone(),target.clone());
+            rel.notes = notes;
+            kinforge_core::validation::validate_relationship(&rel)?;
+            extended.push(rel);
+        }
+    }
+    if extended.is_empty() { return Ok(standard); }
+    let project = |rels: &[Relationship]| -> std::collections::HashSet<(String,String,String)> {
+        rels.iter().filter(|r| matches!(r.rel_type,RelationshipType::ParentChild|RelationshipType::Spouse|RelationshipType::AdoptiveParent|RelationshipType::Foster)).map(|r| {
+            let mut a = r.person1_id.as_str();
+            let mut b = r.person2_id.as_str();
+            if r.rel_type == RelationshipType::Spouse && a > b { std::mem::swap(&mut a,&mut b); }
+            (r.rel_type.to_string(),a,b)
+        }).collect()
+    };
+    if project(&standard) != project(&extended) {
+        return Err(KinforgeError::ImportExport("Kinforge relationship extensions disagree with standard family records".into()));
+    }
+    Ok(extended)
+}
+
 fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportStats> {
     let records = parse_top_level(content)?;
+    validate_record_fields(&records)?;
     let mut stats = ImportStats::default();
 
     // Map gedcom xref → internal ID for cross-references.
@@ -53,16 +156,14 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
     let pedigrees = resolve_pedigrees(&records, &person_map)?;
     let (adoptions, adoption_events) = resolve_adoptions(&records, &person_map, &pedigrees)?;
     insert_pending_events(db, adoption_events, &source_map, &mut stats)?;
+    let mut standard_relationships = Vec::new();
     // Pass 3: family records → relationships
     for rec in &records {
         if rec.tag == "FAM" {
             let rels = parse_family_record(rec, &person_map, &pedigrees, &adoptions)?;
             let partners = rels.iter().find(|r| r.rel_type == RelationshipType::Spouse)
                 .map(|r| (r.person1_id.clone(), r.person2_id.clone()));
-            for rel in rels {
-                db.insert_relationship(&rel)?;
-                stats.relationships += 1;
-            }
+            standard_relationships.extend(rels);
             let mut events = Vec::new();
             for (i, line) in rec.lines.iter().enumerate().filter(|(_, l)| l.level == 1 && matches!(l.tag.as_str(), "MARR" | "DIV" | "DIVF")) {
                 let (person, partner) = partners.as_ref().ok_or_else(|| KinforgeError::ImportExport(format!("Family {} event requires both participants", rec.xref_id)))?;
@@ -76,6 +177,11 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
         }
     }
 
+    let relationships = resolve_relationship_extensions(&records, &person_map, standard_relationships)?;
+    for rel in relationships {
+        db.insert_relationship(&rel)?;
+        stats.relationships += 1;
+    }
     Ok(stats)
 }
 
@@ -174,6 +280,9 @@ fn parse_top_level(content: &str) -> KinforgeResult<Vec<GedcomRecord>> {
                 value: gl.value,
             });
         }
+    }
+    if header_charset.as_deref() == Some("ASCII") && !content.strip_prefix('\u{feff}').unwrap_or(content).is_ascii() {
+        return Err(KinforgeError::ImportExport("GEDCOM declares ASCII but contains non-ASCII text".into()));
     }
     if !saw_head || !saw_trailer {
         return Err(KinforgeError::ImportExport("Incomplete GEDCOM: missing HEAD or TRLR".into()));
@@ -275,23 +384,27 @@ fn multiline_value(lines: &[GedcomLine], start: usize) -> String {
             }
         }
     }
-    value
+    value.replace("@@", "@")
 }
 
 fn parse_event_citation(sub: &[GedcomLine], start: usize) -> KinforgeResult<PendingCitation> {
     let raw = sub[start].value.as_deref().unwrap_or_default();
     let source = if let Some(xref) = extract_xref(Some(raw)) {
         CitationSource::Reference(xref)
-    } else if raw.starts_with('@') || raw.trim().is_empty() {
+    } else if (raw.starts_with('@') && !raw.starts_with("@@")) || raw.trim().is_empty() {
         return Err(KinforgeError::ImportExport("Invalid event citation source".into()));
     } else {
         CitationSource::Inline(multiline_value(sub, start))
     };
     let mut result = PendingCitation { source, page: None, confidence: None, notes: None };
     let mut explicit_confidence = None;
+    let mut seen = std::collections::HashSet::new();
     for (i, line) in sub.iter().enumerate().skip(start + 1) {
         if line.level <= 2 {
             break;
+        }
+        if line.level == 3 && matches!(line.tag.as_str(),"PAGE"|"QUAY"|"_KF_CONFIDENCE") && !seen.insert(line.tag.as_str()) {
+            return Err(KinforgeError::ImportExport(format!("Repeated citation {}",line.tag)));
         }
         match (line.level, line.tag.as_str()) {
             (3, "PAGE") => result.page = Some(multiline_value(sub, i)),
@@ -337,9 +450,13 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
                 }
                 "NAME" => {
                     let mut name = parse_gedcom_name(&multiline_value(&rec.lines, i));
+                    let mut seen = std::collections::HashSet::new();
                     for (j, field) in rec.lines.iter().enumerate().skip(i + 1) {
                         if field.level <= line.level { break; }
                         if field.level != 2 { continue; }
+                        if matches!(field.tag.as_str(),"GIVN"|"SURN"|"NPFX"|"NSFX"|"TYPE") && !seen.insert(field.tag.as_str()) {
+                            return Err(KinforgeError::ImportExport(format!("Repeated name field {}",field.tag)));
+                        }
                         let value = multiline_value(&rec.lines, j);
                         let component = (!value.is_empty()).then_some(value.clone());
                         match field.tag.as_str() {
@@ -347,7 +464,7 @@ fn parse_individual_record(rec: &GedcomRecord) -> KinforgeResult<(Person, Vec<Pe
                             "SURN" => name.surname = component,
                             "NPFX" => name.prefix = component,
                             "NSFX" => name.suffix = component,
-                            "TYPE" => name.name_type = value.trim().parse().unwrap_or(NameType::Other),
+                            "TYPE" => name.name_type = value.trim().parse()?,
                             _ => {}
                         }
                     }
@@ -386,14 +503,30 @@ fn parse_event_sublines(
     let mut event = Event::new(etype, person_id);
     let mut pending_place: Option<String> = None;
     let mut citations = Vec::new();
+    let mut seen_type = false;
+    let mut seen_date = false;
+    let mut seen_place = false;
 
     for (i, line) in sub.iter().enumerate() {
         if line.level == 2 {
             match line.tag.as_str() {
+                "TYPE" => {
+                    if seen_type || !matches!(event.event_type, EventType::Other(_)) {
+                        return Err(KinforgeError::ImportExport("Repeated or unsupported event TYPE".into()));
+                    }
+                    seen_type = true;
+                    let label = multiline_value(sub,i);
+                    if label.trim().is_empty() { return Err(KinforgeError::ImportExport("Empty event TYPE".into())); }
+                    event.event_type = label.parse().unwrap_or(EventType::Other(label));
+                }
                 "DATE" => {
+                    if seen_date { return Err(KinforgeError::ImportExport("Repeated event DATE".into())); }
+                    seen_date = true;
                     event.date = line.value.as_deref().and_then(parse_gedcom_date);
                 }
                 "PLAC" => {
+                    if seen_place { return Err(KinforgeError::ImportExport("Repeated event PLAC".into())); }
+                    seen_place = true;
                     pending_place = Some(multiline_value(sub, i));
                 }
                 "NOTE" => {
@@ -811,7 +944,7 @@ fn resolve_family_person(line: &GedcomLine, person_map: &HashMap<String, PersonI
 /// Extract the xref string from a `@XREF@` value.
 fn extract_xref(val: Option<&str>) -> Option<String> {
     let v = val?.trim();
-    if v.starts_with('@') && v.ends_with('@') && v.len() > 2 {
+    if v.starts_with('@') && v.ends_with('@') && v.len() > 2 && !v[1..v.len()-1].contains('@') && !v[1..v.len()-1].chars().any(char::is_whitespace) {
         Some(v[1..v.len() - 1].to_string())
     } else {
         None
@@ -822,6 +955,89 @@ fn extract_xref(val: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+
+    #[test]
+    fn custom_events_and_extended_relationships_round_trip_without_losing_notes() {
+        let db = Database::open_in_memory().unwrap();
+        let a = Person::new(Sex::Male);
+        let b = Person::new(Sex::Female);
+        db.insert_person(&a).unwrap();
+        db.insert_person(&b).unwrap();
+        let label = "Probate / estate review ".repeat(18);
+        let mut event = Event::new(EventType::Other(label.clone()),a.id.clone());
+        event.notes = Some("Original record".into());
+        db.insert_event(&event).unwrap();
+        let mut expected = Vec::new();
+        for (kind,note) in [
+            (RelationshipType::Spouse,"Marriage register"),
+            (RelationshipType::Spouse,"Independent second source"),
+            (RelationshipType::Sibling,"Sibling note"),
+            (RelationshipType::HalfSibling,"Conflicting sibling hypothesis"),
+            (RelationshipType::StepParent,"Step parent"),
+            (RelationshipType::Godparent,"Baptism witness"),
+            (RelationshipType::Foster,"Foster relation"),
+        ] {
+            let mut rel = Relationship::new(kind,a.id.clone(),b.id.clone());
+            rel.notes = Some(format!("{note}\n  preserved spacing  "));
+            db.insert_relationship(&rel).unwrap();
+            expected.push((rel.rel_type.to_string(),rel.notes.clone()));
+        }
+        expected.sort();
+        let mut output = Vec::new();
+        super::super::export_gedcom(&db,&mut output).unwrap();
+        let text = std::str::from_utf8(&output).unwrap();
+        assert!(text.contains("1 _KF_REL @"));
+        let restored=Database::open_in_memory().unwrap();
+        import_gedcom(text,&restored).unwrap();
+        assert_eq!(restored.list_all_events().unwrap()[0].event_type,EventType::Other(label));
+        let mut actual:Vec<_>=restored.list_all_relationships().unwrap().into_iter().map(|r|(r.rel_type.to_string(),r.notes)).collect();
+        actual.sort();
+        assert_eq!(actual,expected);
+    }
+
+    #[test]
+    fn literal_at_signs_are_not_confused_with_record_pointers() {
+        let db=Database::open_in_memory().unwrap();
+        let mut p=Person::new(Sex::Unknown);
+        p.notes=Some("@N1@\nContact: person@example.invalid\n@@literal@@".into());
+        db.insert_person(&p).unwrap();
+        let mut output=Vec::new();
+        super::super::export_gedcom(&db,&mut output).unwrap();
+        let text=std::str::from_utf8(&output).unwrap();
+        assert!(text.contains("1 NOTE @@N1@@"));
+        assert!(text.contains("person@@example.invalid"));
+        let restored=Database::open_in_memory().unwrap();
+        import_gedcom(text,&restored).unwrap();
+        assert_eq!(restored.list_people().unwrap()[0].notes,p.notes);
+    }
+
+    #[test]
+    fn inconsistent_extensions_and_unsupported_fields_do_not_partially_import() {
+        for data in [
+            "0 HEAD\n0 @I1@ INDI\n1 _KF_REL @I2@\n2 TYPE ParentChild\n0 @I2@ INDI\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 _KF_REL @MISSING@\n2 TYPE Godparent\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 NOTE @N1@\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 BIRT\n2 DATE 1837\n2 DATE 1838\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 BIRT\n2 SOUR @S1@\n3 DATA\n4 DATE 1837\n0 @S1@ SOUR\n1 TITL Archive\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 OBJE @O1@\n0 TRLR\n",
+            "0 HEAD\n0 @N1@ NOTE Transcription\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 OCCU Carpenter\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n2 GIVN First\n2 GIVN Second\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 NAME Test /Person/\n2 TYPE UnrepresentedType\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n1 BIRT\n2 SOUR @S1@\n3 PAGE 1\n3 PAGE 2\n0 @S1@ SOUR\n1 TITL Archive\n0 TRLR\n",
+            "0 HEAD\n1 CHAR ASCII\n0 @I1@ INDI\n1 NAME J\u{f6}rg /Meyer/\n0 TRLR\n",
+            "0 HEAD\n0 @I1@ INDI\n0 @F1@ FAM\n1 HUSB @I1@\n1 NOTE Family evidence\n0 TRLR\n",
+        ] {
+            let db=Database::open_in_memory().unwrap();
+            let existing=Person::new(Sex::Unknown);
+            db.insert_person(&existing).unwrap();
+            assert!(import_gedcom(data,&db).is_err(),"{data}");
+            assert_eq!(db.list_people().unwrap().len(),1);
+            assert_eq!(db.list_people().unwrap()[0].id,existing.id);
+            assert!(db.list_all_events().unwrap().is_empty());
+            assert!(db.list_all_relationships().unwrap().is_empty());
+        }
+    }
 
     #[test]
     fn same_name_people_remain_distinct() {
