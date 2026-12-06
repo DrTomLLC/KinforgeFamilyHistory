@@ -136,6 +136,28 @@ fn ensure_unused_snapshot_destination(destination: &Path) -> KinforgeResult<()> 
     Ok(())
 }
 
+// Time out only when copying has stopped making net progress. A valid large
+// snapshot (particularly over SMB) may require substantially more than 60 s.
+// A source write can restart SQLite's backup; only a new low-water mark in
+// pages remaining renews the watchdog, so repeated restarts cannot keep a
+// stalled operation alive indefinitely.
+struct SnapshotProgress {
+    best_remaining: Option<i32>,
+    last_progress: Instant,
+}
+impl SnapshotProgress {
+    fn new(now: Instant) -> Self { Self { best_remaining: None, last_progress: now } }
+    fn observe(&mut self, now: Instant, remaining: i32) {
+        if remaining >= 0 && self.best_remaining.is_none_or(|best| remaining < best) {
+            self.best_remaining = Some(remaining);
+            self.last_progress = now;
+        }
+    }
+    fn expired(&self, now: Instant) -> bool {
+        now.duration_since(self.last_progress) >= Duration::from_secs(60)
+    }
+}
+
 pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> KinforgeResult<()> {
     ensure_unused_snapshot_destination(destination)?;
     let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -153,14 +175,14 @@ pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> Ki
         let mut target = Connection::open(&staged.0).map_err(storage)?;
         {
             let backup = Backup::new(source, &mut target).map_err(storage)?;
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut progress = SnapshotProgress::new(Instant::now());
             loop {
-                if Instant::now() >= deadline {
-                    return Err(KinforgeError::Storage("SQLite backup timed out".into()));
+                if progress.expired(Instant::now()) {
+                    return Err(KinforgeError::Storage("SQLite backup stalled without net progress for 60 seconds".into()));
                 }
                 match backup.step(128).map_err(storage)? {
                     StepResult::Done => break,
-                    StepResult::More => {},
+                    StepResult::More => progress.observe(Instant::now(), backup.progress().remaining),
                     _ => std::thread::sleep(Duration::from_millis(25)),
                 }
             }
@@ -227,6 +249,93 @@ pub(crate) fn publish_verified_snapshot(staged:&Path,destination:&Path)->Kinforg
     Ok(())
 }
 
+fn snapshot_has_sidecars(path: &Path) -> KinforgeResult<bool> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name=path.as_os_str().to_os_string();
+        name.push(suffix);
+        match fs::symlink_metadata(PathBuf::from(name)) {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
+}
+
+fn same_snapshot_file(a:&fs::Metadata,b:&fs::Metadata)->KinforgeResult<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if a.dev()!=b.dev() || a.ino()!=b.ino(){return Ok(false);}
+    }
+    Ok(a.is_file() && b.is_file() && a.len()==b.len() && a.modified()?==b.modified()?)
+}
+
+/// A generated standalone backup can be copied sequentially, avoiding
+/// thousands of network round trips for SQLite's page-by-page backup API.
+/// Hold a SQLite read transaction throughout the copy and independently
+/// verify the staged database before publishing it. WAL, journals and
+/// non-generated filenames always take the existing SQLite backup path.
+fn copy_named_snapshot(source:&Path,destination:&Path,conn:&Connection)->KinforgeResult<bool>{
+    if !is_snapshot_name(source) || !fs::symlink_metadata(source)?.file_type().is_file() || snapshot_has_sidecars(source)? {return Ok(false);}
+    let tx=conn.unchecked_transaction().map_err(storage)?;
+    let version=crate::migrations::schema_version(&tx).map_err(storage)?;
+    if !(1..=crate::migrations::CURRENT_SCHEMA_VERSION).contains(&version) {
+        return Err(KinforgeError::Storage("Backup schema is not supported".into()));
+    }
+    let mode:String=tx.query_row("PRAGMA journal_mode",[],|r|r.get(0)).map_err(storage)?;
+    if !mode.eq_ignore_ascii_case("delete") || snapshot_has_sidecars(source)? {return Ok(false);}
+    let pages:i64=tx.query_row("PRAGMA page_count",[],|r|r.get(0)).map_err(storage)?;
+    let page_size:i64=tx.query_row("PRAGMA page_size",[],|r|r.get(0)).map_err(storage)?;
+    let mut options=fs::OpenOptions::new();
+    options.read(true);
+    // Deny concurrent raw writers/deletion on Windows while copying.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    let mut input=match options.open(source){
+        Ok(f)=>f,
+        #[cfg(windows)]
+        Err(e) if matches!(e.raw_os_error(),Some(32|33))=>return Ok(false),
+        Err(e)=>return Err(e.into()),
+    };
+    let before=input.metadata()?;
+    if !same_snapshot_file(&before,&fs::symlink_metadata(source)?)? || pages.checked_mul(page_size).and_then(|n|u64::try_from(n).ok())!=Some(before.len()) || snapshot_has_sidecars(source)? {
+        return Ok(false);
+    }
+    ensure_unused_snapshot_destination(destination)?;
+    let parent=destination.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    struct StagedCopy(PathBuf);
+    impl Drop for StagedCopy{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
+    let staged=StagedCopy(parent.join(format!(".kf-{}.part",Uuid::new_v4())));
+    let mut output=fs::OpenOptions::new().write(true).create_new(true).open(&staged.0)?;
+    use std::io::{Read,Write};
+    // Bounded, large sequential operations are important on SMB; io::copy's
+    // default buffer is too small on Windows and causes excessive round trips.
+    let mut buffer=vec![0u8;1024*1024];
+    let mut copied=0u64;
+    while copied<before.len(){
+        let n=(before.len()-copied).min(buffer.len() as u64) as usize;
+        input.read_exact(&mut buffer[..n])?;
+        output.write_all(&buffer[..n])?;
+        copied+=n as u64;
+    }
+    if input.read(&mut [0u8;1])?!=0{
+        return Err(KinforgeError::Storage("Standalone snapshot grew during copy".into()));
+    }
+    if copied!=before.len() || !same_snapshot_file(&before,&input.metadata()?)? || !same_snapshot_file(&before,&fs::symlink_metadata(source)?)? || snapshot_has_sidecars(source)? {
+        return Err(KinforgeError::Storage("Standalone snapshot changed during copy".into()));
+    }
+    output.sync_all()?;
+    drop(output);
+    drop(input);
+    tx.rollback().map_err(storage)?;
+    publish_verified_snapshot(&staged.0,destination)?;
+    Ok(true)
+}
+
 /// Restore into a new path; never overwrite a live database or its WAL.
 pub fn restore_to_new_file(backup: &Path, destination: &Path) -> KinforgeResult<()> {
     ensure_unused_snapshot_destination(destination)?;
@@ -239,6 +348,7 @@ pub fn restore_to_new_file(backup: &Path, destination: &Path) -> KinforgeResult<
     if !(1..=crate::migrations::CURRENT_SCHEMA_VERSION).contains(&version) {
         return Err(KinforgeError::Storage("Backup schema is not supported".into()));
     }
+    if copy_named_snapshot(backup,destination,&conn)? {return Ok(());}
     snapshot_connection(&conn, destination)
 }
 
@@ -247,6 +357,28 @@ mod tests {
     use super::*;
     use crate::Database;
     use kinforge_core::models::{Person, Sex};
+
+    #[test]
+    fn snapshot_watchdog_allows_long_progress_but_rejects_restarts_and_stalls() {
+        let start=Instant::now();
+        let at=|seconds|start+Duration::from_secs(seconds);
+        let mut progress=SnapshotProgress::new(start);
+        assert!(!progress.expired(at(59)));
+        assert!(progress.expired(at(60)));
+        progress.observe(at(1),10_000);
+        progress.observe(at(50),9_000);
+        assert!(!progress.expired(at(100)));
+        progress.observe(at(100),8_000);
+        assert!(!progress.expired(at(150)));
+        // A restart followed by partial recopy is not net progress.
+        progress.observe(at(151),10_000);
+        progress.observe(at(155),8_500);
+        progress.observe(at(159),8_000);
+        assert!(progress.expired(at(160)));
+        progress.observe(at(159),7_999);
+        assert!(!progress.expired(at(160)));
+        assert!(progress.expired(at(219)));
+    }
 
     struct Temp(PathBuf);
     impl Temp {
@@ -260,6 +392,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn standalone_fast_copy_and_named_wal_fallback_preserve_data() {
+        let dir=Temp::new();
+        let live=new_snapshot_path(&dir.0);
+        let db=Database::open(&live).unwrap();
+        let person=Person::new(Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let conn=read_only(&live).unwrap();
+        let from_wal=dir.0.join("wal-restored.db");
+        assert!(!copy_named_snapshot(&live,&from_wal,&conn).unwrap());
+        assert!(!from_wal.exists());
+        restore_to_new_file(&live,&from_wal).unwrap();
+        assert_eq!(Database::open(&from_wal).unwrap().get_person(&person.id).unwrap(),person);
+        let snapshot=new_snapshot_path(&dir.0);
+        db.snapshot(&snapshot).unwrap();
+        let conn=read_only(&snapshot).unwrap();
+        let destination=dir.0.join("fast-restored.db");
+        assert!(copy_named_snapshot(&snapshot,&destination,&conn).unwrap());
+        assert_eq!(Database::open(&destination).unwrap().get_person(&person.id).unwrap(),person);
+        assert!(copy_named_snapshot(&snapshot,&destination,&conn).is_err());
+        let invalid=new_snapshot_path(&dir.0);
+        fs::copy(&snapshot,&invalid).unwrap();
+        let corrupt=Connection::open(&invalid).unwrap();
+        corrupt.execute("INSERT INTO schema_version (version) VALUES (999)",[]).unwrap();
+        drop(corrupt);
+        let absent=dir.0.join("invalid-restored.db");
+        assert!(restore_to_new_file(&invalid,&absent).is_err());
+        assert!(!absent.exists());
     }
 
     #[test]

@@ -15,6 +15,10 @@ pub(super) struct Library{
     preserve:Option<(Media,String)>,
     extract:Option<(MediaId,String)>,
     preview:Option<(MediaId,Option<Result<Preview,String>>)>,
+    #[cfg(test)]
+    rendered_rows:usize,
+    #[cfg(test)]
+    matching_rows:usize,
 }
 struct Preview{
     text:String,
@@ -90,23 +94,40 @@ impl Library{
         };
         let records=match records{Ok(v)=>v,Err(e)=>{*status=e.to_string();return;}};
         let originals=match app.list_original_info(){Ok(v)=>v,Err(e)=>{*status=e.to_string();return;}};
+        // Metadata only. Index once per frame rather than scanning all originals for each row.
+        let originals:std::collections::HashMap<_,_>=originals.into_iter().map(|o|(o.media_id.clone(),o)).collect();
         egui::SidePanel::left("media_list").resizable(true).default_width(310.0).show(ctx,|ui|{
             ui.heading("Media library");
             if let Some(target)=&self.filter{ui.label(label(app,target));if ui.button("Show all media").clicked(){self.filter=None;self.selected=None;}}
             ui.label("Search title, description, date or filename");
-            ui.text_edit_singleline(&mut self.search);
+            let search_changed=ui.text_edit_singleline(&mut self.search).changed();
             if ui.button("Preserve original").clicked()&&self.editor.is_none(){self.new_editor(true);}
             if ui.button("Add reference").clicked()&&self.editor.is_none(){self.new_editor(false);}
             ui.separator();
             let query=self.search.to_lowercase();
-            egui::ScrollArea::vertical().show(ui,|ui|{
-                for m in &records{
-                    let original=originals.iter().find(|o|o.media_id==m.id);
-                    let hay=format!("{} {} {} {} {} {}",m.title,m.description.as_deref().unwrap_or(""),m.date.as_deref().unwrap_or(""),m.path.as_deref().unwrap_or(""),m.url.as_deref().unwrap_or(""),original.map(|o|o.filename.as_str()).unwrap_or("")).to_lowercase();
-                    if !hay.contains(&query){continue;}
+            let matching:Vec<_>=records.iter().filter(|m|{
+                if query.is_empty(){return true;}
+                let original=originals.get(&m.id);
+                let hay=format!("{} {} {} {} {} {}",m.title,m.description.as_deref().unwrap_or(""),m.date.as_deref().unwrap_or(""),m.path.as_deref().unwrap_or(""),m.url.as_deref().unwrap_or(""),original.map(|o|o.filename.as_str()).unwrap_or("")).to_lowercase();
+                hay.contains(&query)
+            }).collect();
+            ui.label(format!("{} of {} records",matching.len(),records.len()));
+            let mut scroll=egui::ScrollArea::vertical();
+            if search_changed{scroll=scroll.vertical_scroll_offset(0.0);}
+            let row_height=ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button)+2.0*ui.spacing().button_padding.y);
+            #[cfg(test)]
+            {self.matching_rows=matching.len();self.rendered_rows=0;}
+            scroll.show_rows(ui,row_height,matching.len(),|ui,range|{
+                #[cfg(test)]
+                {self.rendered_rows=range.len();}
+                for index in range{
+                    let m=matching[index];
+                    let title=format!("{} · {}",m.title,if originals.contains_key(&m.id){"Original"}else{"Reference"});
                     ui.push_id(m.id.to_string(),|ui|{
-                        let title=format!("{} · {}",m.title,if original.is_some(){"Original"}else{"Reference"});
-                        if ui.selectable_label(self.selected.as_ref()==Some(&m.id),title).clicked(){self.selected=Some(m.id.clone());}
+                        let response=ui.add_sized([ui.available_width(),row_height],egui::Button::new(title.clone()).selected(self.selected.as_ref()==Some(&m.id)).truncate()).on_hover_text(title);
+                        #[cfg(test)]
+                        ACTION_RECTS.with(|r|{r.borrow_mut().insert(format!("media-row-{}",m.id),response.rect);});
+                        if response.clicked(){self.selected=Some(m.id.clone());}
                     });
                 }
             });
@@ -116,7 +137,7 @@ impl Library{
                 let Some(id)=self.selected.clone() else{ui.heading("Documents and photographs");ui.label("Preserve an original or add a reference, then attach it to any person, event or source.");return;};
                 let m=match app.get_media(&id){Ok(m)=>m,Err(e)=>{error(ui,e);return;}};
                 let links=match app.list_media_links_for_media(&id){Ok(v)=>v,Err(e)=>{error(ui,e);return;}};
-                let original=originals.iter().find(|o|o.media_id==id);
+                let original=originals.get(&id);
                 ui.heading(&m.title);
                 ui.label(format!("{} · {}",m.media_type,m.date.as_deref().unwrap_or("Date not recorded")));
                 if let Some(desc)=&m.description{ui.label(desc);}
@@ -302,6 +323,51 @@ mod tests{
             frame(ctx,lib,app,status,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
         }
     }
+    #[test]
+    fn large_library_renders_only_visible_rows_and_finds_original_filename(){
+        let app=Application::open_in_memory().unwrap();
+        let db=app.database();
+        let dir=Temp(std::env::temp_dir().join(format!("kf-library-ui-{}",MediaId::new())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let common=dir.0.join("scan.txt");
+        let unique=dir.0.join("Unique-archival-filename.txt");
+        std::fs::write(&common,b"Synthetic scan").unwrap();
+        std::fs::write(&unique,b"Original").unwrap();
+        db.atomic(||{
+            for n in 0..4800 {
+                db.insert_media(&Media::new(format!("Document {n:05}"),MediaType::Document))?;
+            }
+            Ok(())
+        }).unwrap();
+        for n in 4800..5000 {
+            app.import_original(&format!("Document {n:05}"),MediaType::Document,&common,None).unwrap();
+        }
+        let needle=app.import_original(&"Distant original with a long title ".repeat(20),MediaType::Document,&unique,None).unwrap();
+        let ctx=egui::Context::default();
+        let mut lib=Library::default();
+        let mut status=String::new();
+        let render=|ctx:&egui::Context,lib:&mut Library,status:&mut String,events:Vec<egui::Event>|{
+            let input=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1200.0,900.0))),events,..Default::default()};
+            let _=ctx.run(input,|ctx|lib.show(ctx,Some(&app),status));
+        };
+        render(&ctx,&mut lib,&mut status,vec![]);
+        render(&ctx,&mut lib,&mut status,vec![]);
+        assert_eq!(lib.matching_rows,5001);
+        assert!(lib.rendered_rows>0 && lib.rendered_rows<100,"Rendered {}",lib.rendered_rows);
+        lib.search="UNIQUE-ARCHIVAL-FILENAME".into();
+        render(&ctx,&mut lib,&mut status,vec![]);
+        render(&ctx,&mut lib,&mut status,vec![]);
+        assert_eq!(lib.matching_rows,1);
+        assert_eq!(lib.rendered_rows,1);
+        let pos=ACTION_RECTS.with(|r|r.borrow().get(&format!("media-row-{}",needle.id)).unwrap().center());
+        render(&ctx,&mut lib,&mut status,vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true,false]{
+            render(&ctx,&mut lib,&mut status,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+        }
+        assert_eq!(lib.selected,Some(needle.id.clone()));
+        assert!(status.is_empty(),"{status}");
+    }
+
     #[test]
     fn media_editor_preserve_edit_attach_extract_detach_delete_via_pointer_input(){
         let dir=Temp(std::env::temp_dir().join(format!("kf-media-ui-{}",MediaId::new())));
