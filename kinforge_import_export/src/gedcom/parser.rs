@@ -644,7 +644,7 @@ fn parse_event_sublines(
                     seen_type = true;
                     let label = multiline_value(sub,i);
                     if label.trim().is_empty() { return Err(KinforgeError::ImportExport("Empty event TYPE".into())); }
-                    event.event_type = label.parse().unwrap_or(EventType::Other(label));
+                    event.event_type = EventType::Other(label);
                 }
                 "DATE" => {
                     if seen_date { return Err(KinforgeError::ImportExport("Repeated event DATE".into())); }
@@ -1233,6 +1233,42 @@ mod safety_tests {
             assert_eq!(db.list_people().unwrap(),vec![existing]);
             assert!(db.list_sources().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn custom_event_labels_never_become_builtin_events() {
+        let data=concat!("0 HEAD\n0 @I1@ INDI\n1 NAME Example /Person/\n",
+            "1 BIRT\n2 DATE 1 JAN 1837\n1 EVEN\n2 TYPE Birth\n2 DATE 1838\n",
+            "1 EVEN\n2 TYPE BIRT\n1 EVEN\n2 TYPE Adoption\n1 EVEN\n2 TYPE CHR\n1 EVEN\n2 TYPE  Probate  \n0 TRLR\n");
+        let db=Database::open_in_memory().unwrap();
+        import_gedcom(data,&db).unwrap();
+        let check=|db:&Database| {
+            let events=db.list_all_events().unwrap();
+            assert_eq!(events.len(),6);
+            assert_eq!(events.iter().filter(|e|e.event_type==EventType::Birth).count(),1);
+            for label in ["Birth","BIRT","Adoption","CHR"," Probate  "] {
+                let event=events.iter().find(|e|e.event_type==EventType::Other(label.into())).unwrap();
+                assert_eq!(db.get_event(&event.id).unwrap(),*event);
+                assert!(event.partner_id.is_none());
+            }
+        };
+        check(&db);
+        let mut custom=db.list_all_events().unwrap().into_iter().find(|e|e.event_type==EventType::Other("Birth".into())).unwrap();
+        custom.notes=Some("Original classification, not a birth assertion".into());
+        db.update_event(&custom).unwrap();
+        assert_eq!(db.get_event(&custom.id).unwrap(),custom);
+        let mut gedcom=Vec::new();
+        super::super::export_gedcom(&db,&mut gedcom).unwrap();
+        let restored=Database::open_in_memory().unwrap();
+        import_gedcom(std::str::from_utf8(&gedcom).unwrap(),&restored).unwrap();
+        check(&restored);
+        let mut archive=Vec::new();
+        crate::export_json(&db,&mut archive).unwrap();
+        assert!(std::str::from_utf8(&archive).unwrap().contains("\"version\": \"1.5.0\""));
+        let restored=Database::open_in_memory().unwrap();
+        crate::import_json(&restored,&mut archive.as_slice()).unwrap();
+        check(&restored);
+        assert_eq!(restored.get_event(&custom.id).unwrap(),custom);
     }
 
     #[test]
