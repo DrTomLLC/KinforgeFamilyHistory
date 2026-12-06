@@ -2139,12 +2139,12 @@ mod tests {
 
     #[test]
     fn test_event_with_date() {
-        use chrono::NaiveDate;
+        use kinforge_core::calendar::CivilDate;
         let db = make_db();
         let person = make_person("Bob", "Hope", Sex::Male);
         db.insert_person(&person).unwrap();
 
-        let d = NaiveDate::from_ymd_opt(1903, 5, 29).unwrap();
+        let d = CivilDate::from_ymd_opt(1903, 5, 29).unwrap();
         let mut event = Event::new(EventType::Birth, person.id.clone());
         event.date = Some(EventDate::Exact(d));
         db.insert_event(&event).unwrap();

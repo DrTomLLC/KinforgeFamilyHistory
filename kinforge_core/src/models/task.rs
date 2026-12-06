@@ -21,7 +21,7 @@ pub struct Task {
 
 impl Task {
     pub fn new(description: impl Into<String>) -> Self {
-        let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let now = crate::calendar::local_task_timestamp();
         Self {
             id: TaskId::new(),
             description: description.into(),
@@ -35,7 +35,7 @@ impl Task {
     }
 
     pub fn touch(&mut self) {
-        self.updated = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        self.updated = crate::calendar::local_task_timestamp();
     }
 }
 

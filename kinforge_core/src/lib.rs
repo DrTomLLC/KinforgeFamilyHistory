@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod error;
 pub mod models;
 pub mod validation;

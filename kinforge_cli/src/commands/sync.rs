@@ -157,10 +157,7 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
                 if let Some(pushed_at) = status.remote_pushed_at {
                     println!(
                         "    Pushed at     : {}",
-                        pushed_at
-                            .format("%Y-%m-%d %H:%M UTC")
-                            .to_string()
-                            .bright_black()
+                        pushed_at.minute_display().bright_black()
                     );
                 }
                 if let Some(device_id) = &status.remote_device_id {

@@ -99,9 +99,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                     .find(|e| matches!(e.event_type, EventType::Birth))
                     .and_then(|e| e.date.as_ref())
                     .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                            Some(nd.format("%Y").to_string())
-                        }
+                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
                         _ => None,
                     })
                     .unwrap_or_default();
@@ -111,9 +109,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                     .find(|e| matches!(e.event_type, EventType::Death))
                     .and_then(|e| e.date.as_ref())
                     .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                            Some(nd.format("%Y").to_string())
-                        }
+                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
                         _ => None,
                     })
                     .unwrap_or_default();
@@ -277,9 +273,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                     .find(|e| matches!(e.event_type, EventType::Birth))
                     .and_then(|e| e.date.as_ref())
                     .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                            Some(nd.format("%Y").to_string())
-                        }
+                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
                         _ => None,
                     });
                 let death_year = events
@@ -287,9 +281,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                     .find(|e| matches!(e.event_type, EventType::Death))
                     .and_then(|e| e.date.as_ref())
                     .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                            Some(nd.format("%Y").to_string())
-                        }
+                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
                         _ => None,
                     });
 

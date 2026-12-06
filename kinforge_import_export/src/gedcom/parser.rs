@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use kinforge_core::calendar::CivilDate;
 use kinforge_core::{models::*, KinforgeError, KinforgeResult};
 use kinforge_storage::Database;
 use std::collections::HashMap;
@@ -1070,7 +1070,7 @@ fn parse_complete_gedcom_date(s: &str) -> Option<EventDate> {
     }
 }
 
-fn parse_gedcom_date_value(s: &str) -> Option<NaiveDate> {
+fn parse_gedcom_date_value(s: &str) -> Option<CivilDate> {
     // Accept a complete day/month/year only; never assume missing precision.
     let parts: Vec<&str> = s.split_whitespace().collect();
     match parts.as_slice() {
@@ -1084,7 +1084,7 @@ fn parse_gedcom_date_value(s: &str) -> Option<NaiveDate> {
             if y < 1 {
                 return None;
             }
-            NaiveDate::from_ymd_opt(y, m, d)
+            CivilDate::from_ymd_opt(y, m, d)
         }
         _ => None,
     }
@@ -1696,7 +1696,7 @@ mod safety_tests {
             assert_eq!(
                 find(EventType::Baptism).date,
                 Some(EventDate::Exact(
-                    NaiveDate::from_ymd_opt(999, 1, 12).unwrap()
+                    CivilDate::from_ymd_opt(999, 1, 12).unwrap()
                 ))
             );
             assert_eq!(
@@ -1710,13 +1710,13 @@ mod safety_tests {
             assert_eq!(
                 find(EventType::DivorceFiled).date,
                 Some(EventDate::Exact(
-                    NaiveDate::from_ymd_opt(1837, 1, 1).unwrap()
+                    CivilDate::from_ymd_opt(1837, 1, 1).unwrap()
                 ))
             );
             assert_eq!(
                 find(EventType::Divorce).date,
                 Some(EventDate::Exact(
-                    NaiveDate::from_ymd_opt(1838, 1, 1).unwrap()
+                    CivilDate::from_ymd_opt(1838, 1, 1).unwrap()
                 ))
             );
             assert_eq!(
@@ -2292,7 +2292,7 @@ mod safety_tests {
             assert_eq!(
                 marriage.date,
                 Some(EventDate::Exact(
-                    NaiveDate::from_ymd_opt(1837, 12, 10).unwrap()
+                    CivilDate::from_ymd_opt(1837, 12, 10).unwrap()
                 ))
             );
             assert_eq!(
@@ -2372,7 +2372,7 @@ mod safety_tests {
                 assert_eq!(
                     event.date,
                     Some(EventDate::Exact(
-                        NaiveDate::from_ymd_opt(1837, 12, 10).unwrap()
+                        CivilDate::from_ymd_opt(1837, 12, 10).unwrap()
                     ))
                 );
                 assert_eq!(event.notes.as_deref(), Some("Adoption decree"));

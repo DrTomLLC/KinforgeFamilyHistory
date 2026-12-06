@@ -176,7 +176,7 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
                                 .and_then(|d| match d {
                                     kinforge_core::models::EventDate::Exact(nd)
                                     | kinforge_core::models::EventDate::Approximate(nd) => {
-                                        nd.format("%Y").to_string().parse::<i32>().ok()
+                                        nd.year_string().parse::<i32>().ok()
                                     }
                                     _ => None,
                                 });
@@ -210,7 +210,7 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
                         .and_then(|d| match d {
                             kinforge_core::models::EventDate::Exact(nd)
                             | kinforge_core::models::EventDate::Approximate(nd) => {
-                                Some(nd.format("%Y").to_string())
+                                Some(nd.year_string())
                             }
                             _ => None,
                         });
@@ -221,7 +221,7 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
                         .and_then(|d| match d {
                             kinforge_core::models::EventDate::Exact(nd)
                             | kinforge_core::models::EventDate::Approximate(nd) => {
-                                Some(nd.format("%Y").to_string())
+                                Some(nd.year_string())
                             }
                             _ => None,
                         });

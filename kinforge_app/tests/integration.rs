@@ -1,5 +1,5 @@
-use chrono::NaiveDate;
 use kinforge_app::Application;
+use kinforge_core::calendar::CivilDate;
 use kinforge_core::models::*;
 
 fn app() -> Application {
@@ -65,7 +65,7 @@ fn add_event_with_date_and_place() {
     let p = a
         .add_person(Some("Alice"), None, Sex::Female, None)
         .unwrap();
-    let date = EventDate::Exact(NaiveDate::from_ymd_opt(1900, 1, 1).unwrap());
+    let date = EventDate::Exact(CivilDate::from_ymd_opt(1900, 1, 1).unwrap());
     let e = a
         .add_event(
             p.id.clone(),
@@ -77,7 +77,7 @@ fn add_event_with_date_and_place() {
         .unwrap();
     let fetched = a.database().get_event(&e.id).unwrap();
     match &fetched.date {
-        Some(EventDate::Exact(d)) => assert_eq!(*d, NaiveDate::from_ymd_opt(1900, 1, 1).unwrap()),
+        Some(EventDate::Exact(d)) => assert_eq!(*d, CivilDate::from_ymd_opt(1900, 1, 1).unwrap()),
         _ => panic!("wrong date kind"),
     }
     let place = a
@@ -116,8 +116,8 @@ fn event_date_between_validation() {
     let a = app();
     let p = a.add_person(Some("Eve"), None, Sex::Female, None).unwrap();
     // d1 > d2 should fail validation
-    let d1 = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
-    let d2 = NaiveDate::from_ymd_opt(1990, 1, 1).unwrap();
+    let d1 = CivilDate::from_ymd_opt(2000, 1, 1).unwrap();
+    let d2 = CivilDate::from_ymd_opt(1990, 1, 1).unwrap();
     let result = a.add_event(
         p.id.clone(),
         EventType::Birth,
@@ -309,7 +309,7 @@ fn event_date_approximate() {
     let p = a
         .add_person(Some("Old"), Some("Timer"), Sex::Male, None)
         .unwrap();
-    let date = EventDate::Approximate(NaiveDate::from_ymd_opt(1850, 1, 1).unwrap());
+    let date = EventDate::Approximate(CivilDate::from_ymd_opt(1850, 1, 1).unwrap());
     let e = a
         .add_event(
             p.id.clone(),
@@ -329,8 +329,8 @@ fn event_date_between() {
     let p = a
         .add_person(Some("Range"), None, Sex::Unknown, None)
         .unwrap();
-    let d1 = NaiveDate::from_ymd_opt(1880, 1, 1).unwrap();
-    let d2 = NaiveDate::from_ymd_opt(1885, 12, 31).unwrap();
+    let d1 = CivilDate::from_ymd_opt(1880, 1, 1).unwrap();
+    let d2 = CivilDate::from_ymd_opt(1885, 12, 31).unwrap();
     let date = EventDate::Between(d1, d2);
     let e = a
         .add_event(
@@ -552,7 +552,7 @@ fn merge_person_combines_names_and_events() {
         source.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1880, 3, 1).unwrap(),
+            CivilDate::from_ymd_opt(1880, 3, 1).unwrap(),
         )),
         None,
         None,
@@ -674,7 +674,7 @@ fn check_integrity_birth_after_death() {
         p.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1950, 1, 1).unwrap(),
+            CivilDate::from_ymd_opt(1950, 1, 1).unwrap(),
         )),
         None,
         None,
@@ -684,7 +684,7 @@ fn check_integrity_birth_after_death() {
         p.id.clone(),
         EventType::Death,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1940, 6, 15).unwrap(),
+            CivilDate::from_ymd_opt(1940, 6, 15).unwrap(),
         )),
         None,
         None,
@@ -724,7 +724,7 @@ fn event_query_year_range() {
         p.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1800, 3, 1).unwrap(),
+            CivilDate::from_ymd_opt(1800, 3, 1).unwrap(),
         )),
         None,
         None,
@@ -734,7 +734,7 @@ fn event_query_year_range() {
         p.id.clone(),
         EventType::Death,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1870, 11, 20).unwrap(),
+            CivilDate::from_ymd_opt(1870, 11, 20).unwrap(),
         )),
         None,
         None,
@@ -744,7 +744,7 @@ fn event_query_year_range() {
         p.id.clone(),
         EventType::Marriage,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1900, 5, 10).unwrap(),
+            CivilDate::from_ymd_opt(1900, 5, 10).unwrap(),
         )),
         None,
         None,
@@ -922,7 +922,7 @@ fn narrative_report_renders() {
         p.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1847, 2, 11).unwrap(),
+            CivilDate::from_ymd_opt(1847, 2, 11).unwrap(),
         )),
         None,
         None,
@@ -932,7 +932,7 @@ fn narrative_report_renders() {
         p.id.clone(),
         EventType::Death,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1931, 10, 18).unwrap(),
+            CivilDate::from_ymd_opt(1931, 10, 18).unwrap(),
         )),
         None,
         None,
@@ -1072,7 +1072,7 @@ fn html_export_renders() {
         p.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1840, 6, 2).unwrap(),
+            CivilDate::from_ymd_opt(1840, 6, 2).unwrap(),
         )),
         Some("Higher Bockhampton"),
         None,
@@ -1309,7 +1309,7 @@ fn event_with_place_stores_and_retrieves() {
             p.id.clone(),
             EventType::Residence,
             Some(EventDate::Exact(
-                NaiveDate::from_ymd_opt(1271, 1, 1).unwrap(),
+                CivilDate::from_ymd_opt(1271, 1, 1).unwrap(),
             )),
             Some("Venice, Italy"),
             None,
@@ -1519,8 +1519,8 @@ fn search_people_by_birth_year_range() {
     let p2 = a
         .add_person(Some("Late"), Some("Arrival"), Sex::Female, None)
         .unwrap();
-    let date1 = EventDate::Exact(NaiveDate::from_ymd_opt(1850, 1, 1).unwrap());
-    let date2 = EventDate::Exact(NaiveDate::from_ymd_opt(1920, 6, 15).unwrap());
+    let date1 = EventDate::Exact(CivilDate::from_ymd_opt(1850, 1, 1).unwrap());
+    let date2 = EventDate::Exact(CivilDate::from_ymd_opt(1920, 6, 15).unwrap());
     a.add_event(p1.id.clone(), EventType::Birth, Some(date1), None, None)
         .unwrap();
     a.add_event(p2.id.clone(), EventType::Birth, Some(date2), None, None)
@@ -1743,7 +1743,8 @@ fn global_timeline_report_shows_all_events() {
     let p = a
         .add_person(Some("Harriet"), Some("Tubman"), Sex::Female, None)
         .unwrap();
-    let date = EventDate::Exact(chrono::NaiveDate::from_ymd_opt(1822, 3, 1).unwrap());
+    let date =
+        EventDate::Exact(kinforge_core::calendar::CivilDate::from_ymd_opt(1822, 3, 1).unwrap());
     a.add_event(
         p.id.clone(),
         EventType::Birth,
@@ -1913,7 +1914,7 @@ fn birthdays_report_sorted_by_month_day() {
         p1.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1900, 6, 1).unwrap(),
+            CivilDate::from_ymd_opt(1900, 6, 1).unwrap(),
         )),
         None,
         None,
@@ -1926,7 +1927,7 @@ fn birthdays_report_sorted_by_month_day() {
         p2.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1855, 3, 15).unwrap(),
+            CivilDate::from_ymd_opt(1855, 3, 15).unwrap(),
         )),
         None,
         None,
@@ -1939,7 +1940,7 @@ fn birthdays_report_sorted_by_month_day() {
         p3.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1920, 1, 3).unwrap(),
+            CivilDate::from_ymd_opt(1920, 1, 3).unwrap(),
         )),
         None,
         None,
@@ -1963,7 +1964,7 @@ fn event_update_changes_type_and_date() {
     let p = a
         .add_person(Some("Nikola"), Some("Tesla"), Sex::Male, None)
         .unwrap();
-    let date = EventDate::Exact(NaiveDate::from_ymd_opt(1856, 7, 10).unwrap());
+    let date = EventDate::Exact(CivilDate::from_ymd_opt(1856, 7, 10).unwrap());
     let evt = a
         .add_event(p.id.clone(), EventType::Birth, Some(date), None, None)
         .unwrap();
@@ -1971,7 +1972,7 @@ fn event_update_changes_type_and_date() {
     let mut updated = a.get_event(&evt.id).unwrap();
     updated.event_type = EventType::Baptism;
     updated.date = Some(EventDate::Exact(
-        NaiveDate::from_ymd_opt(1856, 7, 28).unwrap(),
+        CivilDate::from_ymd_opt(1856, 7, 28).unwrap(),
     ));
     a.update_event(updated).unwrap();
 
@@ -1980,7 +1981,7 @@ fn event_update_changes_type_and_date() {
     assert_eq!(
         retrieved.date,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1856, 7, 28).unwrap()
+            CivilDate::from_ymd_opt(1856, 7, 28).unwrap()
         ))
     );
 }
@@ -2036,7 +2037,7 @@ fn census_report_includes_person_born_before_census() {
         p.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1809, 2, 12).unwrap(),
+            CivilDate::from_ymd_opt(1809, 2, 12).unwrap(),
         )),
         None,
         None,
@@ -2046,7 +2047,7 @@ fn census_report_includes_person_born_before_census() {
         p.id.clone(),
         EventType::Death,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1865, 4, 15).unwrap(),
+            CivilDate::from_ymd_opt(1865, 4, 15).unwrap(),
         )),
         None,
         None,
@@ -2124,7 +2125,7 @@ fn missing_data_report_clean_person_absent() {
         p.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1900, 1, 1).unwrap(),
+            CivilDate::from_ymd_opt(1900, 1, 1).unwrap(),
         )),
         None,
         None,
@@ -2210,7 +2211,7 @@ fn completeness_report_higher_score_for_complete_person() {
     let p2 = a
         .add_person(Some("Parent"), Some("Of"), Sex::Male, None)
         .unwrap();
-    let birth_date = EventDate::Exact(NaiveDate::from_ymd_opt(1900, 6, 15).unwrap());
+    let birth_date = EventDate::Exact(CivilDate::from_ymd_opt(1900, 6, 15).unwrap());
     let evt = a
         .add_event(
             p.id.clone(),
@@ -2252,7 +2253,7 @@ fn missing_data_report_omits_complete_person() {
     let p = a
         .add_person(Some("Full"), Some("Data"), Sex::Male, None)
         .unwrap();
-    let birth_date = EventDate::Exact(NaiveDate::from_ymd_opt(1875, 3, 1).unwrap());
+    let birth_date = EventDate::Exact(CivilDate::from_ymd_opt(1875, 3, 1).unwrap());
     a.add_event(p.id.clone(), EventType::Birth, Some(birth_date), None, None)
         .unwrap();
     let report = missing_data_report(a.database()).unwrap();
@@ -2271,7 +2272,7 @@ fn surnames_report_shows_decade_range_for_person_with_birth_year() {
         p.id.clone(),
         EventType::Birth,
         Some(EventDate::Exact(
-            NaiveDate::from_ymd_opt(1847, 2, 11).unwrap(),
+            CivilDate::from_ymd_opt(1847, 2, 11).unwrap(),
         )),
         None,
         None,
@@ -2286,17 +2287,19 @@ fn surnames_report_shows_decade_range_for_person_with_birth_year() {
 
 #[test]
 fn anniversary_report_includes_person_born_near_today() {
-    use chrono::{Datelike, Local};
+    use kinforge_core::calendar::local_today;
     use kinforge_reports::anniversary_report;
     let a = app();
     let p = a
         .add_person(Some("Birthday"), Some("Soon"), Sex::Female, None)
         .unwrap();
     // Use a date 7 days from today (same month/day in some past year)
-    let today = Local::now().date_naive();
+    let today = local_today();
     // Pick a date 3 days from now, but in 1950 (for the "years since" calc)
-    let target = today + chrono::Duration::days(3);
-    let birth_date = NaiveDate::from_ymd_opt(1950, target.month(), target.day()).unwrap();
+    let target = today
+        .checked_add_days(3)
+        .expect("date window within supported range");
+    let birth_date = CivilDate::from_ymd_opt(1950, target.month(), target.day()).unwrap();
     a.add_event(
         p.id.clone(),
         EventType::Birth,
@@ -2311,16 +2314,18 @@ fn anniversary_report_includes_person_born_near_today() {
 
 #[test]
 fn anniversary_report_excludes_person_outside_window() {
-    use chrono::{Datelike, Local};
+    use kinforge_core::calendar::local_today;
     use kinforge_reports::anniversary_report;
     let a = app();
     let p = a
         .add_person(Some("Far"), Some("Away"), Sex::Male, None)
         .unwrap();
     // Birth date is 200 days from now
-    let today = Local::now().date_naive();
-    let target = today + chrono::Duration::days(200);
-    let birth_date = NaiveDate::from_ymd_opt(1900, target.month(), target.day()).unwrap();
+    let today = local_today();
+    let target = today
+        .checked_add_days(200)
+        .expect("date window within supported range");
+    let birth_date = CivilDate::from_ymd_opt(1900, target.month(), target.day()).unwrap();
     a.add_event(
         p.id.clone(),
         EventType::Birth,
@@ -2363,15 +2368,15 @@ fn task_notes_cleared_when_empty_string() {
 
 #[test]
 fn anniversary_report_shows_years_since_for_birth() {
-    use chrono::{Datelike, Local};
+    use kinforge_core::calendar::local_today;
     use kinforge_reports::anniversary_report;
     let a = app();
     let p = a
         .add_person(Some("Centennial"), Some("Ancestor"), Sex::Unknown, None)
         .unwrap();
-    let today = Local::now().date_naive();
+    let today = local_today();
     // Put anniversary exactly today to guarantee it appears
-    let birth = NaiveDate::from_ymd_opt(1924, today.month(), today.day()).unwrap();
+    let birth = CivilDate::from_ymd_opt(1924, today.month(), today.day()).unwrap();
     a.add_event(
         p.id.clone(),
         EventType::Birth,
@@ -2662,8 +2667,8 @@ fn failed_event_add_does_not_leave_orphan_place() {
         .add_person(Some("Valid"), Some("Person"), Sex::Unknown, None)
         .unwrap();
     let invalid = EventDate::Between(
-        NaiveDate::from_ymd_opt(1900, 1, 1).unwrap(),
-        NaiveDate::from_ymd_opt(1800, 1, 1).unwrap(),
+        CivilDate::from_ymd_opt(1900, 1, 1).unwrap(),
+        CivilDate::from_ymd_opt(1800, 1, 1).unwrap(),
     );
     assert!(a
         .add_event(

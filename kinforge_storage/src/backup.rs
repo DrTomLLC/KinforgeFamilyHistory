@@ -64,7 +64,7 @@ pub fn backup_namespace(dir: &Path) -> KinforgeResult<String> {
 pub fn new_snapshot_path(dir: &Path) -> PathBuf {
     dir.join(format!(
         "kf-{}-{}.db",
-        chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S_%9f"),
+        kinforge_core::calendar::UtcTimestamp::now().backup_stamp(),
         Uuid::new_v4()
     ))
 }
@@ -87,8 +87,7 @@ pub fn is_snapshot_name(path: &Path) -> bool {
         return false;
     }
     let (stamp, uuid) = (&rest[..split], &rest[split + 1..]);
-    chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d_%H-%M-%S_%9f").is_ok()
-        && Uuid::parse_str(uuid).is_ok()
+    kinforge_core::calendar::valid_backup_stamp(stamp) && Uuid::parse_str(uuid).is_ok()
 }
 
 /// Check an existing standalone snapshot without committing modifications.

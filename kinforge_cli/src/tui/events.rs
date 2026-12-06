@@ -394,9 +394,7 @@ fn handle_normal(state: &mut TuiState, key: KeyEvent) -> Action {
                     .as_ref()
                     .map(|d| match d {
                         kinforge_core::models::EventDate::Exact(nd)
-                        | kinforge_core::models::EventDate::Approximate(nd) => {
-                            nd.format("%Y-%m-%d").to_string()
-                        }
+                        | kinforge_core::models::EventDate::Approximate(nd) => nd.iso(),
                         _ => String::new(),
                     })
                     .unwrap_or_default();

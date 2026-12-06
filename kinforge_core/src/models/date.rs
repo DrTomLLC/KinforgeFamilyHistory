@@ -1,14 +1,14 @@
-use chrono::NaiveDate;
+use crate::calendar::CivilDate;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EventDate {
-    Exact(NaiveDate),
-    Approximate(NaiveDate),
-    Before(NaiveDate),
-    After(NaiveDate),
-    Between(NaiveDate, NaiveDate),
+    Exact(CivilDate),
+    Approximate(CivilDate),
+    Before(CivilDate),
+    After(CivilDate),
+    Between(CivilDate, CivilDate),
     /// Original partial date, historical calendar expression, or unresolved wording.
     /// Never treat this as a complete Gregorian calendar date.
     Verbatim(String),
@@ -20,7 +20,7 @@ impl EventDate {
     /// Partial dates are rendered as GEDCOM-compatible expressions.
     pub fn parse_calendar_input(value: &str) -> Option<Self> {
         let value = value.trim();
-        if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        if let Ok(date) = CivilDate::parse_iso(value) {
             return Some(Self::Exact(date));
         }
         if value.len() == 4 && value.bytes().all(|b| b.is_ascii_digit()) {
@@ -45,7 +45,7 @@ impl EventDate {
     /// Search interval, not a claim of exact precision. Approximate expressions
     /// use the stated period as an anchor; unknown calendars and prose stay unknown.
     /// None bounds denote an open-ended interval.
-    pub fn search_bounds(&self) -> Option<(Option<NaiveDate>, Option<NaiveDate>)> {
+    pub fn search_bounds(&self) -> Option<(Option<CivilDate>, Option<CivilDate>)> {
         match self {
             Self::Exact(d) | Self::Approximate(d) => Some((Some(*d), Some(*d))),
             Self::Before(d) => Some((None, Some(d.pred_opt()?))),
@@ -60,8 +60,8 @@ impl EventDate {
         let Some((start, end)) = self.search_bounds() else {
             return false;
         };
-        let lower = from.and_then(|y| NaiveDate::from_ymd_opt(y, 1, 1));
-        let upper = to.and_then(|y| NaiveDate::from_ymd_opt(y, 12, 31));
+        let lower = from.and_then(|y| CivilDate::from_ymd_opt(y, 1, 1));
+        let upper = to.and_then(|y| CivilDate::from_ymd_opt(y, 12, 31));
         if from.is_some() && lower.is_none() || to.is_some() && upper.is_none() {
             return false;
         }
@@ -89,8 +89,8 @@ impl EventDate {
             EventDate::Exact(d)
             | EventDate::Approximate(d)
             | EventDate::Before(d)
-            | EventDate::After(d) => Some(d.format("%Y-%m-%d").to_string()),
-            EventDate::Between(d1, _) => Some(d1.format("%Y-%m-%d").to_string()),
+            | EventDate::After(d) => Some(d.iso()),
+            EventDate::Between(d1, _) => Some(d1.iso()),
             EventDate::Verbatim(value) => Some(value.clone()),
             EventDate::Unknown => None,
         }
@@ -98,14 +98,13 @@ impl EventDate {
 
     pub fn date2_str(&self) -> Option<String> {
         match self {
-            EventDate::Between(_, d2) => Some(d2.format("%Y-%m-%d").to_string()),
+            EventDate::Between(_, d2) => Some(d2.iso()),
             _ => None,
         }
     }
 
     pub fn from_parts(kind: &str, date_val: Option<&str>, date_val2: Option<&str>) -> Option<Self> {
-        let parse =
-            |s: &str| -> Option<NaiveDate> { NaiveDate::parse_from_str(s, "%Y-%m-%d").ok() };
+        let parse = |s: &str| -> Option<CivilDate> { CivilDate::parse_iso(s).ok() };
 
         match kind {
             "exact" => parse(date_val?).map(EventDate::Exact),
@@ -125,7 +124,7 @@ impl EventDate {
 }
 
 // Convert only supported calendar expressions; never infer dates from prose.
-fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+fn period_bounds(text: &str) -> Option<(CivilDate, CivilDate)> {
     let text = text.trim().to_ascii_uppercase();
     if let Some(french) = text
         .strip_prefix("@#DFRENCH R@ ")
@@ -165,8 +164,8 @@ fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     if text.bytes().all(|b| b.is_ascii_digit()) {
         let year = parse_year(text)?;
         return Some((
-            NaiveDate::from_ymd_opt(year, 1, 1)?,
-            NaiveDate::from_ymd_opt(year, 12, 31)?,
+            CivilDate::from_ymd_opt(year, 1, 1)?,
+            CivilDate::from_ymd_opt(year, 12, 31)?,
         ));
     }
     let canonical = match EventDate::parse_calendar_input(text) {
@@ -185,20 +184,20 @@ fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     let year = parse_year(year)?;
     let month = MONTHS.iter().position(|m| *m == month)? as u32 + 1;
     if let Some(day) = day {
-        let date = NaiveDate::from_ymd_opt(year, month, day)?;
+        let date = CivilDate::from_ymd_opt(year, month, day)?;
         return Some((date, date));
     }
-    let first = NaiveDate::from_ymd_opt(year, month, 1)?;
+    let first = CivilDate::from_ymd_opt(year, month, 1)?;
     let next = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+        CivilDate::from_ymd_opt(year + 1, 1, 1)?
     } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)?
+        CivilDate::from_ymd_opt(year, month + 1, 1)?
     };
     Some((first, next.pred_opt()?))
 }
 // Convert supported positive-year Julian dates to proleptic Gregorian search
 // bounds using the integer Julian day number. Never replace the recorded date.
-fn julian_period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+fn julian_period_bounds(text: &str) -> Option<(CivilDate, CivilDate)> {
     const MONTHS: [&str; 12] = [
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     ];
@@ -230,7 +229,7 @@ fn julian_period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     };
-    let convert = |m: i32, d: i32| -> Option<NaiveDate> {
+    let convert = |m: i32, d: i32| -> Option<CivilDate> {
         if !(1..=12).contains(&m) || !(1..=month_days(m)).contains(&d) {
             return None;
         }
@@ -238,7 +237,7 @@ fn julian_period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
         let y = year + 4800 - a;
         let mm = m + 12 * a - 3;
         let jdn = d + (153 * mm + 2) / 5 + 365 * y + y / 4 - 32083;
-        NaiveDate::from_num_days_from_ce_opt(jdn - 1721425)
+        CivilDate::from_num_days_from_ce_opt(jdn - 1721425)
     };
     match (month, day) {
         (Some(m), Some(d)) => {
@@ -252,7 +251,7 @@ fn julian_period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
 }
 
 // Historical French Republican calendar only: Year I through 10 Nivose XIV.
-fn french_republican_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
+fn french_republican_bounds(text: &str) -> Option<(CivilDate, CivilDate)> {
     const MONTHS: [&str; 13] = [
         "VEND", "BRUM", "FRIM", "NIVO", "PLUV", "VENT", "GERM", "FLOR", "PRAI", "MESS", "THER",
         "FRUC", "COMP",
@@ -280,35 +279,35 @@ fn french_republican_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     if !(1..=14).contains(&year) {
         return None;
     }
-    let start = NaiveDate::from_ymd_opt(1791 + year as i32, 9, START_DAY[year - 1])?;
+    let start = CivilDate::from_ymd_opt(1791 + year as i32, 9, START_DAY[year - 1])?;
     let end = if year == 14 {
-        NaiveDate::from_ymd_opt(1805, 12, 31)?
+        CivilDate::from_ymd_opt(1805, 12, 31)?
     } else {
-        NaiveDate::from_ymd_opt(1792 + year as i32, 9, START_DAY[year])?.pred_opt()?
+        CivilDate::from_ymd_opt(1792 + year as i32, 9, START_DAY[year])?.pred_opt()?
     };
     let Some(month) = month else {
         return Some((start, end));
     };
-    let first = start.checked_add_days(chrono::Days::new((month * 30) as u64))?;
+    let first = start.checked_add_days((month * 30) as u64)?;
     if first > end {
         return None;
     }
     let last = if month == 12 {
         end
     } else {
-        first.checked_add_days(chrono::Days::new(29))?.min(end)
+        first.checked_add_days(29)?.min(end)
     };
     if let Some(day) = day {
         if day == 0 {
             return None;
         }
-        let date = first.checked_add_days(chrono::Days::new(u64::from(day - 1)))?;
+        let date = first.checked_add_days(u64::from(day - 1))?;
         return (date <= last).then_some((date, date));
     }
     Some((first, last))
 }
 
-fn expression_bounds(text: &str) -> Option<(Option<NaiveDate>, Option<NaiveDate>)> {
+fn expression_bounds(text: &str) -> Option<(Option<CivilDate>, Option<CivilDate>)> {
     let text = text.trim().to_ascii_uppercase();
     for (prefix, separator) in [("BET ", " AND "), ("BETWEEN ", " AND "), ("FROM ", " TO ")] {
         if let Some(rest) = text.strip_prefix(prefix) {
@@ -347,17 +346,12 @@ fn expression_bounds(text: &str) -> Option<(Option<NaiveDate>, Option<NaiveDate>
 impl fmt::Display for EventDate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EventDate::Exact(d) => write!(f, "{}", d.format("%d %b %Y")),
-            EventDate::Approximate(d) => write!(f, "about {}", d.format("%d %b %Y")),
-            EventDate::Before(d) => write!(f, "before {}", d.format("%d %b %Y")),
-            EventDate::After(d) => write!(f, "after {}", d.format("%d %b %Y")),
+            EventDate::Exact(d) => write!(f, "{}", d.short()),
+            EventDate::Approximate(d) => write!(f, "about {}", d.short()),
+            EventDate::Before(d) => write!(f, "before {}", d.short()),
+            EventDate::After(d) => write!(f, "after {}", d.short()),
             EventDate::Between(d1, d2) => {
-                write!(
-                    f,
-                    "between {} and {}",
-                    d1.format("%d %b %Y"),
-                    d2.format("%d %b %Y")
-                )
+                write!(f, "between {} and {}", d1.short(), d2.short())
             }
             EventDate::Verbatim(value) => write!(f, "{value}"),
             EventDate::Unknown => write!(f, "unknown"),
@@ -384,7 +378,7 @@ mod precision_tests {
         assert_eq!(
             EventDate::parse_calendar_input("1837-12-10"),
             Some(EventDate::Exact(
-                NaiveDate::from_ymd_opt(1837, 12, 10).unwrap()
+                CivilDate::from_ymd_opt(1837, 12, 10).unwrap()
             ))
         );
         let original = EventDate::Verbatim("BET 1836 AND 1838".into());
@@ -397,7 +391,7 @@ mod precision_tests {
     #[test]
     fn french_republican_and_early_gregorian_bounds_are_historically_bounded() {
         let v = |s: &str| EventDate::Verbatim(s.into());
-        let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let d = |y, m, d| CivilDate::from_ymd_opt(y, m, d).unwrap();
         assert_eq!(
             v("@#DFRENCH R@ 18 BRUM 8").search_bounds(),
             Some((Some(d(1799, 11, 9)), Some(d(1799, 11, 9))))
@@ -447,7 +441,7 @@ mod precision_tests {
     #[test]
     fn julian_search_bounds_convert_without_altering_the_record() {
         let verbatim = |s: &str| EventDate::Verbatim(s.into());
-        let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let d = |y, m, d| CivilDate::from_ymd_opt(y, m, d).unwrap();
         let original = verbatim("@#DJULIAN@ 10 DEC 1837");
         assert_eq!(
             original.search_bounds(),

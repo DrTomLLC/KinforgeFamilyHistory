@@ -201,7 +201,7 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &Application)
                         let date = if date_str.is_empty() {
                             None
                         } else {
-                            chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d")
+                            kinforge_core::calendar::CivilDate::parse_iso(&date_str)
                                 .ok()
                                 .map(EventDate::Exact)
                         };
@@ -234,7 +234,7 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &Application)
                             event.date = if date_str.is_empty() {
                                 None
                             } else {
-                                chrono::NaiveDate::parse_from_str(&date_str, "%Y-%m-%d")
+                                kinforge_core::calendar::CivilDate::parse_iso(&date_str)
                                     .ok()
                                     .map(EventDate::Exact)
                             };

@@ -3,7 +3,7 @@
 //! its manifest and complete portable archive. Existing generations are never
 //! overwritten. Pull selects the newest generation in a directory, or an exact
 //! generation file; divergent UUIDs abort the entire import.
-use chrono::{DateTime, Utc};
+use kinforge_core::calendar::UtcTimestamp;
 use kinforge_core::{KinforgeError, KinforgeResult};
 use kinforge_import_export::export_json;
 use kinforge_import_export::json::{archive_counts, merge_json_additive, ArchiveCounts};
@@ -50,7 +50,7 @@ pub struct SyncManifest {
     /// Opaque identifier for the device that last pushed to this directory.
     pub device_id: String,
     /// UTC timestamp of the most recent push.
-    pub pushed_at: DateTime<Utc>,
+    pub pushed_at: UtcTimestamp,
     /// Version tag for the export format.
     pub export_version: String,
     /// Record counts at the time of the push.
@@ -86,7 +86,7 @@ pub struct SyncStatus {
     /// Relationships count in the remote manifest (0 if no manifest).
     pub remote_relationships: usize,
     /// UTC timestamp of the last remote push, if a manifest exists.
-    pub remote_pushed_at: Option<DateTime<Utc>>,
+    pub remote_pushed_at: Option<UtcTimestamp>,
     /// Device ID of the last remote push, if a manifest exists.
     pub remote_device_id: Option<String>,
 }
@@ -244,7 +244,7 @@ impl SyncBackend for FileSyncBackend {
         db.atomic(|| export_json(db, &mut data))?;
         let content = std::str::from_utf8(&data).map_err(|e| error(e.to_string()))?;
         let c = archive_counts(content)?;
-        let now = Utc::now();
+        let now = UtcTimestamp::now();
         let manifest = SyncManifest {
             device_id: self.device_id.clone(),
             pushed_at: now,
@@ -255,7 +255,7 @@ impl SyncBackend for FileSyncBackend {
         let bundle = Bundle { manifest, archive };
         let path = self.sync_dir.join(format!(
             "{PREFIX}{}_{}.json",
-            now.format("%Y%m%d%H%M%S%9f"),
+            now.generation_stamp(),
             Uuid::new_v4()
         ));
         publish_new_file(&path, |file| {

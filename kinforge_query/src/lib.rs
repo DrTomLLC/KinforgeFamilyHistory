@@ -127,7 +127,7 @@ impl EventQuery {
             || [self.from_year, self.to_year]
                 .into_iter()
                 .flatten()
-                .any(|y| chrono::NaiveDate::from_ymd_opt(y, 1, 1).is_none())
+                .any(|y| kinforge_core::calendar::CivilDate::from_ymd_opt(y, 1, 1).is_none())
         {
             return Err(KinforgeError::Validation("Invalid event year range".into()));
         }

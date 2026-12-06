@@ -22,7 +22,6 @@ kinforge_query = { workspace = true }
 kinforge_sync = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
-chrono = { workspace = true }
 colored = { workspace = true }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
 crossterm = "0.29"

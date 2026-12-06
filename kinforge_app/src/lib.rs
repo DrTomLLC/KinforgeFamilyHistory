@@ -578,8 +578,8 @@ impl Application {
                         message: format!(
                             "{} has birth date ({}) after death date ({})",
                             person.display_name(),
-                            b.format("%Y-%m-%d"),
-                            d.format("%Y-%m-%d")
+                            b.iso(),
+                            d.iso()
                         ),
                     });
                 }

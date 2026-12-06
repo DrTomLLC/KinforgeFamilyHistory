@@ -3016,7 +3016,7 @@ mod precision_tests {
     fn editing_notes_keeps_typed_dates_and_event_type() {
         let mut event = Event::new(EventType::Military, PersonId::new());
         event.date = Some(EventDate::Approximate(
-            chrono::NaiveDate::from_ymd_opt(1837, 12, 10).unwrap(),
+            kinforge_core::calendar::CivilDate::from_ymd_opt(1837, 12, 10).unwrap(),
         ));
         let mut edit = EventEdit::new(event.clone());
         edit.draft.notes = Some("Original transcription".into());

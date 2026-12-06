@@ -1,5 +1,5 @@
-use chrono::NaiveDate;
 use colored::Colorize;
+use kinforge_core::calendar::CivilDate;
 use kinforge_core::{models::*, KinforgeResult};
 use kinforge_storage::Database;
 
@@ -22,8 +22,8 @@ fn year_from_date(date: &EventDate) -> Option<String> {
         EventDate::Exact(nd)
         | EventDate::Approximate(nd)
         | EventDate::Before(nd)
-        | EventDate::After(nd) => Some(nd.format("%Y").to_string()),
-        EventDate::Between(nd, _) => Some(nd.format("%Y").to_string()),
+        | EventDate::After(nd) => Some(nd.year_string()),
+        EventDate::Between(nd, _) => Some(nd.year_string()),
         EventDate::Unknown | EventDate::Verbatim(_) => None,
     }
 }
@@ -343,7 +343,7 @@ fn build_descendant_tree(
             .and_then(|e| e.date)
             .and_then(|d| match d {
                 EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                    Some(nd.format("b.%Y").to_string())
+                    Some(format!("b.{}", nd.year_string()))
                 }
                 _ => None,
             })
@@ -508,7 +508,7 @@ pub fn timeline_report(db: &Database, person_id: &PersonId) -> KinforgeResult<St
 
     // Sort: events with a date first (chronologically), undated last.
     events.sort_by(|a, b| {
-        let key = |e: &Event| -> Option<NaiveDate> {
+        let key = |e: &Event| -> Option<CivilDate> {
             e.date.as_ref().and_then(|d| match d {
                 EventDate::Exact(nd)
                 | EventDate::Approximate(nd)
@@ -823,7 +823,6 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
             e.date
                 .as_ref()
                 .and_then(|d| {
-                    use chrono::Datelike;
                     use kinforge_core::models::EventDate;
                     match d {
                         EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year()),
@@ -1000,12 +999,12 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
 
 fn format_date_prose(date: &EventDate) -> String {
     match date {
-        EventDate::Exact(nd) => format!("on {}", nd.format("%d %B %Y")),
-        EventDate::Approximate(nd) => format!("around {}", nd.format("%Y")),
-        EventDate::Before(nd) => format!("before {}", nd.format("%Y")),
-        EventDate::After(nd) => format!("after {}", nd.format("%Y")),
+        EventDate::Exact(nd) => format!("on {}", nd.long()),
+        EventDate::Approximate(nd) => format!("around {}", nd.year_string()),
+        EventDate::Before(nd) => format!("before {}", nd.year_string()),
+        EventDate::After(nd) => format!("after {}", nd.year_string()),
         EventDate::Between(nd1, nd2) => {
-            format!("between {} and {}", nd1.format("%Y"), nd2.format("%Y"))
+            format!("between {} and {}", nd1.year_string(), nd2.year_string())
         }
         EventDate::Verbatim(value) => value.clone(),
         EventDate::Unknown => String::new(),
@@ -1058,11 +1057,11 @@ const HTML_CSS: &str = r#"
 
 /// Export all data as a self-contained single-file HTML document.
 pub fn html_export(db: &Database) -> KinforgeResult<String> {
-    use chrono::Local;
+    use kinforge_core::calendar::local_today;
     use kinforge_core::models::{EventType, Sex};
 
     let people = db.list_people()?;
-    let today = Local::now().format("%d %B %Y").to_string();
+    let today = local_today().long();
 
     let mut out = String::with_capacity(65536);
 
@@ -1196,12 +1195,12 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
                     .map(|d| {
                         use kinforge_core::models::EventDate;
                         match d {
-                            EventDate::Exact(nd) => nd.format("%d %b %Y").to_string(),
-                            EventDate::Approximate(nd) => format!("c. {}", nd.format("%Y")),
-                            EventDate::Before(nd) => format!("bef. {}", nd.format("%Y")),
-                            EventDate::After(nd) => format!("aft. {}", nd.format("%Y")),
+                            EventDate::Exact(nd) => nd.short(),
+                            EventDate::Approximate(nd) => format!("c. {}", nd.year_string()),
+                            EventDate::Before(nd) => format!("bef. {}", nd.year_string()),
+                            EventDate::After(nd) => format!("aft. {}", nd.year_string()),
                             EventDate::Between(n1, n2) => {
-                                format!("{}/{}", n1.format("%Y"), n2.format("%Y"))
+                                format!("{}/{}", n1.year_string(), n2.year_string())
                             }
                             EventDate::Verbatim(value) => value.clone(),
                             EventDate::Unknown => String::new(),
@@ -1368,7 +1367,7 @@ pub fn global_timeline_report(db: &Database, limit: usize) -> KinforgeResult<Str
 
     // Sort: dated events chronologically, undated at end
     all_events.sort_by(|a, b| {
-        let key = |e: &Event| -> Option<NaiveDate> {
+        let key = |e: &Event| -> Option<CivilDate> {
             e.date.as_ref().and_then(|d| match d {
                 EventDate::Exact(nd)
                 | EventDate::Approximate(nd)
@@ -1558,8 +1557,6 @@ pub fn summary_report(db: &Database) -> KinforgeResult<String> {
 /// "Likely alive" = born on or before the census year AND (no death event, OR
 /// death year >= census year).
 pub fn census_report(db: &Database) -> KinforgeResult<String> {
-    use chrono::Datelike;
-
     const CENSUS_YEARS: &[i32] = &[
         1790, 1800, 1810, 1820, 1830, 1840, 1850, 1860, 1870, 1880, 1890, 1900, 1910, 1920, 1930,
         1940,
@@ -1659,8 +1656,6 @@ pub fn census_report(db: &Database) -> KinforgeResult<String> {
 
 /// Annual birthday reference: all people with known birth month+day, sorted by month then day.
 pub fn birthdays_report(db: &Database) -> KinforgeResult<String> {
-    use chrono::Datelike;
-
     let people = db.list_people()?;
     let mut entries: Vec<(u32, u32, i32, String, Option<String>)> = Vec::new();
     // (month, day, birth_year, display_name, place_name)
@@ -1820,7 +1815,6 @@ pub fn missing_data_report(db: &Database) -> KinforgeResult<String> {
 
 /// Surname frequency analysis with decade ranges of birth years.
 pub fn surnames_report(db: &Database) -> KinforgeResult<String> {
-    use chrono::Datelike;
     use std::collections::HashMap;
 
     let people = db.list_people()?;
@@ -2062,10 +2056,12 @@ pub fn completeness_report(db: &Database) -> KinforgeResult<String> {
 /// month/day in the current or next calendar year, then filters to those
 /// within the requested window.  Results are sorted by days-until ascending.
 pub fn anniversary_report(db: &Database, days: u32) -> KinforgeResult<String> {
-    use chrono::{Datelike, Local};
+    use kinforge_core::calendar::local_today;
 
-    let today = Local::now().date_naive();
-    let window_end = today + chrono::Duration::days(days as i64);
+    let today = local_today();
+    let window_end = today
+        .checked_add_days(u64::from(days))
+        .expect("date window within supported range");
 
     #[derive(Clone)]
     struct Hit {
@@ -2096,18 +2092,18 @@ pub fn anniversary_report(db: &Database, days: u32) -> KinforgeResult<String> {
 
             // Next occurrence this calendar year or next
             let this_year = today.year();
-            let candidate = NaiveDate::from_ymd_opt(this_year, month, day)
-                .unwrap_or_else(|| NaiveDate::from_ymd_opt(this_year, month, day - 1).unwrap());
+            let candidate = CivilDate::from_ymd_opt(this_year, month, day)
+                .unwrap_or_else(|| CivilDate::from_ymd_opt(this_year, month, day - 1).unwrap());
             let next_occ = if candidate >= today {
                 candidate
             } else {
-                NaiveDate::from_ymd_opt(this_year + 1, month, day).unwrap_or_else(|| {
-                    NaiveDate::from_ymd_opt(this_year + 1, month, day - 1).unwrap()
+                CivilDate::from_ymd_opt(this_year + 1, month, day).unwrap_or_else(|| {
+                    CivilDate::from_ymd_opt(this_year + 1, month, day - 1).unwrap()
                 })
             };
 
             if next_occ <= window_end {
-                let days_until = (next_occ - today).num_days();
+                let days_until = next_occ.days_since(today);
                 hits.push(Hit {
                     days_until,
                     name: person.display_name(),

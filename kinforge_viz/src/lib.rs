@@ -205,8 +205,8 @@ fn year_from_date(date: &EventDate) -> Option<String> {
         EventDate::Exact(nd)
         | EventDate::Approximate(nd)
         | EventDate::Before(nd)
-        | EventDate::After(nd) => Some(nd.format("%Y").to_string()),
-        EventDate::Between(nd, _) => Some(nd.format("%Y").to_string()),
+        | EventDate::After(nd) => Some(nd.year_string()),
+        EventDate::Between(nd, _) => Some(nd.year_string()),
         EventDate::Unknown | EventDate::Verbatim(_) => None,
     }
 }

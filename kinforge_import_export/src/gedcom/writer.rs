@@ -536,7 +536,7 @@ fn event_type_to_gedcom_tag(et: &EventType) -> &'static str {
 }
 
 fn gedcom_date_str(date: &EventDate) -> String {
-    let fmt = |d: &chrono::NaiveDate| d.format("%d %b %Y").to_string().to_uppercase();
+    let fmt = |d: &kinforge_core::calendar::CivilDate| d.short().to_uppercase();
     match date {
         EventDate::Exact(d) => fmt(d),
         EventDate::Approximate(d) => format!("ABT {}", fmt(d)),

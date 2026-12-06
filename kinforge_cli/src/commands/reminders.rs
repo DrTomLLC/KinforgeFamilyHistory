@@ -1,14 +1,16 @@
 use anyhow::Result;
-use chrono::{Datelike, Duration, Local, NaiveDate};
 use colored::Colorize;
 use kinforge_app::Application;
+use kinforge_core::calendar::{local_today, CivilDate};
 use kinforge_core::models::{EventDate, EventType};
 
 pub fn handle(days: u32, app: &Application) -> Result<()> {
-    let today = Local::now().date_naive();
-    let window_end = today + Duration::days(days as i64);
+    let today = local_today();
+    let window_end = today
+        .checked_add_days(u64::from(days))
+        .expect("date window within supported range");
 
-    let mut reminders: Vec<(i64, String, String, NaiveDate)> = Vec::new();
+    let mut reminders: Vec<(i64, String, String, CivilDate)> = Vec::new();
 
     let people = app.list_people()?;
     for person in &people {
@@ -30,7 +32,7 @@ pub fn handle(days: u32, app: &Application) -> Result<()> {
 
             // Only include if within the window [today, today+days]
             if anniversary >= today && anniversary <= window_end {
-                let days_away = (anniversary - today).num_days();
+                let days_away = anniversary.days_since(today);
                 let name = person.display_name();
                 let years = anniversary.year() - base_date.year();
                 let description = format!(
@@ -88,23 +90,23 @@ pub fn handle(days: u32, app: &Application) -> Result<()> {
 
 /// Given a historical base date, return the nearest upcoming anniversary
 /// (this calendar year if still in window, next year otherwise).
-fn anniversary_this_or_next_year(base: NaiveDate, today: NaiveDate) -> NaiveDate {
+fn anniversary_this_or_next_year(base: CivilDate, today: CivilDate) -> CivilDate {
     let this_year = today.year();
     // Try this year's anniversary; if the month/day doesn't exist (e.g. Feb 29),
     // fall back to Mar 1.
-    let this = NaiveDate::from_ymd_opt(this_year, base.month(), base.day())
-        .or_else(|| NaiveDate::from_ymd_opt(this_year, 3, 1))
+    let this = CivilDate::from_ymd_opt(this_year, base.month(), base.day())
+        .or_else(|| CivilDate::from_ymd_opt(this_year, 3, 1))
         .unwrap_or(today);
 
     if this >= today {
         this
     } else {
-        NaiveDate::from_ymd_opt(this_year + 1, base.month(), base.day())
-            .or_else(|| NaiveDate::from_ymd_opt(this_year + 1, 3, 1))
+        CivilDate::from_ymd_opt(this_year + 1, base.month(), base.day())
+            .or_else(|| CivilDate::from_ymd_opt(this_year + 1, 3, 1))
             .unwrap_or(today)
     }
 }
 
-fn format_date_short(d: NaiveDate) -> String {
-    d.format("%d %b %Y").to_string()
+fn format_date_short(d: CivilDate) -> String {
+    d.short()
 }

@@ -12,6 +12,5 @@ serde_json = { workspace = true }
 uuid = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
-chrono = { workspace = true }
 sha2 = "0.10"
 base64 = "0.22"

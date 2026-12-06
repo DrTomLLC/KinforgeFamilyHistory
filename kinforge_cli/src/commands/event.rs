@@ -78,7 +78,7 @@ fn parse_event_date(date_str: &str, qualifier: &str, date2_str: Option<&str>) ->
         })
     };
     let format = |date: &EventDate| match date {
-        EventDate::Exact(d) => d.format("%d %b %Y").to_string().to_uppercase(),
+        EventDate::Exact(d) => d.short().to_uppercase(),
         other => other.to_string(),
     };
     let first = parse(date_str)?;
@@ -105,10 +105,8 @@ fn parse_event_date(date_str: &str, qualifier: &str, date2_str: Option<&str>) ->
         other => bail!("Unknown date qualifier '{}'", other),
     };
     match first {
-        EventDate::Exact(date) => {
-            EventDate::from_parts(kind, Some(&date.format("%Y-%m-%d").to_string()), None)
-                .ok_or_else(|| anyhow::anyhow!("Could not represent date"))
-        }
+        EventDate::Exact(date) => EventDate::from_parts(kind, Some(&date.iso()), None)
+            .ok_or_else(|| anyhow::anyhow!("Could not represent date")),
         EventDate::Verbatim(value) => Ok(EventDate::Verbatim(format!("{prefix} {value}"))),
         _ => unreachable!("Calendar input returns only exact or partial dates"),
     }

@@ -308,8 +308,6 @@ pub struct TuiState {
 
 impl TuiState {
     pub fn new(app: &Application) -> anyhow::Result<Self> {
-        use chrono::Datelike;
-
         // Load people with birth years
         let raw_people = app.list_people()?;
         let mut people = Vec::with_capacity(raw_people.len());
@@ -520,7 +518,6 @@ impl TuiState {
 
     /// Reload the people list from the DB and recompute the filter.
     pub fn reload_people(&mut self, app: &Application) {
-        use chrono::Datelike;
         let raw_people = app.list_people().unwrap_or_default();
         self.people.clear();
         for p in raw_people {
