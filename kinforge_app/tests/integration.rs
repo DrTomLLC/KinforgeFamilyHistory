@@ -739,7 +739,7 @@ fn event_query_year_range() {
     let results = EventQuery::new()
         .from_year(1850)
         .to_year(1880)
-        .run(&a.database())
+        .run(a.database())
         .unwrap();
     // Only the 1870 death event should be in 1850–1880
     assert_eq!(results.len(), 1);
@@ -768,7 +768,7 @@ fn sources_report_renders() {
     .unwrap();
     let _ = s2; // deliberately uncited
 
-    let report = sources_report(&a.database()).unwrap();
+    let report = sources_report(a.database()).unwrap();
     assert!(report.contains("Used Source"));
     assert!(report.contains("Orphan Source"));
     assert!(report.contains("1 citation") || report.contains("1")); // cited count
@@ -887,7 +887,7 @@ fn narrative_report_renders() {
         None,
     ).unwrap();
 
-    let report = narrative_report(&a.database(), &p.id).unwrap();
+    let report = narrative_report(a.database(), &p.id).unwrap();
     assert!(report.contains("Thomas Edison"));
     assert!(report.contains("born") || report.contains("Birth"));
     assert!(report.contains("died") || report.contains("Death"));
@@ -1014,7 +1014,7 @@ fn html_export_renders() {
     )
     .unwrap();
 
-    let html = html_export(&a.database()).unwrap();
+    let html = html_export(a.database()).unwrap();
     assert!(html.contains("<!DOCTYPE html>"));
     assert!(html.contains("Thomas Hardy"));
     assert!(html.contains("1840"));
@@ -1244,7 +1244,7 @@ fn places_report_renders_with_event_counts() {
         Some("Mvezo, Eastern Cape"),
         None,
     ).unwrap();
-    let report = places_report(&a.database()).unwrap();
+    let report = places_report(a.database()).unwrap();
     assert!(report.contains("Mvezo, Eastern Cape"));
     assert!(report.contains("1 event"));
     // Johannesburg has 0 events
@@ -1806,7 +1806,7 @@ fn surnames_report_counts_and_sorts_by_frequency() {
 
 #[test]
 fn add_citation_links_source_to_event() {
-    use kinforge_core::models::{ConfidenceLevel, SourceId};
+    use kinforge_core::models::ConfidenceLevel;
     let a = app();
     let p = a.add_person(Some("Isaac"), Some("Newton"), Sex::Male, None).unwrap();
     let evt = a.add_event(p.id.clone(), EventType::Birth, None, None, None).unwrap();
@@ -1953,7 +1953,6 @@ fn anniversary_report_shows_years_since_for_birth() {
 
 #[test]
 fn plugin_registry_fires_event_on_add_person() {
-    use kinforge_plugin_api::plugins::EventCounterPlugin;
     use kinforge_plugin_api::KinforgePlugin;
     use std::sync::{Arc, Mutex};
 
@@ -1982,7 +1981,6 @@ fn plugin_registry_fires_event_on_add_person() {
 
 #[test]
 fn plugin_event_counter_counts_correctly() {
-    use kinforge_plugin_api::plugins::EventCounterPlugin;
     use kinforge_plugin_api::KinforgePlugin;
     use std::sync::{Arc, Mutex};
 

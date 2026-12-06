@@ -117,7 +117,7 @@ pub fn handle(cmd: CitationCommands, app: &Application) -> Result<()> {
                         src_title.bold(),
                         "|".bright_black(),
                         c.page.as_deref().unwrap_or("no page").bright_black(),
-                        format!("conf: {}", fmt_confidence(&c.confidence))
+                        format_args!("conf: {}", fmt_confidence(&c.confidence))
                     );
                 }
             }

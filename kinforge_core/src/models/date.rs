@@ -143,7 +143,7 @@ fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
         let year = parse_year(text)?;
         return Some((NaiveDate::from_ymd_opt(year,1,1)?,NaiveDate::from_ymd_opt(year,12,31)?));
     }
-    let canonical = match EventDate::parse_calendar_input(&text) {
+    let canonical = match EventDate::parse_calendar_input(text) {
         Some(EventDate::Verbatim(v)) => v,
         _ => text.to_owned(),
     };

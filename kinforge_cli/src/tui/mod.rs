@@ -13,21 +13,25 @@ use kinforge_core::models::{EventDate, EventType, RelationshipType, TaskPriority
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{io, time::Duration};
 
+// Install the guard immediately after raw mode is enabled, so errors during
+// alternate-screen entry or Terminal::new cannot leave the user's terminal
+// in raw mode. Also restores the terminal on unwinding.
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+    }
+}
+
 pub fn handle(app: &Application) -> Result<()> {
     enable_raw_mode()?;
+    let _restore = TerminalGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-
-    let result = run(&mut terminal, app);
-
-    // Always restore terminal even on error
-    let _ = disable_raw_mode();
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
-    let _ = terminal.show_cursor();
-
-    result
+    run(&mut terminal, app)
 }
 
 fn run(
@@ -402,4 +406,45 @@ fn build_source_citation_rows(
             (event_label, page_str)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode,KeyEvent,KeyEventKind,KeyModifiers};
+    use kinforge_core::models::Sex;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn upgraded_terminal_backend_renders_and_navigates_all_tabs() {
+        let app=Application::open_in_memory().unwrap();
+        app.add_person(Some("Synthetic"),Some("Ancestor"),Sex::Unknown,None).unwrap();
+        app.add_source("Synthetic Register",None,None,None,None,None).unwrap();
+        let mut state=state::TuiState::new(&app).unwrap();
+        let mut terminal=Terminal::new(TestBackend::new(120,40)).unwrap();
+        let render=|terminal:&mut Terminal<TestBackend>,state:&state::TuiState| {
+            terminal.draw(|frame|ui::draw(frame,state)).unwrap();
+            terminal.backend().buffer().content().iter().map(|cell|cell.symbol()).collect::<String>()
+        };
+        let text=render(&mut terminal,&state);
+        assert!(text.contains("Kinforge Family History"));
+        assert!(text.contains("Synthetic Ancestor"));
+        let key=|code|KeyEvent::new(code,KeyModifiers::NONE);
+        let next=|state:&mut state::TuiState|events::handle_key(state,key(KeyCode::Tab));
+        next(&mut state);
+        assert!(state.active_tab==state::Tab::Tasks);
+        assert!(render(&mut terminal,&state).contains("Tasks"));
+        next(&mut state);
+        assert!(state.active_tab==state::Tab::Sources);
+        assert!(render(&mut terminal,&state).contains("Synthetic Register"));
+        next(&mut state);
+        assert!(state.active_tab==state::Tab::Stats);
+        assert!(render(&mut terminal,&state).contains("People"));
+        let release=KeyEvent::new_with_kind(KeyCode::Tab,KeyModifiers::NONE,KeyEventKind::Release);
+        assert!(matches!(events::handle_key(&mut state,release),events::Action::None));
+        assert!(state.active_tab==state::Tab::Stats);
+        next(&mut state);
+        assert!(state.active_tab==state::Tab::People);
+        assert!(matches!(events::handle_key(&mut state,key(KeyCode::Char('q'))),events::Action::Quit));
+    }
 }

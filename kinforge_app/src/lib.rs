@@ -1493,7 +1493,7 @@ fn create_backup(config: &Config, db: Option<&Database>, independent:bool) -> Ki
             let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(secondary.join(".backup.lock"))?;
             lock.try_lock().map_err(|e|KinforgeError::Storage(format!("Secondary backup busy: {e}")))?;
             let destination=secondary.join(primary.file_name().ok_or_else(||KinforgeError::Storage("Snapshot filename missing".into()))?);
-            kinforge_storage::backup::restore_to_new_file(&primary,&destination)?;
+            kinforge_storage::backup::restore_to_new_file(primary,&destination)?;
             let mut retained=1usize;
             for entry in scan_backup_dir(&secondary)? {
                 if entry.path==destination {continue;}

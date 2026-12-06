@@ -1363,8 +1363,7 @@ fn draw_stats(frame: &mut Frame, state: &TuiState, area: Rect) {
                     ),
                 ]));
             }
-            if s.events > 0 {
-                let pct = s.citations * 100 / s.events;
+            if let Some(pct) = (s.citations as u128 * 100).checked_div(s.events as u128) {
                 lines.push(Line::from(vec![
                     Span::styled(
                         format!("    {:<18}", "Citation coverage"),

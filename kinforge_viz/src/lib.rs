@@ -110,7 +110,7 @@ pub fn ascii_family_tree(
 /// Recursive tree node renderer.
 ///
 /// * `prefix`  — the continuation-line prefix accumulated from parent levels
-///               (e.g. `"│   │   "`)
+///   (e.g. `"│   │   "`)
 /// * `is_last` — whether this node is the last sibling at its level
 fn render_node(
     db: &Database,

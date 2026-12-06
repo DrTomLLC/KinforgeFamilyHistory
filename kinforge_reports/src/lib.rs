@@ -986,13 +986,13 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
             .iter()
             .find(|e| e.event_type == EventType::Birth)
             .and_then(|e| e.date.as_ref())
-            .and_then(|d| year_from_date(d))
+            .and_then(year_from_date)
             .unwrap_or_default();
         let death_yr = events
             .iter()
             .find(|e| e.event_type == EventType::Death)
             .and_then(|e| e.date.as_ref())
-            .and_then(|d| year_from_date(d))
+            .and_then(year_from_date)
             .unwrap_or_default();
 
         out.push_str(&format!(
@@ -1019,9 +1019,9 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
         let relationships = db.list_relationships_for_person(&p.id).unwrap_or_default();
 
         let birth_yr = events.iter().find(|e| e.event_type == EventType::Birth)
-            .and_then(|e| e.date.as_ref()).and_then(|d| year_from_date(d));
+            .and_then(|e| e.date.as_ref()).and_then(year_from_date);
         let death_yr = events.iter().find(|e| e.event_type == EventType::Death)
-            .and_then(|e| e.date.as_ref()).and_then(|d| year_from_date(d));
+            .and_then(|e| e.date.as_ref()).and_then(year_from_date);
 
         let life_dates = match (birth_yr, death_yr) {
             (Some(b), Some(d)) => format!("{} – {}", b, d),
@@ -1259,7 +1259,7 @@ pub fn global_timeline_report(db: &Database, limit: usize) -> KinforgeResult<Str
             e.event_type.to_string().bright_cyan(),
             date_str,
             person_name.bold(),
-            "".to_string(),
+            "",
             place_str
         ));
     }
@@ -1319,8 +1319,7 @@ pub fn summary_report(db: &Database) -> KinforgeResult<String> {
             format!("{:.1}", avg).bold()
         ));
     }
-    if stats.events > 0 {
-        let pct = stats.citations * 100 / stats.events;
+    if let Some(pct) = (stats.citations as u128 * 100).checked_div(stats.events as u128) {
         out.push_str(&format!(
             "  {:<22} {}\n",
             "Citation coverage".cyan(),

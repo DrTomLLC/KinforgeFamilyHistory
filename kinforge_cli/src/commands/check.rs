@@ -35,7 +35,7 @@ pub fn handle(app: &Application) -> Result<()> {
 
     println!(
         "\n{}",
-        format!("  Run 'kinforge report stats' to see database totals.").bright_black()
+        "  Run 'kinforge report stats' to see database totals.".to_string().bright_black()
     );
 
     Ok(())

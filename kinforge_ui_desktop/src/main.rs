@@ -245,7 +245,7 @@ enum BackupWork {
     Ordinary(BackupRequest),
     Copy {source:PathBuf,destination:PathBuf},
     Restore {source:PathBuf,destination:PathBuf},
-    Settings(backup_settings::SaveRequest),
+    Settings(Box<backup_settings::SaveRequest>),
 }
 enum BackupOutcome {
     Ordinary(BackupReceipt),
@@ -256,7 +256,7 @@ enum BackupOutcome {
 impl BackupWork {
     fn execute(self)->Result<BackupOutcome,String>{
         match self {
-            Self::Settings(request)=>request.execute().map(BackupOutcome::Settings).map_err(|e|e.to_string()),
+            Self::Settings(request)=>(*request).execute().map(BackupOutcome::Settings).map_err(|e|e.to_string()),
             Self::Ordinary(request)=>request.execute().map(BackupOutcome::Ordinary).map_err(|e|e.to_string()),
             Self::Copy{source,destination}=>Application::restore_backup_to(&source,&destination)
                 .map(|_|BackupOutcome::Copy(destination)).map_err(|e|e.to_string()),
@@ -1002,13 +1002,12 @@ impl KinforgeApp {
                     // Events
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("Events ({})", self.person_events.len())).strong());
-                        if ui.small_button("➕ Add").clicked() {
-                            if !self.show_add_event {
+                        if ui.small_button("➕ Add").clicked()
+                            && !self.show_add_event {
                                 self.event_owner = Some(pid.clone());
                                 self.show_add_event = true;
                                 self.event_form = EventForm::default();
                             }
-                        }
                     });
                     egui::Grid::new("events_grid")
                         .num_columns(5)
@@ -1065,8 +1064,8 @@ impl KinforgeApp {
                     // Relationships
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("Relationships ({})", self.person_relationships.len())).strong());
-                        if ui.small_button("➕ Add").clicked() {
-                            if !self.show_add_relationship {
+                        if ui.small_button("➕ Add").clicked()
+                            && !self.show_add_relationship {
                                 self.relationship_owner = Some(pid.clone());
                                 self.rel_person2_id_str.clear();
                                 self.rel_notes.clear();
@@ -1074,7 +1073,6 @@ impl KinforgeApp {
                                 self.rel_reverse=false;
                                 self.show_add_relationship = true;
                             }
-                        }
                     });
                     egui::Grid::new("rels_grid")
                         .num_columns(3)

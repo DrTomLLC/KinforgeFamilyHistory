@@ -142,12 +142,7 @@ impl EventQuery {
                     }
                 }
                 // Year range filter
-                if self.from_year.is_some() || self.to_year.is_some() {
-                    if !e.date.as_ref().is_some_and(|date| date.overlaps_years(self.from_year,self.to_year)) {
-                        return false;
-                    }
-                }
-                true
+                (self.from_year.is_none() && self.to_year.is_none()) || e.date.as_ref().is_some_and(|date| date.overlaps_years(self.from_year,self.to_year))
             })
             .collect();
 

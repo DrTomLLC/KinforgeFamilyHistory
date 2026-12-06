@@ -100,21 +100,6 @@ fn parse_event_date(date_str: &str, qualifier: &str, date2_str: Option<&str>) ->
     }
 }
 
-#[cfg(test)]
-mod precision_tests {
-    use super::*;
-
-    #[test]
-    fn cli_partial_and_original_dates_are_not_fabricated() {
-        assert_eq!(parse_event_date("1837", "exact", None).unwrap(), EventDate::Verbatim("1837".into()));
-        assert_eq!(parse_event_date("1837-12", "approximate", None).unwrap(), EventDate::Verbatim("ABT DEC 1837".into()));
-        assert_eq!(parse_event_date("1836", "between", Some("1838")).unwrap(), EventDate::Verbatim("BET 1836 AND 1838".into()));
-        assert_eq!(parse_event_date("@#DJULIAN@ 10 DEC 1837", "verbatim", None).unwrap(), EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into()));
-        assert!(parse_event_date("1837-02-30", "exact", None).is_err());
-        assert!(parse_event_date("1837-12-11", "between", Some("1837-12-10")).is_err());
-    }
-}
-
 pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {
     match cmd {
         EventCommands::Add {
@@ -210,7 +195,7 @@ pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {
                         src_title.bold(),
                         "|".bright_black(),
                         c.page.as_deref().unwrap_or("no page").bright_black(),
-                        format!("conf: {}", conf)
+                        format_args!("conf: {}", conf)
                     );
                 }
             }
@@ -272,5 +257,20 @@ fn format_confidence(conf: &kinforge_core::models::ConfidenceLevel) -> String {
         ConfidenceLevel::Secondary => s.yellow().to_string(),
         ConfidenceLevel::Questionable => s.red().to_string(),
         ConfidenceLevel::Unreliable => s.bright_red().bold().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+
+    #[test]
+    fn cli_partial_and_original_dates_are_not_fabricated() {
+        assert_eq!(parse_event_date("1837", "exact", None).unwrap(), EventDate::Verbatim("1837".into()));
+        assert_eq!(parse_event_date("1837-12", "approximate", None).unwrap(), EventDate::Verbatim("ABT DEC 1837".into()));
+        assert_eq!(parse_event_date("1836", "between", Some("1838")).unwrap(), EventDate::Verbatim("BET 1836 AND 1838".into()));
+        assert_eq!(parse_event_date("@#DJULIAN@ 10 DEC 1837", "verbatim", None).unwrap(), EventDate::Verbatim("@#DJULIAN@ 10 DEC 1837".into()));
+        assert!(parse_event_date("1837-02-30", "exact", None).is_err());
+        assert!(parse_event_date("1837-12-11", "between", Some("1837-12-10")).is_err());
     }
 }

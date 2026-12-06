@@ -181,12 +181,12 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
                             (p, year)
                         })
                         .collect();
-                    with_years.sort_by(|a, b| a.1.cmp(&b.1));
+                    with_years.sort_by_key(|a| a.1);
                     people = with_years.into_iter().map(|(p, _)| p).collect();
                 }
                 _ => {
                     // Default: sort by display name
-                    people.sort_by(|a, b| a.display_name().cmp(&b.display_name()));
+                    people.sort_by_key(|a| a.display_name());
                 }
             }
             if people.is_empty() {
@@ -507,14 +507,13 @@ pub fn handle(cmd: PersonCommands, app: &Application) -> Result<()> {
                 Some(path) => {
                     let hops = path.steps.len().saturating_sub(1);
                     println!(
-                        "{} {} {} {} {} {}\n",
+                        "{} {} {} {} {} \n",
                         "Path:".bold().bright_cyan(),
                         from_name.bold(),
                         "\u{2192}".bright_black(),
                         to_name.bold(),
                         format!("({} hop{})", hops, if hops == 1 { "" } else { "s" })
-                            .bright_black(),
-                        ""
+                            .bright_black()
                     );
                     for line in path.describe() {
                         println!("  {}", line);

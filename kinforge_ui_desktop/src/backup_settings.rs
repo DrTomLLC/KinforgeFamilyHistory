@@ -86,7 +86,7 @@ impl KinforgeApp{
         if save{
             if self.backup_job.is_some(){e.error=Some("Wait for the active backup to finish.".into());}
             else{match e.request(&app.config){
-                Ok(request)=>match self.start_backup_job(BackupWork::Settings(request)){
+                Ok(request)=>match self.start_backup_job(BackupWork::Settings(Box::new(request))){
                     Ok(())=>{self.settings_saving=true;e.error=None;ctx.request_repaint();}
                     Err(err)=>e.error=Some(err),
                 },

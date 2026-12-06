@@ -244,7 +244,7 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::Markdown { output } => {
             let mut people = app.list_people()?;
-            people.sort_by(|a, b| a.display_name().cmp(&b.display_name()));
+            people.sort_by_key(|a| a.display_name());
             let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&output)?;
             let mut w = BufWriter::new(file);
 

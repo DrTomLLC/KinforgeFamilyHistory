@@ -241,7 +241,7 @@ fn print_task(t: &kinforge_core::models::Task, app: &Application) {
     );
     println!("  {} {}", "ID:".cyan(), t.id.as_str().bright_black());
     println!("  {} {}", "Status:".cyan(), t.status.to_string().yellow());
-    println!("  {} {}", "Priority:".cyan(), t.priority.to_string());
+    println!("  {} {}", "Priority:".cyan(), t.priority);
     if let Some(ref pid) = t.person_id {
         let name = app
             .get_person(pid)
