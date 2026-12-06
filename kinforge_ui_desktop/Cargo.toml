@@ -18,3 +18,6 @@ kinforge_import_export = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { workspace = true, features = ["x11", "wayland"] }
