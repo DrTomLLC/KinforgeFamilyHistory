@@ -614,6 +614,12 @@ impl KinforgeApp {
 
 impl eframe::App for KinforgeApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render(root);
+    }
+}
+
+impl KinforgeApp {
+    fn render(&mut self, root: &mut egui::Ui) {
         let context = root.ctx().clone();
         let ctx = &context;
         // Show DB opener screen if no database is open
@@ -671,19 +677,27 @@ impl eframe::App for KinforgeApp {
         // Tab bar
         egui::Panel::top("tabs").show_inside(root, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.current_tab, Tab::People, "👥  People");
-                ui.selectable_value(&mut self.current_tab, Tab::Sources, "📚  Sources");
-                ui.selectable_value(&mut self.current_tab, Tab::Media, "Media");
-                ui.selectable_value(&mut self.current_tab, Tab::Places, "Places");
-                ui.selectable_value(&mut self.current_tab, Tab::Tasks, "Research tasks");
-                ui.selectable_value(&mut self.current_tab, Tab::Evidence, "Evidence");
-                ui.selectable_value(&mut self.current_tab, Tab::Reports, "📊  Reports");
-                ui.selectable_value(
-                    &mut self.current_tab,
-                    Tab::ImportExport,
-                    "📂  Import / Export",
-                );
-                ui.selectable_value(&mut self.current_tab, Tab::Settings, "⚙  Settings");
+                for (tab, label) in [
+                    (Tab::People, "👥  People"),
+                    (Tab::Sources, "📚  Sources"),
+                    (Tab::Media, "Media"),
+                    (Tab::Places, "Places"),
+                    (Tab::Tasks, "Research tasks"),
+                    (Tab::Evidence, "Evidence"),
+                    (Tab::Reports, "📊  Reports"),
+                    (Tab::ImportExport, "📂  Import / Export"),
+                    (Tab::Settings, "⚙  Settings"),
+                ] {
+                    let response = ui.selectable_value(&mut self.current_tab, tab, label);
+                    #[cfg(test)]
+                    ACTION_RECTS.with(|rects| {
+                        rects
+                            .borrow_mut()
+                            .insert(format!("tab:{tab:?}"), response.rect);
+                    });
+                    #[cfg(not(test))]
+                    let _ = response;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.status_msg.is_empty() {
                         ui.label(
@@ -1126,8 +1140,8 @@ impl KinforgeApp {
                         });
                     edit_optional(ui, "Research notes", &mut draft.notes, true);
                     ui.horizontal(|ui| {
-                        save = ui.button("Save changes").clicked();
-                        cancel = ui.button("Cancel").clicked();
+                        save = tracked_action(ui, "Save changes").clicked();
+                        cancel = tracked_action(ui, "Cancel").clicked();
                     });
                 });
             if save {
@@ -1204,8 +1218,8 @@ impl KinforgeApp {
                     );
                     edit_optional(ui, "Notes", &mut edit.draft.notes, true);
                     ui.horizontal(|ui| {
-                        save = ui.button("Save changes").clicked();
-                        cancel = ui.button("Cancel").clicked();
+                        save = tracked_action(ui, "Save changes").clicked();
+                        cancel = tracked_action(ui, "Cancel").clicked();
                     });
                 });
             if save {
@@ -1248,7 +1262,7 @@ impl KinforgeApp {
                     );
                 });
                 ui.add_space(4.0);
-                if ui.button("➕  Add Person").clicked() {
+                if tracked_action(ui, "➕  Add Person").clicked() {
                     self.show_add_person = true;
                     self.person_form = PersonForm::default();
                 }
@@ -1295,6 +1309,11 @@ impl KinforgeApp {
                                 egui::Color32::LIGHT_GRAY
                             });
                             let resp = ui.selectable_label(selected, label);
+                            #[cfg(test)]
+                            ACTION_RECTS.with(|r| {
+                                r.borrow_mut()
+                                    .insert(format!("person:{}", person.id), resp.rect)
+                            });
                             if resp.clicked() {
                                 self.confirm_delete_person = None;
                                 self.selected_person_id = Some(person.id.clone());
@@ -1315,7 +1334,7 @@ impl KinforgeApp {
                 if let Some(person) = person_opt {
                     ui.horizontal(|ui| {
                         ui.heading(person.display_name());
-                        if ui.button("Edit person").clicked() && self.edit_person.is_none() {
+                        if tracked_action(ui, "Edit person").clicked() && self.edit_person.is_none() {
                             self.edit_person = Some((person.clone(), person.clone()));
                         }
                         if ui.button("Review duplicate merge").clicked() && self.merge_dialog.is_none(){self.merge_dialog=Some(person_merge::Dialog::new(pid.clone()));}
@@ -1359,7 +1378,7 @@ impl KinforgeApp {
                     // Events
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("Events ({})", self.person_events.len())).strong());
-                        if ui.small_button("➕ Add").clicked()
+                        if tracked_control(ui.small_button("➕ Add"), "event:add").clicked()
                             && !self.show_add_event {
                                 self.event_owner = Some(pid.clone());
                                 self.show_add_event = true;
@@ -1467,19 +1486,17 @@ impl KinforgeApp {
 
                     ui.add_space(12.0);
                     ui.separator();
-                    if ui
-                        .button(egui::RichText::new("🗑  Delete Person").color(egui::Color32::RED))
-                        .clicked()
+                    if tracked_control(ui.button(egui::RichText::new("🗑  Delete Person").color(egui::Color32::RED)), "person:delete").clicked()
                     {
                         self.confirm_delete_person = Some(pid.clone());
                     }
                     if self.confirm_delete_person.as_ref() == Some(pid) {
                         ui.label("Delete this person, their events, citations and relationships? A recovery snapshot is required.");
                         ui.horizontal(|ui| {
-                            if ui.button("Cancel").clicked() {
+                            if tracked_control(ui.button("Cancel"), "person:cancel-delete").clicked() {
                                 self.confirm_delete_person = None;
                             }
-                            if ui.button("Confirm deletion").clicked() {
+                            if tracked_action(ui, "Confirm deletion").clicked() {
                                 self.confirm_delete_person = None;
                                 if let Some(app) = &self.app {
                                     match app.delete_person(pid) {
@@ -1524,16 +1541,28 @@ impl KinforgeApp {
                         .spacing([8.0, 6.0])
                         .show(ui, |ui| {
                             ui.label("Given name:");
-                            ui.text_edit_singleline(&mut self.person_form.given);
+                            tracked_control(
+                                ui.text_edit_singleline(&mut self.person_form.given),
+                                "person:given",
+                            );
                             ui.end_row();
                             ui.label("Surname:");
-                            ui.text_edit_singleline(&mut self.person_form.surname);
+                            tracked_control(
+                                ui.text_edit_singleline(&mut self.person_form.surname),
+                                "person:surname",
+                            );
                             ui.end_row();
                             ui.label("Sex:");
-                            ui.text_edit_singleline(&mut self.person_form.sex);
+                            tracked_control(
+                                ui.text_edit_singleline(&mut self.person_form.sex),
+                                "person:sex",
+                            );
                             ui.end_row();
                             ui.label("Notes:");
-                            ui.text_edit_multiline(&mut self.person_form.notes);
+                            tracked_control(
+                                ui.text_edit_multiline(&mut self.person_form.notes),
+                                "person:notes",
+                            );
                             ui.end_row();
                         });
                     ui.label(
@@ -1542,7 +1571,7 @@ impl KinforgeApp {
                             .color(egui::Color32::GRAY),
                     );
                     ui.add_space(4.0);
-                    if ui.button("Save").clicked() {
+                    if tracked_control(ui.button("Save"), "person:save").clicked() {
                         let sex: Sex = match self.person_form.sex.trim().parse() {
                             Ok(value) => value,
                             Err(error) => {
@@ -1588,10 +1617,16 @@ impl KinforgeApp {
                             .spacing([8.0, 6.0])
                             .show(ui, |ui| {
                                 ui.label("Type:");
-                                ui.text_edit_singleline(&mut self.event_form.event_type);
+                                tracked_control(
+                                    ui.text_edit_singleline(&mut self.event_form.event_type),
+                                    "event:type",
+                                );
                                 ui.end_row();
                                 ui.label("Date:");
-                                ui.text_edit_singleline(&mut self.event_form.date_str);
+                                tracked_control(
+                                    ui.text_edit_singleline(&mut self.event_form.date_str),
+                                    "event:date",
+                                );
                                 ui.end_row();
                                 ui.label("Existing place:");
                                 if let Some(app) = &self.app {
@@ -1633,7 +1668,10 @@ impl KinforgeApp {
                                 );
                                 ui.end_row();
                                 ui.label("Notes:");
-                                ui.text_edit_multiline(&mut self.event_form.notes);
+                                tracked_control(
+                                    ui.text_edit_multiline(&mut self.event_form.notes),
+                                    "event:notes",
+                                );
                                 ui.end_row();
                             });
                         ui.label(
@@ -1645,7 +1683,7 @@ impl KinforgeApp {
                             .color(egui::Color32::GRAY),
                         );
                         ui.add_space(4.0);
-                        if ui.button("Save").clicked() {
+                        if tracked_control(ui.button("Save"), "event:save").clicked() {
                             let et = parse_event_type(&self.event_form.event_type);
                             let date = parse_date(&self.event_form.date_str);
                             let place = opt_str(&self.event_form.new_place);
@@ -2918,13 +2956,16 @@ thread_local! {
     static ACTION_RECTS:std::cell::RefCell<std::collections::HashMap<String,egui::Rect>>=
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
-fn tracked_action(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let response = ui.button(label);
+fn tracked_control(response: egui::Response, _key: &str) -> egui::Response {
     #[cfg(test)]
     ACTION_RECTS.with(|rects| {
-        rects.borrow_mut().insert(label.to_owned(), response.rect);
+        rects.borrow_mut().insert(_key.to_owned(), response.rect);
     });
     response
+}
+
+fn tracked_action(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    tracked_control(ui.button(label), label)
 }
 
 fn relationship_label(rel: &Relationship, person: &PersonId) -> String {
@@ -2975,11 +3016,14 @@ fn relationship_label(rel: &Relationship, person: &PersonId) -> String {
 fn edit_optional(ui: &mut egui::Ui, label: &str, value: &mut Option<String>, multiline: bool) {
     ui.label(label);
     let mut text = value.clone().unwrap_or_default();
-    let response = if multiline {
-        ui.text_edit_multiline(&mut text)
-    } else {
-        ui.text_edit_singleline(&mut text)
-    };
+    let response = tracked_control(
+        if multiline {
+            ui.text_edit_multiline(&mut text)
+        } else {
+            ui.text_edit_singleline(&mut text)
+        },
+        label,
+    );
     if response.changed() {
         *value = if text.is_empty() { None } else { Some(text) };
     }
@@ -3741,5 +3785,214 @@ mod gedcom_pointer_tests {
             ui.ie_status
         );
         assert_eq!(std::fs::read(&output).unwrap(), original);
+    }
+}
+
+#[cfg(test)]
+mod full_window_acceptance {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut KinforgeApp,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) {
+        ACTION_RECTS.with(|r| r.borrow_mut().clear());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |root| app.render(root));
+        assert!(!output.shapes.is_empty(), "full window did not render");
+    }
+    fn click(ctx: &egui::Context, app: &mut KinforgeApp, size: egui::Vec2, label: &str) {
+        for _ in 0..3 {
+            frame(ctx, app, size, vec![]);
+        }
+        let pos = ACTION_RECTS.with(|r| {
+            r.borrow()
+                .get(label)
+                .expect("visible full-window control")
+                .center()
+        });
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(pos),
+            "control outside viewport: {label}"
+        );
+        frame(ctx, app, size, vec![egui::Event::PointerMoved(pos)]);
+        frame(
+            ctx,
+            app,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(
+            ctx,
+            app,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+
+    #[test]
+    fn complete_window_tab_navigation_at_default_and_minimum_sizes() {
+        for size in [egui::vec2(1200., 800.), egui::vec2(900., 600.)] {
+            let mut ui = KinforgeApp::new();
+            let app = Application::open_in_memory().unwrap();
+            app.add_person(Some("Synthetic"), Some("Ancestor"), Sex::Unknown, None)
+                .unwrap();
+            ui.app = Some(app);
+            ui.refresh_people();
+            ui.refresh_sources();
+            let ctx = egui::Context::default();
+            for tab in [
+                Tab::Sources,
+                Tab::Media,
+                Tab::Places,
+                Tab::Tasks,
+                Tab::Evidence,
+                Tab::Reports,
+                Tab::ImportExport,
+                Tab::Settings,
+                Tab::People,
+            ] {
+                click(&ctx, &mut ui, size, &format!("tab:{tab:?}"));
+                assert_eq!(ui.current_tab, tab, "tab failed at {size:?}");
+                assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn full_window_person_event_edit_delete_and_recovery() {
+        let dir = std::env::temp_dir().join(format!("kf-ui-full-window-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let cfg = Config {
+            database_path: dir.join("synthetic.db"),
+            backup_on_open: false,
+            backup_on_close: false,
+            automatic_backup_minutes: 0,
+            secondary_backup_dir: Some(dir.join("secondary")),
+            ..Default::default()
+        };
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(Application::open_desktop(cfg.clone()).unwrap());
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200., 800.);
+        fn enter(
+            ctx: &egui::Context,
+            ui: &mut KinforgeApp,
+            size: egui::Vec2,
+            label: &str,
+            value: &str,
+        ) {
+            click(ctx, ui, size, label);
+            frame(ctx, ui, size, vec![egui::Event::Text(value.into())]);
+        }
+        click(&ctx, &mut ui, size, "➕  Add Person");
+        assert!(ui.show_add_person);
+        enter(&ctx, &mut ui, size, "person:given", "Synthetic");
+        enter(&ctx, &mut ui, size, "person:surname", "Acceptance");
+        enter(&ctx, &mut ui, size, "person:sex", "Unknown");
+        enter(&ctx, &mut ui, size, "person:notes", "Original evidence");
+        click(&ctx, &mut ui, size, "person:save");
+        assert!(!ui.show_add_person, "{}", ui.status_msg);
+        let people = ui.app.as_ref().unwrap().list_people().unwrap();
+        assert_eq!(people.len(), 1);
+        let person = people[0].clone();
+        assert_eq!(person.display_name(), "Synthetic Acceptance");
+        assert_eq!(person.notes.as_deref(), Some("Original evidence"));
+        click(&ctx, &mut ui, size, &format!("person:{}", person.id));
+        assert_eq!(ui.selected_person_id, Some(person.id.clone()));
+        click(&ctx, &mut ui, size, "event:add");
+        enter(&ctx, &mut ui, size, "event:type", "Birth");
+        enter(&ctx, &mut ui, size, "event:date", "1837-12-10");
+        enter(&ctx, &mut ui, size, "event:notes", "Synthetic register");
+        click(&ctx, &mut ui, size, "event:save");
+        assert!(!ui.show_add_event, "{}", ui.status_msg);
+        let events = ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_events_for_person(&person.id)
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, EventType::Birth);
+        assert_eq!(
+            events[0].date.as_ref().unwrap().date_str().as_deref(),
+            Some("1837-12-10")
+        );
+        assert_eq!(events[0].notes.as_deref(), Some("Synthetic register"));
+        click(&ctx, &mut ui, size, "Edit person");
+        assert!(ui.edit_person.is_some());
+        enter(&ctx, &mut ui, size, "Research notes", " appended");
+        click(&ctx, &mut ui, size, "Save changes");
+        assert!(ui.edit_person.is_none(), "{}", ui.status_msg);
+        let edited = ui.app.as_ref().unwrap().get_person(&person.id).unwrap();
+        assert!(edited.notes.as_deref().unwrap().contains("appended"));
+        assert!(edited
+            .notes
+            .as_deref()
+            .unwrap()
+            .contains("Original evidence"));
+        // Cancellation is nondestructive, then confirmation requires a verified snapshot.
+        let prior_points = ui.app.as_ref().unwrap().recovery_details().unwrap().points;
+        click(&ctx, &mut ui, size, "person:delete");
+        click(&ctx, &mut ui, size, "person:cancel-delete");
+        assert!(ui.confirm_delete_person.is_none());
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
+        click(&ctx, &mut ui, size, "person:delete");
+        click(&ctx, &mut ui, size, "Confirm deletion");
+        assert!(
+            ui.app.as_ref().unwrap().list_people().unwrap().is_empty(),
+            "{}",
+            ui.status_msg
+        );
+        let snapshots: Vec<_> = ui
+            .app
+            .as_ref()
+            .unwrap()
+            .recovery_details()
+            .unwrap()
+            .points
+            .into_iter()
+            .filter(|p| !prior_points.iter().any(|old| old.path == p.path))
+            .collect();
+        assert_eq!(snapshots.len(), 1);
+        let restored = dir.join("restored.db");
+        Application::restore_backup_to(&snapshots[0].path, &restored).unwrap();
+        drop(ui);
+        let reopened = Application::open_desktop(cfg.clone()).unwrap();
+        assert!(reopened.list_people().unwrap().is_empty());
+        drop(reopened);
+        let restored_app = Application::open_desktop(Config {
+            database_path: restored,
+            ..cfg
+        })
+        .unwrap();
+        assert_eq!(restored_app.get_person(&person.id).unwrap(), edited);
+        assert_eq!(
+            restored_app.list_events_for_person(&person.id).unwrap(),
+            events
+        );
     }
 }
