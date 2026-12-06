@@ -613,10 +613,12 @@ impl KinforgeApp {
 // ── eframe::App ───────────────────────────────────────────────────────────────
 
 impl eframe::App for KinforgeApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let context = root.ctx().clone();
+        let ctx = &context;
         // Show DB opener screen if no database is open
         if self.app.is_none() {
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(root, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(160.0);
                     ui.label(
@@ -648,11 +650,11 @@ impl eframe::App for KinforgeApp {
             return;
         }
 
-        if self.automatic_backup(ctx) {
+        if self.automatic_backup(root) {
             return;
         }
         if self.backup_job.is_some() {
-            egui::TopBottomPanel::bottom("backup_progress").show(ctx, |ui| {
+            egui::Panel::bottom("backup_progress").show_inside(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Verified backup or restore running — you may continue working.");
@@ -660,14 +662,14 @@ impl eframe::App for KinforgeApp {
             });
         }
         if let Some(error) = &self.backup_error {
-            egui::TopBottomPanel::bottom("backup_warning").show(ctx,|ui|{
+            egui::Panel::bottom("backup_warning").show_inside(root,|ui|{
                 ui.colored_label(egui::Color32::RED,error);
                 ui.label("Database changes remain saved locally. Check the reported backup or restore error and retry.");
             });
         }
 
         // Tab bar
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+        egui::Panel::top("tabs").show_inside(root, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.current_tab, Tab::People, "👥  People");
                 ui.selectable_value(&mut self.current_tab, Tab::Sources, "📚  Sources");
@@ -695,17 +697,17 @@ impl eframe::App for KinforgeApp {
         });
 
         match self.current_tab {
-            Tab::People => self.tab_people(ctx),
-            Tab::Sources => self.tab_sources(ctx),
+            Tab::People => self.tab_people(root),
+            Tab::Sources => self.tab_sources(root),
             Tab::Media => self
                 .media_library
-                .show(ctx, self.app.as_ref(), &mut self.status_msg),
-            Tab::Places => self.tab_places(ctx),
-            Tab::Tasks => self.tab_tasks(ctx),
-            Tab::Evidence => self.tab_evidence(ctx),
-            Tab::Reports => self.tab_reports(ctx),
-            Tab::ImportExport => self.tab_import_export(ctx),
-            Tab::Settings => self.tab_settings(ctx),
+                .show(root, self.app.as_ref(), &mut self.status_msg),
+            Tab::Places => self.tab_places(root),
+            Tab::Tasks => self.tab_tasks(root),
+            Tab::Evidence => self.tab_evidence(root),
+            Tab::Reports => self.tab_reports(root),
+            Tab::ImportExport => self.tab_import_export(root),
+            Tab::Settings => self.tab_settings(root),
         }
         self.evidence_windows(ctx);
         self.media_library
@@ -818,7 +820,9 @@ impl KinforgeApp {
     }
 
     /// Returns true when normal editing must be suppressed during shutdown.
-    fn automatic_backup(&mut self, ctx: &egui::Context) -> bool {
+    fn automatic_backup(&mut self, root: &mut egui::Ui) -> bool {
+        let context = root.ctx().clone();
+        let ctx = &context;
         let now = std::time::Instant::now();
         let Some(app) = &self.app else {
             return false;
@@ -884,7 +888,7 @@ impl KinforgeApp {
             ctx.request_repaint_after(self.backup_next_check.saturating_duration_since(now));
         }
         if self.closing_for_backup {
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show_inside(root, |ui| {
                 ui.heading("Closing Kinforge");
                 if self.backup_job.is_some() {
                     ui.spinner();
@@ -1226,12 +1230,14 @@ impl KinforgeApp {
         }
     }
 
-    fn tab_people(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("people_list")
+    fn tab_people(&mut self, root: &mut egui::Ui) {
+        let context = root.ctx().clone();
+        let ctx = &context;
+        egui::Panel::left("people_list")
             .resizable(true)
-            .default_width(280.0)
-            .min_width(180.0)
-            .show(ctx, |ui| {
+            .default_size(280.0)
+            .min_size(180.0)
+            .show_inside(root, |ui| {
                 ui.heading("People");
                 ui.horizontal(|ui| {
                     ui.label("🔍");
@@ -1302,7 +1308,7 @@ impl KinforgeApp {
                     });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             let selected_id = self.selected_person_id.clone();
             if let Some(pid) = &selected_id {
                 let person_opt = self.people.iter().find(|p| &p.id == pid).cloned();
@@ -1803,11 +1809,11 @@ impl KinforgeApp {
 // ── Sources tab ───────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
-    fn tab_sources(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("sources_list")
+    fn tab_sources(&mut self, root: &mut egui::Ui) {
+        egui::Panel::left("sources_list")
             .resizable(true)
-            .default_width(300.0)
-            .show(ctx, |ui| {
+            .default_size(300.0)
+            .show_inside(root, |ui| {
                 ui.heading("Sources");
                 ui.text_edit_singleline(&mut self.sources_search);
                 if ui.button("Add source").clicked() && self.source_edit.is_none() {
@@ -1831,7 +1837,7 @@ impl KinforgeApp {
                     }
                 });
             });
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let Some(id) = self.selected_source.clone() else { ui.label("Select or add a source."); return };
                 let Some(app) = &self.app else { return };
@@ -1907,8 +1913,8 @@ impl KinforgeApp {
         });
     }
 
-    fn tab_places(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn tab_places(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Historical places");
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut self.place_filter);
@@ -2029,8 +2035,8 @@ impl KinforgeApp {
         }
     }
 
-    fn tab_evidence(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx,|ui|{
+    fn tab_evidence(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root,|ui|{
             ui.heading("Competing evidence and claims");
             ui.label("Keep each source's assertion separate. An assessment never changes the family tree automatically.");
             ui.horizontal(|ui|{
@@ -2128,8 +2134,8 @@ impl KinforgeApp {
         }
     }
 
-    fn tab_tasks(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn tab_tasks(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Research tasks");
             if ui.button("Add research task").clicked() && self.task_edit.is_none() {
                 let mut task = Task::new("");
@@ -2562,11 +2568,11 @@ impl KinforgeApp {
 // ── Reports tab ───────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
-    fn tab_reports(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("reports_controls")
+    fn tab_reports(&mut self, root: &mut egui::Ui) {
+        egui::Panel::left("reports_controls")
             .resizable(false)
-            .default_width(260.0)
-            .show(ctx, |ui| {
+            .default_size(260.0)
+            .show_inside(root, |ui| {
                 ui.heading("Reports");
                 ui.add_space(4.0);
 
@@ -2643,11 +2649,11 @@ impl KinforgeApp {
                 }
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Output");
                 if !self.report_output.is_empty() && ui.button("📋  Copy").clicked() {
-                    ui.output_mut(|o| o.copied_text = self.report_output.clone());
+                    ui.ctx().copy_text(self.report_output.clone());
                     self.status_msg = "Report copied to clipboard.".to_string();
                 }
             });
@@ -2699,8 +2705,8 @@ impl KinforgeApp {
 // ── Import / Export tab ───────────────────────────────────────────────────────
 
 impl KinforgeApp {
-    fn tab_import_export(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn tab_import_export(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Import / Export");
             ui.add_space(12.0);
 
@@ -2803,8 +2809,8 @@ impl KinforgeApp {
 // ── Settings tab ──────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
-    fn tab_settings(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn tab_settings(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Settings");
             ui.add_space(8.0);
 
@@ -2874,8 +2880,8 @@ impl KinforgeApp {
                         work=Some(BackupWork::Restore{source:PathBuf::from(self.backup_source.trim()),destination:PathBuf::from(self.backup_destination.trim())});
                     }
                 });
-                if ordinary {if let Err(e)=self.queue_ordinary_backup(true){self.backup_status=e;}ctx.request_repaint();}
-                if let Some(work)=work {if let Err(e)=self.start_backup_job(work){self.backup_status=e;}ctx.request_repaint();}
+                if ordinary {if let Err(e)=self.queue_ordinary_backup(true){self.backup_status=e;}ui.ctx().request_repaint();}
+                if let Some(work)=work {if let Err(e)=self.start_backup_job(work){self.backup_status=e;}ui.ctx().request_repaint();}
                 ui.label(&self.backup_status);
 
             }
@@ -3130,11 +3136,11 @@ mod evidence_ui_tests {
             kind: MediaType::Document,
         });
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             ui.tab_sources(ctx);
             ui.evidence_windows(ctx);
         });
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             ui.tab_tasks(ctx);
             ui.evidence_windows(ctx);
         });
@@ -3189,11 +3195,11 @@ mod interactive_editor_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
-            app.evidence_windows(ctx);
-            app.relationship_windows(ctx);
-            app.claim_window(ctx);
-            app.place_window(ctx);
+        let _ = ctx.run_ui(input, |ctx| {
+            app.evidence_windows(ctx.ctx());
+            app.relationship_windows(ctx.ctx());
+            app.claim_window(ctx.ctx());
+            app.place_window(ctx.ctx());
         });
     }
     fn click(ctx: &egui::Context, app: &mut KinforgeApp, label: &str) {
@@ -3389,7 +3395,7 @@ mod background_backup_tests {
             .add_person(Some("While backup pending"), None, Sex::Unknown, None)
             .unwrap();
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             assert!(!ui.automatic_backup(ctx));
         });
         release.send(()).unwrap();
@@ -3419,7 +3425,7 @@ mod background_backup_tests {
         let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ui.close_without_backup {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
                 assert!(ui.automatic_backup(ctx));
             });
             assert!(
@@ -3448,7 +3454,7 @@ mod background_backup_tests {
         let ctx = egui::Context::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ui.backup_close_prompt {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
                 assert!(ui.automatic_backup(ctx));
             });
             assert!(std::time::Instant::now() < deadline);
@@ -3486,7 +3492,7 @@ mod background_backup_tests {
             .unwrap()
             .events
             .push(egui::ViewportEvent::Close);
-        let output = ctx.run(input, |ctx| {
+        let output = ctx.run_ui(input, |ctx| {
             assert!(ui.automatic_backup(ctx));
         });
         let commands = &output
@@ -3506,7 +3512,7 @@ mod background_backup_tests {
         assert!(ui.closing_for_backup);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !ui.backup_close_prompt {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
                 assert!(ui.automatic_backup(ctx));
             });
             assert!(std::time::Instant::now() < deadline);
@@ -3515,7 +3521,7 @@ mod background_backup_tests {
         assert!(!ui.close_without_backup);
         std::fs::remove_file(fixture.0.join("secondary")).unwrap();
         for _ in 0..4 {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
                 ui.automatic_backup(ctx);
             });
         }
@@ -3533,13 +3539,13 @@ mod background_backup_tests {
                 ],
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let _ = ctx.run_ui(input, |ctx| {
                 ui.automatic_backup(ctx);
             });
         }
         assert!(!ui.backup_close_prompt, "Retry control did not activate");
         while !ui.close_without_backup {
-            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
                 assert!(ui.automatic_backup(ctx));
             });
             assert!(std::time::Instant::now() < deadline);
@@ -3593,7 +3599,7 @@ mod background_backup_tests {
         assert_eq!(std::fs::read(&copy).unwrap(), original);
         ui.backup_on_open_pending = true;
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             assert!(!ui.automatic_backup(ctx));
         });
         assert!(ui.backup_job.is_some());
@@ -3622,7 +3628,7 @@ mod gedcom_pointer_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| app.tab_import_export(ctx));
+        let _ = ctx.run_ui(input, |ctx| app.tab_import_export(ctx));
     }
     fn click(ctx: &egui::Context, app: &mut KinforgeApp, label: &str) {
         for _ in 0..4 {

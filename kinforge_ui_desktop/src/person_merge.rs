@@ -239,7 +239,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| ui.merge_window(ctx));
+        let _ = ctx.run_ui(input, |ctx| ui.merge_window(ctx.ctx()));
     }
     fn click(ctx: &egui::Context, ui: &mut KinforgeApp, label: &str) {
         for _ in 0..4 {

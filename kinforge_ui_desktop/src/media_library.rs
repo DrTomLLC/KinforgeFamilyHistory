@@ -157,7 +157,7 @@ impl Library {
     }
     pub(super) fn show(
         &mut self,
-        ctx: &egui::Context,
+        root: &mut egui::Ui,
         app: Option<&Application>,
         status: &mut String,
     ) {
@@ -195,10 +195,10 @@ impl Library {
             .into_iter()
             .map(|o| (o.media_id.clone(), o))
             .collect();
-        egui::SidePanel::left("media_list")
+        egui::Panel::left("media_list")
             .resizable(true)
-            .default_width(310.0)
-            .show(ctx, |ui| {
+            .default_size(310.0)
+            .show_inside(root, |ui| {
                 ui.heading("Media library");
                 if let Some(target) = &self.filter {
                     ui.label(label(app, target));
@@ -288,7 +288,7 @@ impl Library {
                     }
                 });
             });
-        egui::CentralPanel::default().show(ctx,|ui|{
+        egui::CentralPanel::default().show_inside(root,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
                 let Some(id)=self.selected.clone() else{ui.heading("Documents and photographs");ui.label("Preserve an original or add a reference, then attach it to any person, event or source.");return;};
                 let m=match app.get_media(&id){Ok(m)=>m,Err(e)=>{error(ui,e);return;}};
@@ -665,7 +665,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| lib.windows(ctx, Some(app), status));
+        let _ = ctx.run_ui(input, |ctx| lib.windows(ctx.ctx(), Some(app), status));
     }
     fn click(
         ctx: &egui::Context,
@@ -746,7 +746,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| lib.show(ctx, Some(&app), status));
+            let _ = ctx.run_ui(input, |ctx| lib.show(ctx, Some(&app), status));
         };
         render(&ctx, &mut lib, &mut status, vec![]);
         render(&ctx, &mut lib, &mut status, vec![]);

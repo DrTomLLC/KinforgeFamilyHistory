@@ -210,7 +210,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| ui.backup_settings_window(ctx));
+        let _ = ctx.run_ui(input, |ctx| ui.backup_settings_window(ctx.ctx()));
     }
     fn click(ctx: &egui::Context, ui: &mut KinforgeApp, label: &str) {
         for _ in 0..4 {
@@ -274,7 +274,7 @@ mod tests {
             BackupPolicy::from_config(&ui.app.as_ref().unwrap().config)
         );
         assert!(ui.backup_on_open_pending);
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             assert!(!ui.automatic_backup(ctx));
         });
         assert!(ui.backup_job.is_some());
@@ -370,7 +370,7 @@ mod tests {
         assert!(!saved.backup_on_close);
         assert!(saved.secondary_backup_dir.is_none());
         assert!(ui.backup_on_open_pending);
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             ui.automatic_backup(ctx);
         });
         wait(&mut ui);
@@ -380,7 +380,7 @@ mod tests {
             .add_person(Some("Changed"), None, Sex::Unknown, None)
             .unwrap();
         ui.backup_next_check = std::time::Instant::now();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| {
             assert!(!ui.automatic_backup(ctx));
         });
         assert!(ui.backup_job.is_none());
@@ -391,7 +391,7 @@ mod tests {
             .unwrap()
             .events
             .push(egui::ViewportEvent::Close);
-        let out = ctx.run(input, |ctx| {
+        let out = ctx.run_ui(input, |ctx| {
             assert!(ui.automatic_backup(ctx));
         });
         assert!(!out
