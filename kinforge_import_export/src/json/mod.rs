@@ -35,7 +35,7 @@ pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()
         media_links.extend(db.list_media_links_for_media(&item.id)?);
     }
     let events = db.list_all_events()?;
-    let version = if events.iter().any(|e| e.description.is_some()) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
+    let version = if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
     let export = KinforgeExport {
         version: version.to_string(),
         people: db.list_people()?,
@@ -85,8 +85,8 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
     if !matches!(export.version.as_str(), "1.3.0" | "1.4.0") && export.events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) {
         return Err(KinforgeError::ImportExport("Joint and adoption events require archive v1.3.0".into()));
     }
-    if export.version != "1.4.0" && export.events.iter().any(|e| e.description.is_some()) {
-        return Err(KinforgeError::ImportExport("Event descriptions require archive v1.4.0".into()));
+    if export.version != "1.4.0" && export.events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) {
+        return Err(KinforgeError::ImportExport("Event descriptions and distinct historical event types require archive v1.4.0".into()));
     }
     if let Some(originals) = &export.originals {
         let mut size = 0u64;

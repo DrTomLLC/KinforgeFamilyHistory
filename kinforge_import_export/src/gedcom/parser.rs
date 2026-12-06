@@ -696,7 +696,9 @@ fn parse_gedcom_date_value(s: &str) -> Option<NaiveDate> {
         [day, month, year] => {
             let m = month_abbr_to_num(month)?;
             let d: u32 = day.parse().ok()?;
+            if year.is_empty() || year.len()>4 || !year.bytes().all(|b| b.is_ascii_digit()) { return None; }
             let y: i32 = year.parse().ok()?;
+            if y<1 { return None; }
             NaiveDate::from_ymd_opt(y, m, d)
         }
         _ => None,
@@ -726,9 +728,12 @@ fn gedcom_tag_to_event_type(tag: &str) -> Option<EventType> {
         "BIRT" => Some(EventType::Birth),
         "DEAT" => Some(EventType::Death),
         "MARR" => Some(EventType::Marriage),
-        "DIV" | "DIVF" => Some(EventType::Divorce),
+        "DIV" => Some(EventType::Divorce),
+        "DIVF" => Some(EventType::DivorceFiled),
         "BURI" => Some(EventType::Burial),
-        "BAPT" | "CHR" => Some(EventType::Baptism),
+        "BAPT" | "BAPM" => Some(EventType::Baptism),
+        "CHR" => Some(EventType::Christening),
+        "CHRA" => Some(EventType::AdultChristening),
         "RESI" => Some(EventType::Residence),
         "OCCU" => Some(EventType::Occupation),
         "EDUC" => Some(EventType::Education),
@@ -1055,6 +1060,42 @@ fn extract_xref(val: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod safety_tests {
     use super::*;
+
+    #[test]
+    fn distinct_historical_event_types_and_calendar_expressions_round_trip() {
+        let data=concat!("0 HEAD\n0 @I1@ INDI\n1 BAPM\n2 DATE 12 JAN 999\n",
+            "1 CHR\n2 DATE @#DFRENCH R@ 1 VEND 1\n1 CHRA\n2 DATE 15 MAR 44 B.C.\n",
+            "0 @I2@ INDI\n0 @F1@ FAM\n1 HUSB @I1@\n1 WIFE @I2@\n",
+            "1 DIVF\n2 DATE 1 JAN 1837\n1 DIV\n2 DATE 1 JAN 1838\n0 TRLR\n");
+        let db=Database::open_in_memory().unwrap();
+        import_gedcom(data,&db).unwrap();
+        let check=|db:&Database| {
+            let events=db.list_all_events().unwrap();
+            assert_eq!(events.len(),5);
+            let find=|kind| events.iter().find(|e|e.event_type==kind).unwrap();
+            assert_eq!(find(EventType::Baptism).date,Some(EventDate::Exact(NaiveDate::from_ymd_opt(999,1,12).unwrap())));
+            assert_eq!(find(EventType::Christening).date,Some(EventDate::Verbatim("@#DFRENCH R@ 1 VEND 1".into())));
+            assert_eq!(find(EventType::AdultChristening).date,Some(EventDate::Verbatim("15 MAR 44 B.C.".into())));
+            assert_eq!(find(EventType::DivorceFiled).date,Some(EventDate::Exact(NaiveDate::from_ymd_opt(1837,1,1).unwrap())));
+            assert_eq!(find(EventType::Divorce).date,Some(EventDate::Exact(NaiveDate::from_ymd_opt(1838,1,1).unwrap())));
+            assert_eq!(find(EventType::DivorceFiled).partner_id,find(EventType::Divorce).partner_id);
+            assert!(find(EventType::DivorceFiled).partner_id.is_some());
+        };
+        check(&db);
+        let mut gedcom=Vec::new();
+        super::super::export_gedcom(&db,&mut gedcom).unwrap();
+        let text=std::str::from_utf8(&gedcom).unwrap();
+        for tag in ["1 BAPM","1 CHR","1 CHRA","1 DIVF","1 DIV"] { assert!(text.lines().any(|line|line==tag)); }
+        let restored=Database::open_in_memory().unwrap();
+        import_gedcom(text,&restored).unwrap();
+        check(&restored);
+        let mut archive=Vec::new();
+        crate::export_json(&db,&mut archive).unwrap();
+        assert!(std::str::from_utf8(&archive).unwrap().contains("1.4.0"));
+        let restored=Database::open_in_memory().unwrap();
+        crate::import_json(&restored,&mut archive.as_slice()).unwrap();
+        check(&restored);
+    }
 
     #[test]
     fn shared_notes_repositories_and_attribute_values_survive_round_trip() {

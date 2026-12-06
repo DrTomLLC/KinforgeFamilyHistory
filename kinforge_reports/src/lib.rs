@@ -565,7 +565,11 @@ fn append_vital_events(
     let vital_types = [
         EventType::Birth,
         EventType::Baptism,
+        EventType::Christening,
+        EventType::AdultChristening,
         EventType::Marriage,
+        EventType::DivorceFiled,
+        EventType::Divorce,
         EventType::Death,
         EventType::Burial,
     ];
@@ -839,11 +843,14 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
             EventType::Burial => format!("{} was buried{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
             EventType::Marriage => format!("{} married{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
             EventType::Divorce => format!("{} was divorced{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }),
+            EventType::DivorceFiled => format!("A divorce filing involving {} was recorded{}{}", name, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
+            EventType::Christening => format!("{} was christened{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
+            EventType::AdultChristening => format!("{} was christened as an adult{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
             EventType::Emigration => format!("{} emigrated{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
             EventType::Immigration => format!("{} immigrated{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
             EventType::Census => format!("{} appeared in a census{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
             EventType::Occupation => {
-                let desc = event.notes.as_deref().unwrap_or("unknown occupation");
+                let desc = event.description.as_deref().or(event.notes.as_deref()).unwrap_or("unknown occupation");
                 format!("{} worked as {}", pronoun, desc)
             }
             EventType::Residence => format!("{} resided{}{}", pronoun, if date_str.is_empty() { String::new() } else { format!(" {}", date_str) }, place_str),
@@ -852,7 +859,7 @@ pub fn narrative_report(db: &Database, person_id: &PersonId) -> KinforgeResult<S
         let notes_str = event
             .notes
             .as_deref()
-            .filter(|_| event.event_type != EventType::Occupation)
+            .filter(|_| event.event_type != EventType::Occupation || event.description.is_some())
             .map(|n| format!(" ({})", n))
             .unwrap_or_default();
         out.push_str(&format!("{}{}.\n", event_verb, notes_str));

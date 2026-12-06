@@ -2298,8 +2298,8 @@ fn event_type_color(event_type: &EventType) -> egui::Color32 {
         EventType::Birth => egui::Color32::from_rgb(100, 200, 120),
         EventType::Death => egui::Color32::from_rgb(180, 100, 100),
         EventType::Marriage => egui::Color32::from_rgb(200, 170, 80),
-        EventType::Divorce => egui::Color32::from_rgb(200, 120, 80),
-        EventType::Baptism | EventType::Burial => egui::Color32::from_rgb(150, 150, 220),
+        EventType::Divorce | EventType::DivorceFiled => egui::Color32::from_rgb(200, 120, 80),
+        EventType::Baptism | EventType::Christening | EventType::AdultChristening | EventType::Burial => egui::Color32::from_rgb(150, 150, 220),
         _ => egui::Color32::from_rgb(160, 160, 160),
     }
 }

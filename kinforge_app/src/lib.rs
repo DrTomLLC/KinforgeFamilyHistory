@@ -544,7 +544,7 @@ impl Application {
                 // Only flag duplicates for singleton event types
                 let singleton = matches!(
                     event.event_type,
-                    EventType::Birth | EventType::Death | EventType::Burial | EventType::Baptism
+                    EventType::Birth | EventType::Death | EventType::Burial | EventType::Baptism | EventType::Christening | EventType::AdultChristening
                 );
                 if singleton && !seen_types.insert(key.clone()) {
                     issues.push(IntegrityIssue {

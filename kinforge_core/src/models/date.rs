@@ -116,10 +116,12 @@ impl EventDate {
     }
 }
 
-// Strict Gregorian-style expressions only. Do not guess calendar conversions
-// or pull a year out of arbitrary prose.
+// Convert only supported calendar expressions; never infer dates from prose.
 fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     let text = text.trim().to_ascii_uppercase();
+    if let Some(french) = text.strip_prefix("@#DFRENCH R@ ").or_else(|| text.strip_prefix("FRENCH_R ")) {
+        return french_republican_bounds(french);
+    }
     if let Some(julian) = text.strip_prefix("@#DJULIAN@ ")
         .or_else(|| text.strip_prefix("JULIAN ")) {
         return julian_period_bounds(julian);
@@ -130,14 +132,20 @@ fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
         .or_else(|| text.strip_prefix("GREGORIAN "))
         .unwrap_or(&text).to_owned();
     if let Some(EventDate::Exact(day)) = EventDate::parse_calendar_input(&text) { return Some((day,day)); }
-    if text.len() == 4 && text.bytes().all(|b| b.is_ascii_digit()) {
-        let year = text.parse::<i32>().ok()?;
-        if year <= 0 { return None; }
+    let (text, bce) = text.strip_suffix(" B.C.").map_or((text.as_str(),false), |s|(s,true));
+    let parse_year = |s: &str| -> Option<i32> {
+        if s.is_empty() || s.len()>4 || !s.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        let year=s.parse::<i32>().ok()?;
+        if year<1 { return None; }
+        Some(if bce {1-year} else {year})
+    };
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        let year = parse_year(text)?;
         return Some((NaiveDate::from_ymd_opt(year,1,1)?,NaiveDate::from_ymd_opt(year,12,31)?));
     }
     let canonical = match EventDate::parse_calendar_input(&text) {
         Some(EventDate::Verbatim(v)) => v,
-        _ => text,
+        _ => text.to_owned(),
     };
     let parts: Vec<_> = canonical.split_whitespace().collect();
     const MONTHS: [&str;12] = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
@@ -146,9 +154,7 @@ fn period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
         [d,m,y] => (Some(d.parse::<u32>().ok()?),*m,*y),
         _ => return None,
     };
-    if year.len()!=4 || !year.bytes().all(|b| b.is_ascii_digit()) { return None; }
-    let year = year.parse::<i32>().ok()?;
-    if year <= 0 { return None; }
+    let year = parse_year(year)?;
     let month = MONTHS.iter().position(|m| *m==month)? as u32+1;
     if let Some(day)=day { let date=NaiveDate::from_ymd_opt(year,month,day)?; return Some((date,date)); }
     let first=NaiveDate::from_ymd_opt(year,month,1)?;
@@ -184,6 +190,37 @@ fn julian_period_bounds(text: &str) -> Option<(NaiveDate, NaiveDate)> {
         (None, None) => Some((convert(1, 1)?, convert(12, 31)?)),
         _ => None,
     }
+}
+
+// Historical French Republican calendar only: Year I through 10 Nivose XIV.
+fn french_republican_bounds(text: &str) -> Option<(NaiveDate,NaiveDate)> {
+    const MONTHS: [&str;13] = ["VEND","BRUM","FRIM","NIVO","PLUV","VENT","GERM","FLOR","PRAI","MESS","THER","FRUC","COMP"];
+    const ROMAN: [&str;14] = ["I","II","III","IV","V","VI","VII","VIII","IX","X","XI","XII","XIII","XIV"];
+    // Official French Senate concordance, first Vendemiaire, 1792-1805.
+    const START_DAY: [u32;14] = [22,22,22,23,22,22,22,23,23,23,23,24,23,23];
+    let parts: Vec<_> = text.split_whitespace().collect();
+    let (day,month,year) = match parts.as_slice() {
+        [y] => (None,None,*y),
+        [m,y] => (None,Some(MONTHS.iter().position(|v|v==m)?),*y),
+        [d,m,y] => (Some(d.parse::<u32>().ok()?),Some(MONTHS.iter().position(|v|v==m)?),*y),
+        _ => return None,
+    };
+    let year=year.parse::<usize>().ok().or_else(|| ROMAN.iter().position(|v|*v==year).map(|i|i+1))?;
+    if !(1..=14).contains(&year) {return None;}
+    let start=NaiveDate::from_ymd_opt(1791+year as i32,9,START_DAY[year-1])?;
+    let end=if year==14 {NaiveDate::from_ymd_opt(1805,12,31)?} else {
+        NaiveDate::from_ymd_opt(1792+year as i32,9,START_DAY[year])?.pred_opt()?
+    };
+    let Some(month)=month else {return Some((start,end));};
+    let first=start.checked_add_days(chrono::Days::new((month*30) as u64))?;
+    if first>end {return None;}
+    let last=if month==12 {end} else {first.checked_add_days(chrono::Days::new(29))?.min(end)};
+    if let Some(day)=day {
+        if day==0 {return None;}
+        let date=first.checked_add_days(chrono::Days::new(u64::from(day-1)))?;
+        return (date<=last).then_some((date,date));
+    }
+    Some((first,last))
 }
 
 fn expression_bounds(text: &str) -> Option<(Option<NaiveDate>,Option<NaiveDate>)> {
@@ -249,6 +286,26 @@ mod precision_tests {
         assert_eq!(EventDate::parse_calendar_input("1837-12-10"), Some(EventDate::Exact(NaiveDate::from_ymd_opt(1837, 12, 10).unwrap())));
         let original = EventDate::Verbatim("BET 1836 AND 1838".into());
         assert_eq!(EventDate::from_parts(original.kind_str(), original.date_str().as_deref(), None), Some(original));
+    }
+
+    #[test]
+    fn french_republican_and_early_gregorian_bounds_are_historically_bounded() {
+        let v=|s:&str| EventDate::Verbatim(s.into());
+        let d=|y,m,d| NaiveDate::from_ymd_opt(y,m,d).unwrap();
+        assert_eq!(v("@#DFRENCH R@ 18 BRUM 8").search_bounds(),Some((Some(d(1799,11,9)),Some(d(1799,11,9)))));
+        assert_eq!(v("@#DFRENCH R@ 6 COMP III").search_bounds(),Some((Some(d(1795,9,22)),Some(d(1795,9,22)))));
+        assert!(v("@#DFRENCH R@ 6 COMP IV").search_bounds().is_none());
+        assert_eq!(v("@#DFRENCH R@ XIV").search_bounds(),Some((Some(d(1805,9,23)),Some(d(1805,12,31)))));
+        assert_eq!(v("@#DFRENCH R@ NIVO XIV").search_bounds(),Some((Some(d(1805,12,22)),Some(d(1805,12,31)))));
+        assert!(v("@#DFRENCH R@ 11 NIVO 14").search_bounds().is_none());
+        assert!(v("@#DFRENCH R@ 15").search_bounds().is_none());
+        assert_eq!(v("ABT @#DFRENCH R@ 1 VEND 1").search_bounds(),Some((Some(d(1792,9,22)),Some(d(1792,9,22)))));
+        assert_eq!(v("BET @#DFRENCH R@ 1 VEND 1 AND 1793").search_bounds(),Some((Some(d(1792,9,22)),Some(d(1793,12,31)))));
+        assert_eq!(v("44 B.C.").search_bounds(),Some((Some(d(-43,1,1)),Some(d(-43,12,31)))));
+        assert_eq!(v("15 MAR 44 B.C.").search_bounds(),Some((Some(d(-43,3,15)),Some(d(-43,3,15)))));
+        assert_eq!(v("FEB 1 B.C.").search_bounds(),Some((Some(d(0,2,1)),Some(d(0,2,29)))));
+        assert_eq!(v("999").search_bounds(),Some((Some(d(999,1,1)),Some(d(999,12,31)))));
+        assert!(v("0 B.C.").search_bounds().is_none());
     }
 
     #[test]

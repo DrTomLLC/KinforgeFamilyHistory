@@ -16,7 +16,7 @@ pub fn validate_person(person: &Person) -> KinforgeResult<()> {
 /// Validate an `Event` before storage.
 pub fn validate_event(event: &Event) -> KinforgeResult<()> {
     if let Some(partner) = &event.partner_id {
-        if partner == &event.person_id || !matches!(event.event_type, EventType::Marriage | EventType::Divorce | EventType::Adoption) {
+        if partner == &event.person_id || !matches!(event.event_type, EventType::Marriage | EventType::Divorce | EventType::DivorceFiled | EventType::Adoption) {
             return Err(KinforgeError::Validation("Joint events require distinct participants and a marriage, divorce or adoption type".into()));
         }
     }
