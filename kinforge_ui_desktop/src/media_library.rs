@@ -22,11 +22,49 @@ pub(super) struct Library {
     #[cfg(test)]
     matching_rows: usize,
 }
+fn rotated_uv(turns: u8) -> [egui::Pos2; 4] {
+    let original = [
+        egui::pos2(0., 0.),
+        egui::pos2(1., 0.),
+        egui::pos2(1., 1.),
+        egui::pos2(0., 1.),
+    ];
+    std::array::from_fn(|i| original[(i + 4 - (turns as usize % 4)) % 4])
+}
+
+fn draw_rotated_image(ui: &mut egui::Ui, texture: &egui::TextureHandle, zoom: f32, turns: u8) {
+    let size = texture.size_vec2() * zoom;
+    let size = if turns % 2 == 1 {
+        egui::vec2(size.y, size.x)
+    } else {
+        size
+    };
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let positions = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    let uv = rotated_uv(turns);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for i in 0..4 {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: positions[i],
+            uv: uv[i],
+            color: egui::Color32::WHITE,
+        });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
 struct Preview {
     text: String,
     image: Option<egui::TextureHandle>,
     research: Vec<String>,
     zoom: f32,
+    rotation: u8,
     pdf: Option<PdfState>,
 }
 type PdfJob = (
@@ -450,7 +488,7 @@ impl Library {
                 let original=app.database().get_original(&id).map_err(|e|e.to_string())?;
                 let header=format!("{}\n{} bytes\nSHA-256: {}\n",original.filename,original.bytes.len(),original.sha256);
                 let research=linked_research(app,&id).unwrap_or_else(|e|vec![format!("Cannot read linked research: {e}")]);
-                let mut preview=Preview{text:header,image:None,research,zoom:1.0,pdf:None};
+                let mut preview=Preview{text:header,image:None,research,zoom:1.0,rotation:0,pdf:None};
                 if original.bytes.starts_with(b"%PDF-"){
                     preview.pdf=Some(PdfState{bytes:Arc::new(original.bytes),index:0,count:None,requested:Some(0),error:None});
                 }else if original.bytes.starts_with(b"\x89PNG\r\n\x1a\n")||original.bytes.starts_with(b"\xff\xd8\xff"){
@@ -506,6 +544,9 @@ impl Library {
                     ui.horizontal_wrapped(|ui|{
                         ui.label("Zoom");
                         ui.add(egui::Slider::new(&mut preview.zoom,0.3..=2.5));
+                        if ui.button("Rotate left").clicked(){preview.rotation=(preview.rotation+3)%4;}
+                        if ui.button("Rotate right").clicked(){preview.rotation=(preview.rotation+1)%4;}
+                        if ui.button("Reset view").clicked(){preview.rotation=0;preview.zoom=1.0;}
                         if let Some(pdf)=preview.pdf.as_mut(){
                             let busy=self.pdf_job.is_some()||pdf.requested.is_some();
                             if ui.add_enabled(!busy&&pdf.index>0,egui::Button::new("Previous page")).clicked(){pdf.requested=Some(pdf.index-1);}
@@ -520,8 +561,7 @@ impl Library {
                         egui::ScrollArea::both().id_salt("document_preview").max_height(500.0).show(&mut columns[0],|ui|{
                             ui.label(&preview.text);
                             if let Some(texture)=&preview.image{
-                                let size=texture.size_vec2()*preview.zoom;
-                                ui.add(egui::Image::new(texture).fit_to_exact_size(size));
+                                draw_rotated_image(ui,texture,preview.zoom,preview.rotation);
                             }
                         });
                         egui::ScrollArea::vertical().id_salt("document_research").max_height(500.0).show(&mut columns[1],|ui|{
@@ -800,6 +840,14 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rotation_changes_only_view_texture_coordinates() {
+        let base = super::rotated_uv(0);
+        assert_eq!(super::rotated_uv(4), base);
+        let clockwise = super::rotated_uv(1);
+        assert_eq!(clockwise, [base[3], base[0], base[1], base[2]]);
+        assert_eq!(super::rotated_uv(3), [base[1], base[2], base[3], base[0]]);
+    }
     use super::*;
     struct Temp(PathBuf);
     impl Drop for Temp {

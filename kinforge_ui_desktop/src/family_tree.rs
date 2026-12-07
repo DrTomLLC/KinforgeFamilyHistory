@@ -1,10 +1,13 @@
 use eframe::egui;
+#[path = "spatial_tree.rs"]
+mod spatial_tree;
 use kinforge_core::models::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Direction {
     Family,
+    Extended,
     Ancestors,
     Descendants,
 }
@@ -17,6 +20,10 @@ pub(crate) struct Tree {
     export_status: String,
     last_focal: Option<PersonId>,
     biological_only: bool,
+    spatial: spatial_tree::Spatial,
+    show_spatial: bool,
+    path_target: Option<PersonId>,
+    path_search: String,
 }
 
 impl Default for Tree {
@@ -29,6 +36,10 @@ impl Default for Tree {
             export_status: String::new(),
             last_focal: None,
             biological_only: false,
+            spatial: spatial_tree::Spatial::default(),
+            show_spatial: false,
+            path_target: None,
+            path_search: String::new(),
         }
     }
 }
@@ -97,7 +108,7 @@ fn graph(
                     &r.person1_id
                 };
                 let include = match direction {
-                    Direction::Family => true,
+                    Direction::Family | Direction::Extended => true,
                     Direction::Ancestors => parental(&r.rel_type) && !forward,
                     Direction::Descendants => parental(&r.rel_type) && forward,
                 };
@@ -129,6 +140,16 @@ fn graph(
                 queue.push_back((other.clone(), level + 1));
             }
             if used.insert(r.id.clone()) {
+                edges.push(r.clone());
+            }
+        }
+    }
+    if direction == Direction::Family || direction == Direction::Extended {
+        for r in relationships {
+            if seen.contains(&r.person1_id)
+                && seen.contains(&r.person2_id)
+                && used.insert(r.id.clone())
+            {
                 edges.push(r.clone());
             }
         }
@@ -184,6 +205,71 @@ pub(crate) fn relation_label(r: &Relationship, focal: &PersonId) -> &'static str
     }
 }
 
+fn relationship_color(kind: &RelationshipType) -> egui::Color32 {
+    match kind {
+        RelationshipType::ParentChild => egui::Color32::from_rgb(143, 186, 170),
+        RelationshipType::AdoptiveParent => egui::Color32::from_rgb(106, 164, 225),
+        RelationshipType::StepParent => egui::Color32::from_rgb(200, 153, 230),
+        RelationshipType::Foster => egui::Color32::from_rgb(83, 190, 205),
+        RelationshipType::Spouse => egui::Color32::from_rgb(226, 139, 157),
+        RelationshipType::Sibling | RelationshipType::HalfSibling => {
+            egui::Color32::from_rgb(208, 174, 103)
+        }
+        RelationshipType::Godparent => egui::Color32::from_rgb(167, 167, 177),
+    }
+}
+
+fn shortest_path(
+    start: &PersonId,
+    end: &PersonId,
+    relationships: &[Relationship],
+    people: &[Person],
+) -> Option<Vec<Relationship>> {
+    let known: HashSet<_> = people.iter().map(|p| p.id.clone()).collect();
+    if !known.contains(start) || !known.contains(end) {
+        return None;
+    }
+    let mut neighbors: HashMap<PersonId, Vec<(&PersonId, &Relationship)>> = HashMap::new();
+    for r in relationships {
+        if known.contains(&r.person1_id) && known.contains(&r.person2_id) {
+            neighbors
+                .entry(r.person1_id.clone())
+                .or_default()
+                .push((&r.person2_id, r));
+            neighbors
+                .entry(r.person2_id.clone())
+                .or_default()
+                .push((&r.person1_id, r));
+        }
+    }
+    for list in neighbors.values_mut() {
+        list.sort_by_cached_key(|(id, r)| (id.as_str(), r.id.as_str()));
+    }
+    let mut queue = VecDeque::from([start.clone()]);
+    let mut seen = HashSet::from([start.clone()]);
+    let mut predecessor = HashMap::<PersonId, (PersonId, &Relationship)>::new();
+    while let Some(id) = queue.pop_front() {
+        if &id == end {
+            let mut path = Vec::new();
+            let mut current = id;
+            while &current != start {
+                let (prior, edge) = predecessor.get(&current)?;
+                path.push((*edge).clone());
+                current = prior.clone();
+            }
+            path.reverse();
+            return Some(path);
+        }
+        for (other, edge) in neighbors.get(&id).into_iter().flatten() {
+            if seen.insert((*other).clone()) {
+                predecessor.insert((*other).clone(), (id.clone(), *edge));
+                queue.push_back((*other).clone());
+            }
+        }
+    }
+    None
+}
+
 pub(crate) enum Action {
     Focus(PersonId),
     Profile(PersonId),
@@ -212,6 +298,7 @@ impl Tree {
         ui.heading(format!("Family of {}", name(focal)));
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.direction, Direction::Family, "Immediate family");
+            ui.selectable_value(&mut self.direction, Direction::Extended, "Extended network");
             ui.selectable_value(&mut self.direction, Direction::Ancestors, "Ancestors");
             ui.selectable_value(&mut self.direction, Direction::Descendants, "Descendants");
             if self.direction != Direction::Family {
@@ -228,7 +315,46 @@ impl Tree {
                 action = Some(Action::Profile(focal.clone()));
             }
         });
-        ui.label("Select a card to explore that person. Open profile to edit. Scroll to pan.");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.show_spatial, false, "2D chart");
+            ui.selectable_value(&mut self.show_spatial, true, "3D spatial graph");
+        });
+        let mut highlight = HashSet::new();
+        ui.collapsing("Explore relationship path",|ui|{
+            ui.label("Find the shortest chain of recorded links. This is not a genetic relatedness calculation.");
+            ui.horizontal_wrapped(|ui|{
+                ui.add(egui::TextEdit::singleline(&mut self.path_search).hint_text("Search destination").desired_width(150.0));
+                let query=self.path_search.to_lowercase();
+                let title=self.path_target.as_ref().map(&name).unwrap_or("Choose destination");
+                egui::ComboBox::from_id_salt("path_destination").selected_text(title).show_ui(ui,|ui|{
+                    ui.selectable_value(&mut self.path_target,None,"None");
+                    for p in people.iter().filter(|p|p.display_name().to_lowercase().contains(&query)){
+                        ui.selectable_value(&mut self.path_target,Some(p.id.clone()),p.display_name());
+                    }
+                });
+            });
+            if let Some(target)=&self.path_target{
+                match shortest_path(focal,target,relationships,people){
+                    Some(path)=>{
+                        ui.label(format!("{} recorded connection(s)",path.len()));
+                        let mut current=focal.clone();
+                        for edge in &path{
+                            let next=if edge.person1_id==current{&edge.person2_id}else{&edge.person1_id};
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(name(&current));ui.label(relation_label(edge,&current));
+                                if ui.link(name(next)).clicked(){action=Some(Action::Focus(next.clone()));}
+                            });
+                            highlight.insert(edge.id.clone());current=next.clone();
+                        }
+                        ui.label("Gold highlights indicate path links visible in the selected chart.");
+                    }
+                    None=>{ui.label("No recorded connection found.");}
+                }
+            }
+        });
+        if !self.show_spatial {
+            ui.label("Select a card to explore that person. Open profile to edit. Scroll to pan.");
+        }
         if self.direction != Direction::Family {
             ui.checkbox(&mut self.biological_only, "Biological lineage only");
         }
@@ -275,6 +401,31 @@ impl Tree {
                 ui.label(&self.export_status);
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            for (kind, label) in [
+                (RelationshipType::ParentChild, "Biological"),
+                (RelationshipType::Spouse, "Spouse"),
+                (RelationshipType::AdoptiveParent, "Adoptive"),
+                (RelationshipType::StepParent, "Step"),
+                (RelationshipType::Foster, "Foster"),
+                (RelationshipType::Sibling, "Sibling"),
+                (RelationshipType::Godparent, "Godparent"),
+            ] {
+                ui.colored_label(relationship_color(&kind), label);
+            }
+        });
+        if self.show_spatial {
+            if center_chart {
+                self.spatial.reset();
+            }
+            if let Some(id) = self
+                .spatial
+                .show(ui, &g, &names, focal, self.direction, &highlight)
+            {
+                action = Some(Action::Focus(id));
+            }
+            return action;
+        }
         let card = egui::vec2(200.0, 64.0) * self.zoom;
         let step = egui::vec2(222.0, 110.0) * self.zoom;
         let cols = g.levels.iter().map(Vec::len).max().unwrap_or(1);
@@ -283,7 +434,7 @@ impl Tree {
             "{count} individuals / {} recorded connections",
             g.edges.len()
         ));
-        ui.label("Neutral lines: biological parentage. Blue lines: other recorded relationships. Hover a card for relationship types.");
+        ui.label("Relationship colors distinguish recorded link types. Hover a card for details.");
         if count == 1 {
             ui.label("No recorded connections in this view. Unknown relatives are not inferred.");
         }
@@ -320,10 +471,10 @@ impl Tree {
                 for r in &g.edges {
                     if let (Some(a), Some(b)) = (rects.get(&r.person1_id), rects.get(&r.person2_id))
                     {
-                        let color = if r.rel_type == RelationshipType::ParentChild {
-                            ui.visuals().text_color()
+                        let color = if highlight.contains(&r.id) {
+                            egui::Color32::GOLD
                         } else {
-                            egui::Color32::from_rgb(100, 155, 205)
+                            relationship_color(&r.rel_type)
                         };
                         painter.line_segment(
                             [a.center(), b.center()],
@@ -481,6 +632,29 @@ mod tests {
     fn rel(kind: RelationshipType, a: &Person, b: &Person) -> Relationship {
         Relationship::new(kind, a.id.clone(), b.id.clone())
     }
+    #[test]
+    fn shortest_path_preserves_link_types_and_handles_disconnected_people() {
+        let people: Vec<_> = (0..5).map(|_| Person::new(Sex::Unknown)).collect();
+        let (a, b, c, d, e) = (&people[0], &people[1], &people[2], &people[3], &people[4]);
+        let rs = vec![
+            rel(RelationshipType::ParentChild, a, b),
+            rel(RelationshipType::Spouse, b, c),
+            rel(RelationshipType::AdoptiveParent, c, d),
+            rel(RelationshipType::Sibling, b, d),
+        ];
+        let path = shortest_path(&a.id, &d.id, &rs, &people).unwrap();
+        assert_eq!(path.len(), 2);
+        assert_eq!(path[0].rel_type, RelationshipType::ParentChild);
+        assert_eq!(path[1].rel_type, RelationshipType::Sibling);
+        assert!(shortest_path(&d.id, &e.id, &rs, &people).is_none());
+        assert!(shortest_path(&a.id, &a.id, &rs, &people)
+            .unwrap()
+            .is_empty());
+        let network = graph(&b.id, &rs, &people, Direction::Extended, 3);
+        assert_eq!(network.levels.iter().map(Vec::len).sum::<usize>(), 4);
+        assert_eq!(network.edges.len(), 4);
+    }
+
     #[test]
     fn pedigree_collapse_preserves_both_paths_without_duplicating_identity() {
         let people: Vec<_> = (0..4).map(|_| Person::new(Sex::Unknown)).collect();

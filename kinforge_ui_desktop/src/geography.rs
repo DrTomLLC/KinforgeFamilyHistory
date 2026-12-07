@@ -62,13 +62,27 @@ fn chronologically_separated(first: &Event, second: &Event) -> bool {
     matches!((a,b),(Some(a),Some(b)) if a<b)
 }
 
+pub(crate) enum Action {
+    Edit(Place),
+    Person(PersonId),
+    Citations(EventId),
+}
+
 impl Geography {
+    pub(crate) fn focus_location(&mut self, place: &Place) {
+        self.selected = Some(place.id.clone());
+        self.focus_only = false;
+        if let Some((lat, lon)) = coordinates(place) {
+            self.center = egui::vec2(lon as f32, lat as f32);
+            self.zoom = 8.0;
+        }
+    }
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
         app: &Application,
         focal: Option<&PersonId>,
-    ) -> Option<Place> {
+    ) -> Option<Action> {
         ui.heading("Historical locations");
         ui.label("Offline geographic reference · Natural Earth modern generalized coastline. No historical borders or travel routes are inferred.");
         if focal.is_some() {
@@ -254,7 +268,7 @@ impl Geography {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(&place.name);
                 if ui.button("Edit location").clicked() {
-                    action = Some((*place).clone());
+                    action = Some(Action::Edit((*place).clone()));
                 }
             });
         }
@@ -280,7 +294,7 @@ impl Geography {
                         counts.get(&place.id).copied().unwrap_or(0)
                     ));
                     if ui.button("Edit").clicked() {
-                        action = Some(place.clone());
+                        action = Some(Action::Edit(place.clone()));
                     }
                 });
                 if self.selected.as_ref() == Some(&place.id) {
@@ -288,17 +302,29 @@ impl Geography {
                         .iter()
                         .filter(|e| e.place_id.as_ref() == Some(&place.id))
                     {
-                        ui.label(format!(
-                            "{} | {} | {}",
-                            e.date
-                                .as_ref()
-                                .map(ToString::to_string)
-                                .unwrap_or_else(|| "Undated".into()),
-                            e.event_type,
-                            app.get_person(&e.person_id)
-                                .map(|p| p.display_name())
-                                .unwrap_or_else(|_| "Missing person".into())
-                        ));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} | {}",
+                                e.date
+                                    .as_ref()
+                                    .map(ToString::to_string)
+                                    .unwrap_or_else(|| "Undated".into()),
+                                e.event_type
+                            ));
+                            if ui
+                                .link(
+                                    app.get_person(&e.person_id)
+                                        .map(|p| p.display_name())
+                                        .unwrap_or_else(|_| "Missing person".into()),
+                                )
+                                .clicked()
+                            {
+                                action = Some(Action::Person(e.person_id.clone()));
+                            }
+                            if ui.small_button("Citations").clicked() {
+                                action = Some(Action::Citations(e.id.clone()));
+                            }
+                        });
                     }
                 }
             }
@@ -318,6 +344,20 @@ mod tests {
             && p.iter()
                 .all(|(lat, lon)| (-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon))));
     }
+    #[test]
+    fn selecting_a_recorded_location_resets_person_filter_and_centers_map() {
+        let mut map = Geography::default();
+        let mut place = Place::new("Historical locality");
+        place.latitude = Some(48.5);
+        place.longitude = Some(7.8);
+        map.focus_only = true;
+        map.focus_location(&place);
+        assert_eq!(map.selected, Some(place.id.clone()));
+        assert!(!map.focus_only);
+        assert_eq!(map.center, egui::vec2(7.8, 48.5));
+        assert_eq!(map.zoom, 8.0);
+    }
+
     #[test]
     fn invalid_and_unrecorded_coordinates_are_not_plotted() {
         let mut p = Place::new("Unresolved place");

@@ -1331,14 +1331,24 @@ impl KinforgeApp {
             let Some(app) = self.app.as_ref() else {
                 return;
             };
-            if let Some(place) = self
+            match self
                 .geography
                 .show(ui, app, self.selected_person_id.as_ref())
             {
-                if self.place_edit.is_none() {
+                Some(geography::Action::Edit(place)) if self.place_edit.is_none() => {
                     self.place_edit = Some(PlaceEdit::new(Some(place)));
                     self.current_tab = Tab::Places;
                 }
+                Some(geography::Action::Person(id)) => {
+                    self.selected_person_id = Some(id);
+                    self.confirm_delete_person = None;
+                    self.refresh_selected_person();
+                    self.current_tab = Tab::People;
+                }
+                Some(geography::Action::Citations(id)) => {
+                    self.citation_event = Some(id);
+                }
+                _ => {}
             }
         });
     }
@@ -1593,7 +1603,14 @@ impl KinforgeApp {
                                 let place=ev.place_id.as_ref().map(|id|match self.app.as_ref().map(|a|a.get_place(id)){
                                     Some(Ok(p))=>p.name,Some(Err(e))=>format!("Place error: {e}"),None=>id.to_string()
                                 }).unwrap_or_else(||"—".into());
-                                ui.label(place);
+                                if let Some(id)=&ev.place_id {
+                                    if ui.link(&place).clicked(){
+                                        if let Some(Ok(location))=self.app.as_ref().map(|a|a.get_place(id)){
+                                            self.geography.focus_location(&location);
+                                            self.current_tab=Tab::Geography;
+                                        }
+                                    }
+                                }else{ui.label(place);}
                                 ui.label(
                                     egui::RichText::new([ev.description.as_deref(), ev.notes.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n"))
                                         .small()
@@ -1650,7 +1667,11 @@ impl KinforgeApp {
                                     .and_then(|a| a.get_person(other_id).ok())
                                     .map(|p| p.display_name())
                                     .unwrap_or_else(|| other_id.to_string());
-                                ui.label(&other_name);
+                                if ui.link(&other_name).clicked(){
+                                    self.selected_person_id=Some(other_id.clone());
+                                    self.confirm_delete_person=None;
+                                    self.refresh_selected_person();
+                                }
                                 ui.horizontal(|ui| {
                                     if ui.small_button("Edit").clicked() && self.edit_relationship.is_none() {
                                         self.edit_relationship=Some((rel.clone(),rel.clone()));
