@@ -78,6 +78,10 @@ Native SQLite snapshots are the primary complete recovery format. JSON archives 
 
 This is an actively developed application. Do not infer that all production gates are satisfied from a successful compile. Use release-specific test and acceptance records. Keep independent backups of irreplaceable originals and do not use destructive tests on real genealogy records.
 
+### Production release verification
+
+Build and qualify on the owner-approved server-local build host. Publish only actual tested executables or packages, accompanied by their SHA-256 hashes, the source commit, locked-build and test results, native installation and runtime acceptance results, and independent backup/restore evidence. Never publish sample artifacts or provenance generated for placeholder files as evidence of a Kinforge release. No GitHub-hosted build is required. Until all mandatory SPDE gates in [AGENTS.md](AGENTS.md) pass for that exact release, its production status remains unqualified.
+
 ## License
 
 MIT OR Apache-2.0.
