@@ -436,6 +436,8 @@ struct KinforgeApp {
     task_edit: Option<(Option<Task>, Task)>,
     claim_edit: Option<(Option<EvidenceClaim>, EvidenceClaim)>,
     claim_filter: String,
+    claim_person_only: bool,
+    task_person_only: bool,
 
     // Reports
     report_output: String,
@@ -516,6 +518,8 @@ impl KinforgeApp {
             task_edit: None,
             claim_edit: None,
             claim_filter: String::new(),
+            claim_person_only: false,
+            task_person_only: false,
             report_output: String::new(),
             report_print_path: String::new(),
             report_print_status: String::new(),
@@ -1538,16 +1542,27 @@ impl KinforgeApp {
                             self.current_tab=Tab::Media;
                         }
                     }
+                    ui.horizontal_wrapped(|ui| {
+                        if tracked_action(ui, "Person evidence").clicked() {
+                            self.claim_person_only = true;
+                            self.claim_filter.clear();
+                            self.current_tab = Tab::Evidence;
+                        }
+                        if tracked_action(ui, "Person research tasks").clicked() {
+                            self.task_person_only = true;
+                            self.current_tab = Tab::Tasks;
+                        }
+                    });
                     ui.collapsing("Record identifier", |ui| { ui.monospace(person.id.as_str()); });
 
                     if let Some(n) = &person.notes {
                         if !n.is_empty() {
                             ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(format!("📝 {}", n))
-                                    .italics()
-                                    .color(egui::Color32::from_rgb(180, 180, 180)),
-                            );
+                            egui::CollapsingHeader::new("Research notes")
+                                .id_salt(("person_notes", person.id.as_str()))
+                                .show(ui, |ui| {
+                                    ui.label(n);
+                                });
                         }
                     }
 
@@ -1667,7 +1682,13 @@ impl KinforgeApp {
                                     .and_then(|a| a.get_person(other_id).ok())
                                     .map(|p| p.display_name())
                                     .unwrap_or_else(|| other_id.to_string());
-                                if ui.link(&other_name).clicked(){
+                                let response = ui.link(&other_name);
+                                let response = if let Some(notes) = &rel.notes {
+                                    response.on_hover_text(notes)
+                                } else {
+                                    response
+                                };
+                                if response.clicked(){
                                     self.selected_person_id=Some(other_id.clone());
                                     self.confirm_delete_person=None;
                                     self.refresh_selected_person();
@@ -2276,6 +2297,12 @@ impl KinforgeApp {
     fn tab_evidence(&mut self, root: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(root,|ui|{
             ui.heading("Competing evidence and claims");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.claim_person_only, "Selected person only");
+                if self.claim_person_only {
+                    ui.label(self.selected_person_id.as_ref().map(|id| self.person_label(id)).unwrap_or_else(|| "No person selected".into()));
+                }
+            });
             ui.label("Keep each source's assertion separate. An assessment never changes the family tree automatically.");
             ui.horizontal(|ui|{
                 ui.label("Filter by field or proposed value");
@@ -2296,12 +2323,25 @@ impl KinforgeApp {
             let query=self.claim_filter.to_lowercase();
             egui::ScrollArea::vertical().show(ui,|ui|{
                 for c in &claims {
+                    if self.claim_person_only && self.selected_person_id.as_ref() != Some(&c.person_id) { continue; }
                     if !c.field.to_lowercase().contains(&query) && !c.proposed_value.to_lowercase().contains(&query) {continue;}
                     ui.group(|ui|{
                         let person=self.people.iter().find(|p|p.id==c.person_id).map(|p|p.display_name()).unwrap_or_else(||c.person_id.to_string());
                         let source=self.sources.iter().find(|s|s.id==c.source_id).map(|s|s.title.clone()).unwrap_or_else(||c.source_id.to_string());
                         ui.strong(format!("{} — {}: {}",person,c.field,c.proposed_value));
-                        ui.label(format!("Source: {} | {}",source,c.locator.as_deref().unwrap_or("No locator")));
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(&source).clicked() && self.source_edit.is_none() {
+                                if let Some(record) = self.sources.iter().find(|s| s.id == c.source_id) {
+                                    self.source_edit = Some(SourceEdit::new(Some(record.clone())));
+                                    self.current_tab = Tab::Sources;
+                                }
+                            }
+                            ui.label(c.locator.as_deref().unwrap_or("No locator"));
+                            if tracked_control(ui.small_button("Source documents"), &format!("claim-documents:{}", c.id)).clicked() {
+                                self.media_library.scope(MediaEntityType::Source, c.source_id.as_str());
+                                self.current_tab = Tab::Media;
+                            }
+                        });
                         ui.label(format!("Source: {} · Information: {} · Evidence: {} · Assessment: {}",c.source_kind,c.information_kind,c.evidence_kind,c.status));
                         if let Some(text)=&c.transcription {ui.label(format!("Original wording: {text}"));}
                         if let Some(text)=&c.rationale {ui.label(format!("Reasoning: {text}"));}
@@ -2375,6 +2415,17 @@ impl KinforgeApp {
     fn tab_tasks(&mut self, root: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Research tasks");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.task_person_only, "Selected person only");
+                if self.task_person_only {
+                    ui.label(
+                        self.selected_person_id
+                            .as_ref()
+                            .map(|id| self.person_label(id))
+                            .unwrap_or_else(|| "No person selected".into()),
+                    );
+                }
+            });
             if tracked_action(ui, "Add research task").clicked() && self.task_edit.is_none() {
                 let mut task = Task::new("");
                 task.person_id = self.selected_person_id.clone();
@@ -2386,8 +2437,17 @@ impl KinforgeApp {
                     egui::ScrollArea::vertical()
                         .show(ui, |ui| {
                             for task in tasks {
+                                if self.task_person_only
+                                    && (self.selected_person_id.is_none()
+                                        || task.person_id != self.selected_person_id)
+                                {
+                                    continue;
+                                }
                                 ui.group(|ui| {
-                                    ui.strong(&task.description);
+                                    tracked_control(
+                                        ui.strong(&task.description),
+                                        &format!("task-row:{}", task.id),
+                                    );
                                     ui.label(format!(
                                         "{} priority | {}",
                                         task.priority, task.status
@@ -4123,6 +4183,72 @@ mod full_window_acceptance {
                 assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn profile_links_scope_evidence_and_tasks_to_selected_person() {
+        let app = Application::open_in_memory().unwrap();
+        let a = app.add_person(Some("A"), None, Sex::Unknown, None).unwrap();
+        let b = app.add_person(Some("B"), None, Sex::Unknown, None).unwrap();
+        let source = app
+            .add_source("Test register", None, None, None, None, None)
+            .unwrap();
+        let mut first = EvidenceClaim::new(a.id.clone(), source.id.clone());
+        first.field = "Birth date".into();
+        first.proposed_value = "1800".into();
+        let first = app.create_claim(first).unwrap();
+        let mut second = EvidenceClaim::new(b.id.clone(), source.id.clone());
+        second.field = "Birth date".into();
+        second.proposed_value = "1900".into();
+        let second = app.create_claim(second).unwrap();
+        let first_task = app
+            .add_task("First review", Some(a.id.clone()), TaskPriority::High, None)
+            .unwrap();
+        let second_task = app
+            .add_task(
+                "Second review",
+                Some(b.id.clone()),
+                TaskPriority::High,
+                None,
+            )
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.refresh_sources();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        click(&ctx, &mut ui, size, "Person evidence");
+        assert_eq!(ui.current_tab, Tab::Evidence);
+        assert!(ui.claim_person_only);
+        frame(&ctx, &mut ui, size, vec![]);
+        ACTION_RECTS.with(|r| {
+            let r = r.borrow();
+            assert!(r.contains_key(&format!("claim-documents:{}", first.id)));
+            assert!(!r.contains_key(&format!("claim-documents:{}", second.id)));
+        });
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("claim-documents:{}", first.id),
+        );
+        assert_eq!(ui.current_tab, Tab::Media);
+        click(&ctx, &mut ui, size, "tab:People");
+        click(&ctx, &mut ui, size, "Person research tasks");
+        assert_eq!(ui.current_tab, Tab::Tasks);
+        assert!(ui.task_person_only);
+        frame(&ctx, &mut ui, size, vec![]);
+        ACTION_RECTS.with(|r| {
+            let r = r.borrow();
+            assert!(r.contains_key(&format!("task-row:{}", first_task.id)));
+            assert!(!r.contains_key(&format!("task-row:{}", second_task.id)));
+        });
+        let app = ui.app.as_ref().unwrap();
+        assert_eq!(app.list_claims().unwrap().len(), 2);
+        assert_eq!(app.list_tasks().unwrap().len(), 2);
     }
 
     #[test]
