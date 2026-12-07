@@ -7,6 +7,7 @@ type Target = (MediaEntityType, String);
 #[derive(Default)]
 pub(super) struct Library {
     search: String,
+    bulk: bulk_media::Bulk,
     selected: Option<MediaId>,
     filter: Option<Target>,
     editor: Option<Editor>,
@@ -217,7 +218,7 @@ struct Deletion {
     confirmed: bool,
 }
 
-fn label(app: &Application, target: &Target) -> String {
+pub(super) fn label(app: &Application, target: &Target) -> String {
     let (kind, id) = target;
     let name = match kind {
         MediaEntityType::Person => PersonId::from_str(id)
@@ -371,6 +372,9 @@ impl Library {
                 }
                 ui.label("Search title, description, date or filename");
                 let search_changed = ui.text_edit_singleline(&mut self.search).changed();
+                if ui.button("Reviewed folder import").clicked() {
+                    self.bulk.open(self.filter.clone());
+                }
                 if ui.button("Preserve original").clicked() && self.editor.is_none() {
                     self.new_editor(true);
                 }
@@ -505,6 +509,7 @@ impl Library {
         let Some(app) = app else {
             return;
         };
+        self.bulk.show(ctx, app, status);
         let finished = if self
             .pdf_job
             .as_ref()

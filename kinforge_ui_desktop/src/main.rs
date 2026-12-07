@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup_settings;
+mod bulk_media;
 mod family_tree;
 mod geography;
 mod media_library;

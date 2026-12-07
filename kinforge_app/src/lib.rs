@@ -1164,6 +1164,43 @@ impl Application {
         })
     }
 
+    /// Preserve exactly the reviewed bytes. Duplicate detection and insertion share
+    /// one reserved write transaction, including any explicit source association.
+    /// A duplicate is not silently attached or renamed.
+    pub fn preserve_reviewed_media(
+        &self,
+        media: Media,
+        path: &Path,
+        expected_sha256: &str,
+        link: Option<(MediaEntityType, String)>,
+    ) -> KinforgeResult<Option<Media>> {
+        Self::validate_media(&media)?;
+        let original =
+            kinforge_storage::originals::ManagedOriginal::read_file(media.id.clone(), path)?;
+        if original.sha256 != expected_sha256 {
+            return Err(KinforgeError::Validation(
+                "Original changed since import review; scan again".into(),
+            ));
+        }
+        self.db.write_reserved(|| {
+            if self
+                .db
+                .list_original_info()?
+                .iter()
+                .any(|existing| existing.sha256 == original.sha256)
+            {
+                return Ok(None);
+            }
+            self.db.insert_media(&media)?;
+            self.db.insert_original(&original)?;
+            if let Some((kind, id)) = link {
+                self.db
+                    .insert_media_link(&MediaLink::new(media.id.clone(), kind, id))?;
+            }
+            Ok(Some(media))
+        })
+    }
+
     pub fn list_original_info(
         &self,
     ) -> KinforgeResult<Vec<kinforge_storage::originals::OriginalInfo>> {
