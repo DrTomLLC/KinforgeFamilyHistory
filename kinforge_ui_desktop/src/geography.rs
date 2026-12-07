@@ -12,6 +12,9 @@ pub(crate) struct Geography {
     include_unresolved_dates: bool,
     modern_boundaries: bool,
     location_labels: bool,
+    reference_path: Option<std::path::PathBuf>,
+    references: HashMap<String, LocationReference>,
+    reference_error: Option<String>,
 }
 impl Default for Geography {
     fn default() -> Self {
@@ -26,6 +29,9 @@ impl Default for Geography {
             include_unresolved_dates: true,
             modern_boundaries: false,
             location_labels: true,
+            reference_path: None,
+            references: HashMap::new(),
+            reference_error: None,
         }
     }
 }
@@ -98,6 +104,69 @@ fn draw_lines(
         }
     }
 }
+struct LocationReference {
+    name: String,
+    lat: f64,
+    lon: f64,
+    provenance: String,
+}
+fn parse_references(text: &str) -> Result<HashMap<String, LocationReference>, String> {
+    let mut result = HashMap::new();
+    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 5
+            || fields[0].is_empty()
+            || fields[1].is_empty()
+            || fields[4].trim().is_empty()
+        {
+            return Err(format!("Invalid location reference at line {}", index + 1));
+        }
+        let lat = fields[2]
+            .parse::<f64>()
+            .map_err(|_| "Invalid reference latitude")?;
+        let lon = fields[3]
+            .parse::<f64>()
+            .map_err(|_| "Invalid reference longitude")?;
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+            return Err("Reference coordinates out of range".into());
+        }
+        if result
+            .insert(
+                fields[0].into(),
+                LocationReference {
+                    name: fields[1].into(),
+                    lat,
+                    lon,
+                    provenance: fields[4].into(),
+                },
+            )
+            .is_some()
+        {
+            return Err("Duplicate location reference identifier".into());
+        }
+    }
+    Ok(result)
+}
+fn reference_for<'a>(
+    references: &'a HashMap<String, LocationReference>,
+    place: &Place,
+) -> Option<&'a LocationReference> {
+    if place.latitude.is_some() || place.longitude.is_some() {
+        return None;
+    }
+    references
+        .get(&place.id.as_str())
+        .filter(|r| r.name == place.name)
+}
+fn display_coordinates(
+    references: &HashMap<String, LocationReference>,
+    place: &Place,
+) -> Option<(f64, f64)> {
+    coordinates(place).or_else(|| reference_for(references, place).map(|r| (r.lat, r.lon)))
+}
 fn coordinates(place: &Place) -> Option<(f64, f64)> {
     match (place.latitude, place.longitude) {
         (Some(lat), Some(lon))
@@ -133,11 +202,45 @@ pub(crate) enum Action {
 }
 
 impl Geography {
+    pub(crate) fn configure_references(&mut self, path: std::path::PathBuf) {
+        if self.reference_path.as_ref() == Some(&path) {
+            return;
+        }
+        self.reference_path = Some(path);
+        self.reload_references();
+    }
+    fn reload_references(&mut self) {
+        self.references.clear();
+        self.reference_error = None;
+        let Some(path) = self.reference_path.as_ref() else {
+            return;
+        };
+        let result = (|| -> Result<_, String> {
+            use std::io::Read;
+            let file = match std::fs::File::open(path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut text = String::new();
+            file.take(65537)
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())?;
+            if text.len() > 65536 {
+                return Err("Location reference file exceeds 64 KiB".into());
+            }
+            parse_references(&text)
+        })();
+        match result {
+            Ok(values) => self.references = values,
+            Err(e) => self.reference_error = Some(e),
+        }
+    }
     pub(crate) fn focus_location(&mut self, place: &Place) {
         self.selected = Some(place.id.clone());
         self.focus_only = false;
         self.period_filter = false;
-        if let Some((lat, lon)) = coordinates(place) {
+        if let Some((lat, lon)) = display_coordinates(&self.references, place) {
             self.center = egui::vec2(lon as f32, lat as f32);
             self.zoom = 8.0;
         }
@@ -150,6 +253,13 @@ impl Geography {
     ) -> Option<Action> {
         ui.heading("Historical locations");
         ui.label("Offline geographic reference · Natural Earth modern generalized coastline. No historical borders or travel routes are inferred.");
+        ui.horizontal_wrapped(|ui|{
+            if ui.small_button("Reload location references").clicked(){self.reload_references();}
+            if !self.references.is_empty(){ui.label("Settlement references are approximate, source-linked and not saved as event coordinates.");}
+        });
+        if let Some(error) = &self.reference_error {
+            ui.colored_label(egui::Color32::RED, format!("Location references: {error}"));
+        }
         if focal.is_some() {
             ui.checkbox(&mut self.focus_only, "Limit to selected individual");
         } else {
@@ -217,7 +327,9 @@ impl Geography {
             .collect();
         let plotted: Vec<_> = visible
             .iter()
-            .filter_map(|p| coordinates(p).map(|(lat, lon)| (*p, lat, lon)))
+            .filter_map(|p| {
+                display_coordinates(&self.references, p).map(|(lat, lon)| (*p, lat, lon))
+            })
             .collect();
         ui.label(format!(
             "{} coordinate locations / {} locations without valid coordinates",
@@ -228,7 +340,11 @@ impl Geography {
             ui.label("Lines show straight connections between chronologically separated recorded events, not documented migration routes.");
         }
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut self.zoom, 1.0..=20.0).text("Map zoom"));
+            ui.add(
+                egui::Slider::new(&mut self.zoom, 1.0..=1000.0)
+                    .logarithmic(true)
+                    .text("Map zoom"),
+            );
             if ui.button("World view").clicked() {
                 self.zoom = 1.0;
                 self.center = egui::Vec2::ZERO;
@@ -246,11 +362,20 @@ impl Geography {
                     ((min_lon + max_lon) / 2.) as f32,
                     ((min_lat + max_lat) / 2.) as f32,
                 );
-                self.zoom = ((340.0 / (max_lon - min_lon).max(8.0))
-                    .min(160.0 / (max_lat - min_lat).max(8.0)) as f32)
-                    .clamp(1.0, 20.0);
+                self.zoom = ((340.0 / (max_lon - min_lon).max(0.1))
+                    .min(160.0 / (max_lat - min_lat).max(0.1)) as f32)
+                    .clamp(1.0, 1000.0);
             }
-            ui.label("Drag the map to pan");
+            if ui.button("Zoom to selected place").clicked() {
+                if let Some((_, lat, lon)) = plotted
+                    .iter()
+                    .find(|(p, _, _)| self.selected.as_ref() == Some(&p.id))
+                {
+                    self.center = egui::vec2(*lon as f32, *lat as f32);
+                    self.zoom = 600.0;
+                }
+            }
+            ui.label("Drag to pan; basemap is generalized, not a street map.");
         });
         let width = ui.available_width().max(240.0);
         let (rect, drag) = ui.allocate_exact_size(egui::vec2(width, 320.0), egui::Sense::drag());
@@ -396,9 +521,13 @@ impl Geography {
                     {
                         self.selected = Some(place.id.clone());
                     }
-                    match coordinates(place) {
+                    match display_coordinates(&self.references, place) {
                         Some((lat, lon)) => {
                             ui.label(format!("{lat:.4}, {lon:.4}"));
+                            if let Some(reference) = reference_for(&self.references, place) {
+                                ui.label("Settlement reference")
+                                    .on_hover_text(&reference.provenance);
+                            }
                         }
                         None => {
                             ui.label("Coordinates not recorded");
@@ -451,6 +580,21 @@ impl Geography {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settlement_reference_requires_exact_place_and_never_overrides_stored_coordinates() {
+        let mut p = Place::new("Recorded place");
+        let row = format!("{}\t{}\t48.5\t7.9\tGazetteer reference", p.id, p.name);
+        let refs = parse_references(&row).unwrap();
+        assert_eq!(display_coordinates(&refs, &p), Some((48.5, 7.9)));
+        assert!(p.latitude.is_none());
+        p.name = "Different place".into();
+        assert_eq!(display_coordinates(&refs, &p), None);
+        p.name = "Recorded place".into();
+        p.latitude = Some(49.0);
+        p.longitude = Some(8.0);
+        assert_eq!(display_coordinates(&refs, &p), Some((49.0, 8.0)));
+        assert!(parse_references("x\tplace\t91\t8\tsource").is_err());
+    }
     #[test]
     fn detailed_reference_assets_preserve_pinned_geometry() {
         for (lines, n) in [(detailed_coastlines(), 1429), (modern_boundaries(), 333)] {

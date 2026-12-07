@@ -1409,6 +1409,10 @@ impl KinforgeApp {
     }
 
     fn tab_geography(&mut self, root: &mut egui::Ui) {
+        if let Some(parent) = std::path::Path::new(&self.db_path_str).parent() {
+            self.geography
+                .configure_references(parent.join("location-references.tsv"));
+        }
         egui::CentralPanel::default().show_inside(root, |ui| {
             let Some(app) = self.app.as_ref() else {
                 return;

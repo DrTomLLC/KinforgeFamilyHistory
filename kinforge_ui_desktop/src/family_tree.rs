@@ -1,4 +1,6 @@
 use eframe::egui;
+#[path = "pedigree.rs"]
+mod pedigree;
 #[path = "spatial_tree.rs"]
 mod spatial_tree;
 use kinforge_core::models::*;
@@ -22,6 +24,7 @@ pub(crate) struct Tree {
     biological_only: bool,
     spatial: spatial_tree::Spatial,
     show_spatial: bool,
+    show_pedigree: bool,
     path_target: Option<PersonId>,
     path_search: String,
 }
@@ -38,6 +41,7 @@ impl Default for Tree {
             biological_only: false,
             spatial: spatial_tree::Spatial::default(),
             show_spatial: false,
+            show_pedigree: false,
             path_target: None,
             path_search: String::new(),
         }
@@ -354,9 +358,42 @@ impl Tree {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.show_spatial, false, "2D chart");
-            ui.selectable_value(&mut self.show_spatial, true, "3D spatial graph");
+            if ui
+                .selectable_label(!self.show_spatial && !self.show_pedigree, "2D chart")
+                .clicked()
+            {
+                self.show_spatial = false;
+                self.show_pedigree = false;
+            }
+            if ui
+                .selectable_label(self.show_pedigree, "Pedigree chart")
+                .clicked()
+            {
+                self.show_pedigree = true;
+                self.show_spatial = false;
+                self.direction = Direction::Ancestors;
+            }
+            if ui
+                .selectable_label(self.show_spatial, "3D spatial graph")
+                .clicked()
+            {
+                self.show_spatial = true;
+                self.show_pedigree = false;
+            }
         });
+        if self.show_pedigree {
+            if self.direction != Direction::Ancestors {
+                self.show_pedigree = false;
+            } else {
+                self.depth = self.depth.clamp(1, 5);
+                if let Some(id) =
+                    pedigree::show(ui, focal, people, relationships, self.depth, self.zoom)
+                {
+                    action = Some(Action::Focus(id));
+                }
+                return action;
+            }
+        }
         let mut highlight = HashSet::new();
         ui.collapsing("Explore relationship path",|ui|{
             ui.label("Find the shortest chain of recorded links. This is not a genetic relatedness calculation.");
