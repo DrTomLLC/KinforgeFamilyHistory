@@ -3782,3 +3782,47 @@ fn event_edits_and_reviewed_merges_preserve_all_adoption_participants() {
     );
     assert_eq!(a.list_people().unwrap().len(), 3);
 }
+
+#[test]
+fn event_place_reuse_is_atomic_and_ambiguous_names_require_identity() {
+    let a = app();
+    let person = a.add_person(None, None, Sex::Unknown, None).unwrap();
+    let place = a.add_place("Example locality", None, None, None).unwrap();
+    let event = a
+        .add_event(
+            person.id.clone(),
+            EventType::Census,
+            None,
+            Some(" Example locality "),
+            None,
+        )
+        .unwrap();
+    assert_eq!(event.place_id, Some(place.id.clone()));
+    assert_eq!(a.list_places().unwrap().len(), 1);
+    let duplicate = a
+        .add_place("Example locality", Some(10.), Some(20.), None)
+        .unwrap();
+    let before = a.list_events_for_person(&person.id).unwrap();
+    assert!(a
+        .add_event(
+            person.id.clone(),
+            EventType::Census,
+            None,
+            Some("EXAMPLE LOCALITY"),
+            None
+        )
+        .is_err());
+    assert_eq!(a.list_events_for_person(&person.id).unwrap(), before);
+    assert_eq!(a.list_places().unwrap().len(), 2);
+    let chosen = a
+        .add_event_at_place(
+            person.id,
+            EventType::Census,
+            None,
+            Some(duplicate.id.clone()),
+            None,
+        )
+        .unwrap();
+    assert_eq!(chosen.place_id, Some(duplicate.id));
+    assert!(a.find_or_create_place("   ").is_err());
+}

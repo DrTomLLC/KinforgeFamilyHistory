@@ -21,9 +21,12 @@ pub enum EventCommands {
         /// Second date for 'between' qualifier (YYYY-MM-DD)
         #[arg(long)]
         date2: Option<String>,
-        /// Optional place name
-        #[arg(long)]
+        /// Optional place name (reuse only an unambiguous match)
+        #[arg(long, conflicts_with = "place_id")]
         place: Option<String>,
+        /// Existing place UUID or unique prefix
+        #[arg(long)]
+        place_id: Option<String>,
         #[arg(long)]
         notes: Option<String>,
     },
@@ -121,6 +124,7 @@ pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {
             qualifier,
             date2,
             place,
+            place_id,
             notes,
         } => {
             let pid = app.resolve_person_id(&person)?;
@@ -132,8 +136,17 @@ pub fn handle(cmd: EventCommands, app: &Application) -> Result<()> {
             } else {
                 None
             };
-            let event =
-                app.add_event(pid, etype, event_date, place.as_deref(), notes.as_deref())?;
+            let event = if let Some(id) = place_id {
+                app.add_event_at_place(
+                    pid,
+                    etype,
+                    event_date,
+                    Some(app.resolve_place_id(&id)?),
+                    notes.as_deref(),
+                )?
+            } else {
+                app.add_event(pid, etype, event_date, place.as_deref(), notes.as_deref())?
+            };
             println!(
                 "{} {} {}",
                 "Added:".green().bold(),

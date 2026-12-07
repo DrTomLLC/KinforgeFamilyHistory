@@ -687,10 +687,7 @@ impl Application {
             event.notes = notes.map(str::to_owned);
             validation::validate_event(&event)?;
             event.place_id = if let Some(name) = place_name {
-                let place = Place::new(name);
-                validation::validate_place(&place)?;
-                self.db.insert_place(&place)?;
-                Some(place.id)
+                Some(self.find_or_create_place(name)?)
             } else {
                 None
             };
@@ -837,19 +834,30 @@ impl Application {
     }
 
     /// Find a place by exact name (case-insensitive) or create it if absent.
+    /// Reuse a uniquely named place. Ambiguous identities require an explicit ID.
+    /// The lookup and possible insertion share a transaction.
     pub fn find_or_create_place(&self, name: &str) -> KinforgeResult<PlaceId> {
-        let lower = name.to_lowercase();
-        if let Some(existing) = self
-            .db
-            .list_places()?
-            .into_iter()
-            .find(|p| p.name.to_lowercase() == lower)
-        {
-            return Ok(existing.id);
-        }
-        let place = Place::new(name);
-        self.db.insert_place(&place)?;
-        Ok(place.id)
+        let name = name.trim();
+        let proposed = Place::new(name);
+        validation::validate_place(&proposed)?;
+        self.db.atomic(|| {
+            let lower = name.to_lowercase();
+            let mut matches = self
+                .db
+                .list_places()?
+                .into_iter()
+                .filter(|p| p.name.trim().to_lowercase() == lower);
+            if let Some(existing) = matches.next() {
+                if matches.next().is_some() {
+                    return Err(KinforgeError::Validation(
+                        "Multiple places share this name; select the intended place by ID".into(),
+                    ));
+                }
+                return Ok(existing.id);
+            }
+            self.db.insert_place(&proposed)?;
+            Ok(proposed.id)
+        })
     }
 
     // ── Relationships ──────────────────────────────────────────────────────
