@@ -39,7 +39,8 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
         media_links.extend(db.list_media_links_for_media(&item.id)?);
     }
     let events = db.list_all_events()?;
-    let version = if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
+    let claims = db.list_claims()?;
+    let version = if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
     let export = KinforgeExport {
         version: version.to_string(),
         people: db.list_people()?,
@@ -52,7 +53,7 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
         media_links: Some(media_links),
         tasks: Some(db.list_tasks()?),
         originals: Some(db.list_portable_originals()?),
-        claims: Some(db.list_claims()?),
+        claims: Some(claims),
     };
 
     serde_json::to_writer_pretty(&mut *writer, &export)
@@ -76,6 +77,17 @@ fn import_json_inner<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<I
 fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
     let export: KinforgeExport =
         serde_json::from_str(content).map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
+    if export.version != "1.6.0"
+        && export.claims.as_ref().is_some_and(|claims| {
+            claims
+                .iter()
+                .any(|c| c.translation.is_some() || c.translation_notes.is_some())
+        })
+    {
+        return Err(KinforgeError::ImportExport(
+            "Translation fields require archive version 1.6.0".into(),
+        ));
+    }
     match export.version.as_str() {
         "0.1.0" => {}
         "1.0.0"
@@ -96,13 +108,13 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
                 "Incomplete v1.1.0 archive".into(),
             ))
         }
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0"
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0"
             if export.media.is_some()
                 && export.media_links.is_some()
                 && export.tasks.is_some()
                 && export.originals.is_some()
                 && export.claims.is_some() => {}
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" => {
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" => {
             return Err(KinforgeError::ImportExport(
                 "Incomplete modern archive".into(),
             ))
@@ -113,18 +125,19 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
             )))
         }
     }
-    if !matches!(export.version.as_str(), "1.3.0" | "1.4.0" | "1.5.0")
-        && export.events.iter().any(|e| {
-            e.partner_id.is_some()
-                || e.additional_parent_id.is_some()
-                || e.event_type == EventType::Adoption
-        })
-    {
+    if !matches!(
+        export.version.as_str(),
+        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0"
+    ) && export.events.iter().any(|e| {
+        e.partner_id.is_some()
+            || e.additional_parent_id.is_some()
+            || e.event_type == EventType::Adoption
+    }) {
         return Err(KinforgeError::ImportExport(
             "Joint and adoption events require archive v1.3.0".into(),
         ));
     }
-    if !matches!(export.version.as_str(), "1.4.0" | "1.5.0")
+    if !matches!(export.version.as_str(), "1.4.0" | "1.5.0" | "1.6.0")
         && export.events.iter().any(|e| {
             e.description.is_some()
                 || matches!(
@@ -508,6 +521,41 @@ mod transaction_tests {
     }
 
     #[test]
+    fn translation_archive_versions_preserve_originals_and_reject_mislabeled_data() {
+        let db = Database::open_in_memory().unwrap();
+        let p = Person::new(Sex::Unknown);
+        let source = Source::new("Record");
+        db.insert_person(&p).unwrap();
+        db.insert_source(&source).unwrap();
+        let mut claim = EvidenceClaim::new(p.id.clone(), source.id.clone());
+        claim.field = "Birth".into();
+        claim.proposed_value = "Recorded date".into();
+        claim.transcription = Some("Original wording".into());
+        db.insert_claim(&claim).unwrap();
+        let mut legacy = Vec::new();
+        export_json(&db, &mut legacy).unwrap();
+        let old: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+        assert_eq!(old["version"], "1.2.0");
+        assert!(old["claims"][0].get("translation").is_none());
+        claim.translation = Some("Translated wording".into());
+        claim.translation_notes = Some("English; uncertain letter".into());
+        db.update_claim(&claim).unwrap();
+        let mut modern = Vec::new();
+        export_json(&db, &mut modern).unwrap();
+        let mut archive: serde_json::Value = serde_json::from_slice(&modern).unwrap();
+        assert_eq!(archive["version"], "1.6.0");
+        let restored = Database::open_in_memory().unwrap();
+        import_json(&restored, &mut modern.as_slice()).unwrap();
+        assert_eq!(restored.get_claim(&claim.id).unwrap(), claim);
+        archive["version"] = serde_json::Value::String("1.5.0".into());
+        let invalid = serde_json::to_vec(&archive).unwrap();
+        let empty = Database::open_in_memory().unwrap();
+        assert!(import_json(&empty, &mut invalid.as_slice()).is_err());
+        assert!(empty.list_people().unwrap().is_empty());
+        assert!(empty.list_claims().unwrap().is_empty());
+    }
+
+    #[test]
     fn competing_claims_roundtrip_without_promoting_to_tree() {
         let db = Database::open_in_memory().unwrap();
         let p = Person::new(Sex::Unknown);
@@ -520,6 +568,8 @@ mod transaction_tests {
         ca.field = "Mother".into();
         ca.proposed_value = "First reading".into();
         ca.transcription = Some("Preserve original spelling".into());
+        ca.translation = Some("Separate translated wording".into());
+        ca.translation_notes = Some("Target language English; uncertain reading".into());
         ca.source_kind = SourceKind::Original;
         let mut cb = EvidenceClaim::new(p.id.clone(), b.id.clone());
         cb.field = "Mother".into();

@@ -27,6 +27,12 @@ pub struct EvidenceClaim {
     pub proposed_value: String,
     pub locator: Option<String>,
     pub transcription: Option<String>,
+    /// A separately recorded translation, never a substitute for the source wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
+    /// Translator, target language, uncertainties and other translation provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_notes: Option<String>,
     pub source_kind: SourceKind,
     pub information_kind: InformationKind,
     pub evidence_kind: EvidenceKind,
@@ -44,6 +50,8 @@ impl EvidenceClaim {
             proposed_value: String::new(),
             locator: None,
             transcription: None,
+            translation: None,
+            translation_notes: None,
             source_kind: SourceKind::Unknown,
             information_kind: InformationKind::Unknown,
             evidence_kind: EvidenceKind::Unknown,

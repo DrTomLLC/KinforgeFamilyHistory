@@ -46,6 +46,10 @@ pub enum ClaimCommands {
         locator: Option<String>,
         #[arg(long)]
         transcription: Option<String>,
+        #[arg(long)]
+        translation: Option<String>,
+        #[arg(long)]
+        translation_notes: Option<String>,
         #[arg(long, value_enum, default_value = "unknown")]
         source_kind: SourceClass,
         #[arg(long, value_enum, default_value = "unknown")]
@@ -77,6 +81,8 @@ pub fn handle(cmd: ClaimCommands, app: &Application) -> Result<()> {
             value,
             locator,
             transcription,
+            translation,
+            translation_notes,
             source_kind,
             information_kind,
             evidence_kind,
@@ -89,6 +95,8 @@ pub fn handle(cmd: ClaimCommands, app: &Application) -> Result<()> {
             c.proposed_value = value;
             c.locator = locator;
             c.transcription = transcription;
+            c.translation = translation;
+            c.translation_notes = translation_notes;
             c.source_kind = match source_kind {
                 SourceClass::Unknown => SourceKind::Unknown,
                 SourceClass::Original => SourceKind::Original,
@@ -130,6 +138,12 @@ pub fn handle(cmd: ClaimCommands, app: &Application) -> Result<()> {
                 );
                 if let Some(v) = c.transcription {
                     println!("  Transcription: {v}");
+                }
+                if let Some(v) = c.translation {
+                    println!("  Translation: {v}");
+                }
+                if let Some(v) = c.translation_notes {
+                    println!("  Translation provenance: {v}");
                 }
                 if let Some(v) = c.rationale {
                     println!("  Reasoning: {v}");

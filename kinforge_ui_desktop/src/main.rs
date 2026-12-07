@@ -2352,6 +2352,8 @@ impl KinforgeApp {
                         });
                         ui.label(format!("Source: {} · Information: {} · Evidence: {} · Assessment: {}",c.source_kind,c.information_kind,c.evidence_kind,c.status));
                         if let Some(text)=&c.transcription {ui.label(format!("Original wording: {text}"));}
+                        if let Some(text)=&c.translation {ui.label(format!("Translation: {text}"));}
+                        if let Some(text)=&c.translation_notes {ui.label(format!("Translation provenance: {text}"));}
                         if let Some(text)=&c.rationale {ui.label(format!("Reasoning: {text}"));}
                         let conflict=claims.iter().any(|other|other.id!=c.id && other.person_id==c.person_id
                             && other.field.trim().eq_ignore_ascii_case(c.field.trim())
@@ -2372,7 +2374,7 @@ impl KinforgeApp {
             let mut save = false;
             let mut cancel = false;
             egui::Window::new("Evidence claim").open(&mut open).resizable(true).show(ctx,|ui|{
-                egui::ScrollArea::vertical().max_height(500.0).show(ui,|ui|{
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-190.0).clamp(120.0,350.0)).show(ui,|ui|{
                     ui.add_enabled_ui(original.is_none(),|ui|{
                         egui::ComboBox::from_id_salt("claim_person").selected_text(self.person_label(&draft.person_id)).show_ui(ui,|ui|{
                             for p in &self.people {ui.selectable_value(&mut draft.person_id,p.id.clone(),p.display_name());}
@@ -2386,6 +2388,10 @@ impl KinforgeApp {
                     ui.label("Proposed value");tracked_control(ui.text_edit_singleline(&mut draft.proposed_value), "claim:value");
                     edit_optional(ui,"Page / entry / image locator",&mut draft.locator,false);
                     edit_optional(ui,"Diplomatic transcription",&mut draft.transcription,true);
+                    ui.collapsing("Translation and provenance", |ui| {
+                        edit_optional(ui,"Translation (separate from original wording)",&mut draft.translation,true);
+                        edit_optional(ui,"Translation provenance / language / uncertainties",&mut draft.translation_notes,true);
+                    });
                     macro_rules! chooser {($id:literal,$label:literal,$field:ident,$($v:expr),+) => {{
                         ui.label($label);
                         egui::ComboBox::from_id_salt($id).selected_text(draft.$field.to_string()).show_ui(ui,|ui|{

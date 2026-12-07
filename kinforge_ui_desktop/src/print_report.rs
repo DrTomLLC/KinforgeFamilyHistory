@@ -103,8 +103,8 @@ pub(crate) fn family(
             }).collect::<Vec<_>>();
             table(&mut out,&["Individual","Relationship to this person","Notes"],&rows);
             out.push_str("<h3>Independent source assertions</h3>");
-            let rows=claims.iter().filter(|c|c.person_id==p.id).map(|c|vec![c.field.clone(),c.proposed_value.clone(),sources.get(&c.source_id).cloned().unwrap_or_default(),c.locator.clone().unwrap_or_default(),c.transcription.clone().unwrap_or_default(),format!("{}\n{}",c.status,c.rationale.as_deref().unwrap_or(""))]).collect::<Vec<_>>();
-            table(&mut out,&["Field","Assertion","Source","Locator","Original wording","Assessment"],&rows);
+            let rows=claims.iter().filter(|c|c.person_id==p.id).map(|c|vec![c.field.clone(),c.proposed_value.clone(),sources.get(&c.source_id).cloned().unwrap_or_default(),c.locator.clone().unwrap_or_default(),c.transcription.clone().unwrap_or_default(),c.translation.clone().unwrap_or_default(),c.translation_notes.clone().unwrap_or_default(),format!("{}\n{}",c.status,c.rationale.as_deref().unwrap_or(""))]).collect::<Vec<_>>();
+            table(&mut out,&["Field","Assertion","Source","Locator","Original wording","Translation","Translation provenance","Assessment"],&rows);
             out.push_str("<h3>Research tasks</h3>");
             let rows=app.list_tasks_for_person(&p.id)?.iter().map(|t|vec![t.description.clone(),t.status.to_string(),t.notes.clone().unwrap_or_default()]).collect::<Vec<_>>();
             table(&mut out,&["Task","Status","Notes"],&rows);

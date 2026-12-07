@@ -620,6 +620,8 @@ impl Library {
                                         ui.label(format!("Person: {}",app.get_person(&c.person_id).map(|p|p.display_name()).unwrap_or_else(|_|"Unavailable person".into())));
                                         ui.label(format!("Locator: {}",c.locator.as_deref().unwrap_or("Not recorded")));
                                         ui.label(format!("Original wording: {}",c.transcription.as_deref().unwrap_or("Not transcribed")));
+                                        ui.label(format!("Translation: {}",c.translation.as_deref().unwrap_or("Not translated")));
+                                        if let Some(notes)=&c.translation_notes {ui.label(format!("Translation provenance: {notes}"));}
                                         ui.label(format!("Reasoning: {}",c.rationale.as_deref().unwrap_or("")));
                                         if tracked_control(ui.small_button("Review / edit assertion"),&format!("document-claim:{}",c.id)).clicked(){
                                             self.requested_claim=Some(c.clone());
@@ -1123,6 +1125,8 @@ mod tests {
         });
         let mut changed = claim.clone();
         changed.transcription = Some("Revised transcription".into());
+        changed.translation = Some("Separate translation".into());
+        changed.translation_notes = Some("English; reading uncertain".into());
         app.update_claim_checked(&claim, changed.clone()).unwrap();
         lib.refresh_research(&app);
         let (_, Some(Ok(preview))) = lib.preview.as_ref().unwrap() else {
