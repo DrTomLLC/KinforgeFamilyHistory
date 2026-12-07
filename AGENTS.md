@@ -7,8 +7,12 @@ toolchain or virtual environment on the owner workstation; no SMB builds.
 No paid CI or new hardware. Coordinate with other projects.
 
 Before work, inspect existing checkouts, worktrees, processes, git status,
-remote refs and available storage. Require at least 20% free capacity after
-projected peak use. Reuse one checkout and bounded shared caches. Initial
+remote refs and available storage. On Zen, the owner expressly overrides the
+percentage-based capacity gate (2026-12-07). Use measured absolute headroom
+and projected peak use; reuse the existing cache. For the current cached build
+batch, require at least 35 GiB before compilation and 25 GiB before staging;
+reassess measured requirements for future batches, do not treat these floors
+as disk exhaustion or as a percentage requirement. Reuse one checkout and bounded shared caches. Initial
 project budget: 15 GiB build output, 2 GiB temporary tests; NAS source
 250 MB, temporary workspaces 1 GB, logs 250 MB, releases 1 GB.
 Do not create duplicate build trees; stop before budget exhaustion.

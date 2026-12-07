@@ -42,7 +42,7 @@ These already-deployed internal invariants were freshly exercised. They do not f
 | KF-13.02 | Conflict-aware collaboration, sync, roles and additional platforms | PARTIAL |
 | KF-14.02 | WAL, migrations, recoverable operations, corruption/crash resilience and rollback | PARTIAL; SPDE foundation previously qualified |
 | KF-14.03 | 100k-person latency, 1m stress where feasible, 10k archive catalog, 60fps target | PLANNED |
-| KF-14.04 | Build capacity, bounded caches, release lifecycle, privacy and deployment | BLOCKED for new builds by 20% headroom requirement |
+| KF-14.04 | Build capacity, bounded caches, release lifecycle, privacy and deployment | IN PROGRESS; owner-overridden percentage gate; measured absolute headroom |
 
 ## Competitive traceability
 See PRODUCT-STANDARD.md for dated source references. Documentation comparison is not hands-on qualification. Primary targets: KF-01/04 Legacy, RootsMagic, Family Historian and academic reference managers; KF-02/10 Gramps and GEDCOM standards; KF-03/12 archival viewers and Heredis; KF-05/06 Heredis, MacFamilyTree and Family Historian; KF-07 MacFamilyTree and specialist 3D/GIS; KF-08 MacFamilyTree and historical GIS; KF-09 FTM, Heredis and Family Historian; KF-11 MyHeritage and genetic tools; KF-13 Ancestry, FamilySearch, FTM, Gramps and webtrees; KF-14 all comparable local products. Version-specific scenario comparisons, measured tradeoffs and superiority evidence remain required.
@@ -52,3 +52,5 @@ Baseline installed application: 5a5a828ab8b58fe8b0ee1b28de1d1c9f88a17123. Produc
 Current qualification: independent verified private research candidate with exact preservation of established genealogy; proposed investigation tasks only. Evidence retained privately on NAS and workstation, referenced by SPDE checkpoint. No private records, IDs, originals or render captures in Git. Candidate not promoted; active user session preserved.
 Zen C: 47.39 GiB free of 952.76 GiB at preflight (4.97%), below mandatory 20% even before projected build use. No new compile or application source changes. Staged evidence 26.3 MiB retained for review and reproducibility; no unrelated deletion or valid-backup deletion. Alternative authorized build capacity must meet policy; no bypass of resource gate.
 Native desktop inspection unavailable in previous qualification; owner visual acceptance open. Next executable: reconcile eligible build storage and implement source/region research workflow and native visual reconstruction. Advance independent private research and qualification while build is blocked.
+
+2026-12-07 owner directive: proceed with native Zen builds despite the previous percentage rule. Existing bounded cache reused, actual physical free capacity checked. No unrelated file deletion or paid resources. Earlier capacity entry is historical, not an active blocker.
