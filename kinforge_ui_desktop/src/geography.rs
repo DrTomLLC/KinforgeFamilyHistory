@@ -22,6 +22,7 @@ pub(crate) struct Geography {
     historical_error: Option<String>,
     historical_enabled: bool,
     historical_year: i32,
+    rasters: crate::historical_raster::Rasters,
 }
 impl Default for Geography {
     fn default() -> Self {
@@ -46,6 +47,7 @@ impl Default for Geography {
             historical_error: None,
             historical_enabled: false,
             historical_year: 1837,
+            rasters: Default::default(),
         }
     }
 }
@@ -290,6 +292,7 @@ impl Geography {
         if self.reference_path.as_ref() == Some(&path) {
             return;
         }
+        self.rasters.configure(&path);
         self.reference_path = Some(path);
         self.reload_references();
         self.reload_historical();
@@ -461,7 +464,7 @@ impl Geography {
             if ui.small_button("Reload historical overlays").clicked() {
                 self.reload_historical();
             }
-            if self.historical_enabled {
+            {
                 ui.add(
                     egui::DragValue::new(&mut self.historical_year)
                         .range(-9999..=9999)
@@ -484,6 +487,13 @@ impl Geography {
                 for l in &active {ui.add(egui::Label::new(format!("{} | {} to {} | {}",l.name,l.from,l.to,l.provenance)).wrap());}
                 ui.small("Gold lines: supplied historical geometry. Modern reference borders are separate. Map year is independent of the event filter; this is not a claim about travel.");
             });
+        }
+        if let Some((center, zoom)) =
+            self.rasters
+                .controls(ui, &mut self.historical_year, self.globe_view)
+        {
+            self.center = center;
+            self.zoom = zoom;
         }
         crate::event_order::sort_events(&mut events);
         let mut counts = HashMap::<PlaceId, usize>::new();
@@ -628,6 +638,7 @@ impl Geography {
             };
             let painter = ui.painter_at(area);
             painter.rect_filled(area, 4.0, ui.visuals().faint_bg_color);
+            self.rasters.draw(&painter, self.historical_year, &project);
             let coastline =
                 egui::Stroke::new(1.0_f32, ui.visuals().text_color().gamma_multiply(0.65));
             draw_lines(

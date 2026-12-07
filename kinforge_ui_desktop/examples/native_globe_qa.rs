@@ -16,6 +16,8 @@ mod geographic_globe;
 #[allow(dead_code)]
 #[path = "../src/geography.rs"]
 mod geography;
+#[path = "../src/historical_raster.rs"]
+mod historical_raster;
 #[allow(dead_code)]
 #[path = "../src/spatial_mesh.rs"]
 mod spatial_mesh;

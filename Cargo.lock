@@ -1688,6 +1688,7 @@ dependencies = [
  "kinforge_reports",
  "kinforge_storage",
  "serde_json",
+ "sha2",
  "windows",
 ]
 
