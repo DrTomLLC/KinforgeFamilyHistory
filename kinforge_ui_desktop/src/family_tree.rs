@@ -609,10 +609,41 @@ impl Tree {
             }
             return action;
         }
-        let rows = chart_rows(&g, self.direction);
+        let mut rows = chart_rows(&g, self.direction);
         let vitals = vital_labels(events);
-        let card = egui::vec2(244.0, 82.0) * self.zoom;
-        let step = egui::vec2(272.0, 142.0) * self.zoom;
+        let available = ui.available_width();
+        let compact = self.direction == Direction::Family;
+        let desired = 244.0 * self.zoom;
+        let columns = ((available - 52.) / (desired.min(202. * self.zoom) + 14.))
+            .floor()
+            .max(1.) as usize;
+        let card_width = if compact {
+            desired.min(((available - 52.) / columns as f32 - 14.).max(172. * self.zoom))
+        } else {
+            desired
+        };
+        if compact {
+            rows = rows
+                .into_iter()
+                .flat_map(|(label, row)| {
+                    row.chunks(columns)
+                        .enumerate()
+                        .map(|(i, chunk)| {
+                            (
+                                if i == 0 {
+                                    label.clone()
+                                } else {
+                                    format!("{label} - continued")
+                                },
+                                chunk.to_vec(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+        }
+        let card = egui::vec2(card_width, 78. * self.zoom);
+        let step = egui::vec2(card.x + 14., card.y + 42.);
         let cols = rows.iter().map(|(_, row)| row.len()).max().unwrap_or(1);
         let count: usize = rows.iter().map(|(_, row)| row.len()).sum();
         ui.horizontal_wrapped(|ui| {
@@ -623,36 +654,40 @@ impl Tree {
             }
         });
         egui::ScrollArea::both()
-            .id_salt("family_chart")
+            .id_salt(("family_chart", compact))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let w = (cols as f32 * step.x + 36.0).max(ui.available_width());
-                let h = (rows.len() as f32 * step.y + 28.0).max(ui.available_height());
+                let w = (cols as f32 * step.x + 38.0).max(ui.available_width());
+                let h = (rows.len() as f32 * step.y + 20.0).max(ui.available_height());
                 let (area, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
                 let painter = ui.painter_at(area);
-                painter.rect_filled(area, 0.0, egui::Color32::from_rgb(17, 23, 31));
+                painter.rect_filled(area, 5.0, egui::Color32::from_rgb(237, 240, 240));
                 let mut rects = HashMap::new();
+                let mut row_index = HashMap::new();
                 for (i, (label, row)) in rows.iter().enumerate() {
-                    let top = area.top() + 12. + i as f32 * step.y;
+                    let top = area.top() + 10. + i as f32 * step.y;
                     let band = egui::Rect::from_min_size(
                         egui::pos2(area.left() + 6., top),
-                        egui::vec2(w - 12., step.y - 10.),
+                        egui::vec2(w - 12., step.y - 6.),
                     );
-                    painter.rect_filled(band, 8.0, egui::Color32::from_rgb(23, 31, 41));
+                    if i % 2 == 0 {
+                        painter.rect_filled(band, 7.0, egui::Color32::from_rgb(229, 233, 233));
+                    }
                     painter.text(
-                        band.left_top() + egui::vec2(13., 8.),
+                        band.left_top() + egui::vec2(21., 7.),
                         egui::Align2::LEFT_TOP,
                         label,
-                        egui::FontId::proportional(11.0),
-                        egui::Color32::from_rgb(157, 178, 198),
+                        egui::FontId::proportional(12.0),
+                        egui::Color32::from_rgb(64, 86, 96),
                     );
                     let start =
                         area.center().x - (row.len() as f32 * step.x - step.x + card.x) / 2.;
                     for (j, id) in row.iter().enumerate() {
+                        row_index.insert(id.clone(), i);
                         rects.insert(
                             id.clone(),
                             egui::Rect::from_min_size(
-                                egui::pos2(start + j as f32 * step.x, top + 34. * self.zoom),
+                                egui::pos2(start + j as f32 * step.x, top + 29.),
                                 card,
                             ),
                         );
@@ -668,12 +703,36 @@ impl Tree {
                     if let (Some(a), Some(b)) = (rects.get(&r.person1_id), rects.get(&r.person2_id))
                     {
                         let color = if highlight.contains(&r.id) {
-                            egui::Color32::GOLD
+                            egui::Color32::from_rgb(175, 105, 18)
                         } else {
-                            relationship_color(&r.rel_type)
+                            let [r, g, b, _] = relationship_color(&r.rel_type).to_array();
+                            egui::Color32::from_rgb(
+                                (r as f32 * 0.62) as u8,
+                                (g as f32 * 0.62) as u8,
+                                (b as f32 * 0.62) as u8,
+                            )
                         };
                         painter.add(egui::Shape::line(
-                            connector_points(*a, *b),
+                            if compact
+                                && row_index[&r.person1_id].abs_diff(row_index[&r.person2_id]) > 1
+                            {
+                                let (start, end) = if a.center().y < b.center().y {
+                                    (a.center_bottom(), b.center_top())
+                                } else {
+                                    (b.center_bottom(), a.center_top())
+                                };
+                                let gutter = area.left() + 16.;
+                                vec![
+                                    start,
+                                    egui::pos2(start.x, start.y + 8.),
+                                    egui::pos2(gutter, start.y + 8.),
+                                    egui::pos2(gutter, end.y - 8.),
+                                    egui::pos2(end.x, end.y - 8.),
+                                    end,
+                                ]
+                            } else {
+                                connector_points(*a, *b)
+                            },
                             egui::Stroke::new(
                                 if highlight.contains(&r.id) {
                                     2.8_f32
@@ -704,16 +763,16 @@ impl Tree {
                             action = Some(Action::Profile(id.clone()));
                         }
                         let accent = if focused {
-                            egui::Color32::from_rgb(108, 205, 217)
+                            egui::Color32::from_rgb(16, 115, 123)
                         } else {
-                            egui::Color32::from_rgb(110, 138, 159)
+                            egui::Color32::from_rgb(165, 183, 188)
                         };
                         let fill = if focused {
-                            egui::Color32::from_rgb(35, 66, 77)
+                            egui::Color32::from_rgb(219, 240, 238)
                         } else if response.hovered() {
-                            egui::Color32::from_rgb(48, 62, 77)
+                            egui::Color32::from_rgb(230, 244, 245)
                         } else {
-                            egui::Color32::from_rgb(34, 44, 56)
+                            egui::Color32::WHITE
                         };
                         painter.rect(
                             rect,
@@ -728,7 +787,7 @@ impl Tree {
                         clipped.circle_filled(
                             avatar,
                             19. * z,
-                            egui::Color32::from_rgb(61, 83, 101),
+                            egui::Color32::from_rgb(48, 104, 113),
                         );
                         clipped.text(
                             avatar,
@@ -739,14 +798,14 @@ impl Tree {
                         );
                         let label = clipped.layout(
                             name(id).to_owned(),
-                            egui::FontId::proportional(15. * z),
-                            egui::Color32::WHITE,
+                            egui::FontId::proportional(15.5 * z),
+                            egui::Color32::from_rgb(23, 46, 57),
                             rect.width() - 67. * z,
                         );
                         clipped.galley(
                             rect.left_top() + egui::vec2(57. * z, 10. * z),
                             label,
-                            egui::Color32::WHITE,
+                            egui::Color32::from_rgb(23, 46, 57),
                         );
                         let subtitle = vitals
                             .get(id)
@@ -754,14 +813,14 @@ impl Tree {
                             .unwrap_or("Vital dates not recorded");
                         let date = clipped.layout(
                             subtitle.to_owned(),
-                            egui::FontId::proportional(10.5 * z),
-                            egui::Color32::from_rgb(190, 207, 221),
+                            egui::FontId::proportional(11.5 * z),
+                            egui::Color32::from_rgb(71, 95, 104),
                             rect.width() - 67. * z,
                         );
                         clipped.galley(
                             rect.left_top() + egui::vec2(57. * z, 45. * z),
                             date,
-                            egui::Color32::from_rgb(190, 207, 221),
+                            egui::Color32::from_rgb(71, 95, 104),
                         );
                         let roles = g
                             .edges

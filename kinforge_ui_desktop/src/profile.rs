@@ -68,89 +68,93 @@ impl Portrait {
             self.load(app, &person.id, ui.ctx());
         }
         let mut media = false;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    if let Some(Ok((title, texture))) = &self.result {
-                        ui.add(egui::Image::new(texture).max_width(112.0).max_height(130.0))
-                            .on_hover_text(title);
-                    } else {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(100., 100.), egui::Sense::hover());
-                        ui.painter()
-                            .rect_filled(rect, 8.0, ui.visuals().faint_bg_color);
-                        let name = person.display_name();
-                        let initials: String = name
-                            .split_whitespace()
-                            .filter_map(|word| word.chars().next())
-                            .take(2)
-                            .flat_map(char::to_uppercase)
-                            .collect();
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            initials,
-                            egui::FontId::proportional(32.),
-                            ui.visuals().text_color(),
-                        );
-                        if let Some(Err(message)) = &self.result {
-                            ui.label(egui::RichText::new("No portrait").small())
-                                .on_hover_text(message);
-                        }
-                    }
-                    if ui.small_button("Refresh photo").clicked() {
-                        self.load(app, &person.id, ui.ctx());
-                    }
-                    if ui.small_button("Linked media").clicked() {
-                        media = true;
-                    }
-                });
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Vital records").strong());
-                    for (kind, label) in [
-                        (EventType::Birth, "Birth"),
-                        (EventType::Baptism, "Baptism"),
-                        (EventType::Marriage, "Marriage"),
-                        (EventType::Death, "Death"),
-                        (EventType::Burial, "Burial"),
-                    ] {
-                        let matches: Vec<_> =
-                            events.iter().filter(|e| e.event_type == kind).collect();
-                        if matches.is_empty() {
-                            if matches!(kind, EventType::Birth | EventType::Death) {
-                                ui.label(format!("{label}: not recorded"));
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(34, 44, 56))
+            .corner_radius(8.0)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        if let Some(Ok((title, texture))) = &self.result {
+                            ui.add(egui::Image::new(texture).max_width(112.0).max_height(130.0))
+                                .on_hover_text(title);
+                        } else {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(100., 100.), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(rect, 8.0, ui.visuals().faint_bg_color);
+                            let name = person.display_name();
+                            let initials: String = name
+                                .split_whitespace()
+                                .filter_map(|word| word.chars().next())
+                                .take(2)
+                                .flat_map(char::to_uppercase)
+                                .collect();
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                initials,
+                                egui::FontId::proportional(32.),
+                                ui.visuals().text_color(),
+                            );
+                            if let Some(Err(message)) = &self.result {
+                                ui.label(egui::RichText::new("No portrait").small())
+                                    .on_hover_text(message);
                             }
-                            continue;
                         }
-                        for event in matches {
-                            let date = event
-                                .date
-                                .as_ref()
-                                .map(ToString::to_string)
-                                .unwrap_or_else(|| "Undated".into());
-                            let place = event
-                                .place_id
-                                .as_ref()
-                                .map(|id| match app.get_place(id) {
-                                    Ok(p) => p.name,
-                                    Err(e) => format!("Location error: {e}"),
-                                })
-                                .unwrap_or_default();
-                            ui.label(format!("{label}  {date}  {place}"));
+                        if ui.small_button("Refresh photo").clicked() {
+                            self.load(app, &person.id, ui.ctx());
                         }
-                    }
-                    ui.separator();
-                    ui.label(format!(
-                        "{} recorded life events  |  {} explicit family connections",
-                        events.len(),
-                        relationships.len()
-                    ));
-                    ui.label(
-                        egui::RichText::new("Recorded dates; unknowns remain unknown.").small(),
-                    );
+                        if ui.small_button("Linked media").clicked() {
+                            media = true;
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Vital records").size(19.0).strong());
+                        for (kind, label) in [
+                            (EventType::Birth, "Birth"),
+                            (EventType::Baptism, "Baptism"),
+                            (EventType::Marriage, "Marriage"),
+                            (EventType::Death, "Death"),
+                            (EventType::Burial, "Burial"),
+                        ] {
+                            let matches: Vec<_> =
+                                events.iter().filter(|e| e.event_type == kind).collect();
+                            if matches.is_empty() {
+                                if matches!(kind, EventType::Birth | EventType::Death) {
+                                    ui.label(format!("{label}: not recorded"));
+                                }
+                                continue;
+                            }
+                            for event in matches {
+                                let date = event
+                                    .date
+                                    .as_ref()
+                                    .map(ToString::to_string)
+                                    .unwrap_or_else(|| "Undated".into());
+                                let place = event
+                                    .place_id
+                                    .as_ref()
+                                    .map(|id| match app.get_place(id) {
+                                        Ok(p) => p.name,
+                                        Err(e) => format!("Location error: {e}"),
+                                    })
+                                    .unwrap_or_default();
+                                ui.label(format!("{label}  {date}  {place}"));
+                            }
+                        }
+                        ui.separator();
+                        ui.label(format!(
+                            "{} recorded life events  |  {} explicit family connections",
+                            events.len(),
+                            relationships.len()
+                        ));
+                        ui.label(
+                            egui::RichText::new("Recorded dates; unknowns remain unknown.").small(),
+                        );
+                    });
                 });
             });
-        });
         media
     }
 }
@@ -250,7 +254,7 @@ impl Research {
             self.person = Some(person.clone());
         }
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Research dossier");
+            ui.label(egui::RichText::new("Research dossier").size(21.0).strong());
             if ui.small_button("Refresh").clicked() {
                 self.snapshot = None;
             }
@@ -271,21 +275,39 @@ impl Research {
             .iter()
             .filter(|t| t.status != TaskStatus::Done)
             .count();
-        ui.horizontal_wrapped(|ui| {
-            for (count, label) in [
-                (data.claims.len(), "Assertions"),
-                (data.sources.len(), "Sources"),
-                (data.document_count, "Linked media"),
-                (open_tasks, "Open tasks"),
-            ] {
-                ui.group(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(count.to_string()).size(21.0).strong());
-                        ui.label(egui::RichText::new(label).small());
-                    });
-                });
-            }
-        });
+        let metrics = [
+            (data.claims.len(), "Assertions"),
+            (data.sources.len(), "Sources"),
+            (data.document_count, "Linked media"),
+            (open_tasks, "Open tasks"),
+        ];
+        let count = if ui.available_width() >= 560.0 {
+            4
+        } else if ui.available_width() >= 260.0 {
+            2
+        } else {
+            1
+        };
+        for row in metrics.chunks(count) {
+            ui.columns(count, |columns| {
+                for (ui, (value, label)) in columns.iter_mut().zip(row) {
+                    egui::Frame::new()
+                        .fill(egui::Color32::from_rgb(34, 44, 56))
+                        .corner_radius(7.0)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(value.to_string())
+                                    .size(26.)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(113, 198, 220)),
+                            );
+                            ui.label(egui::RichText::new(*label).size(13.));
+                        });
+                }
+            });
+        }
         let evidence_header = egui::CollapsingHeader::new(format!(
             "Evidence and recorded assertions ({})",
             data.claims.len()
