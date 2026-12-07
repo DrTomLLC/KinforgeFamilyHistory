@@ -1582,10 +1582,12 @@ impl KinforgeApp {
             let Some(app) = self.app.as_ref() else {
                 return;
             };
-            match app.database().list_all_relationships() {
-                Ok(relationships) => {
+            let db = app.database();
+            match db.atomic(|| Ok((db.list_all_relationships()?, db.list_all_events()?))) {
+                Ok((relationships, events)) => {
                     if let Some(action) =
-                        self.family_tree.show(ui, &self.people, &relationships, &id)
+                        self.family_tree
+                            .show(ui, &self.people, &relationships, &events, &id)
                     {
                         match action {
                             family_tree::Action::Focus(id) => chosen = Some(id),
