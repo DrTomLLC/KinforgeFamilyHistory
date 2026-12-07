@@ -133,6 +133,7 @@ pub(super) struct Scene<'a> {
     pub labels: bool,
     pub coast: &'a Lines,
     pub borders: Option<&'a Lines>,
+    pub historical: &'a Lines,
     pub connections: &'a [Connection],
 }
 impl Globe {
@@ -158,6 +159,7 @@ impl Globe {
             labels,
             coast,
             borders,
+            historical,
             connections,
         } = scene;
         ui.horizontal_wrapped(|ui| {
@@ -258,6 +260,9 @@ impl Globe {
             for path in borders {
                 draw(path, egui::Color32::from_rgb(114, 143, 157), 0.65);
             }
+        }
+        for path in historical {
+            draw(path, egui::Color32::from_rgb(242, 192, 103), 1.6);
         }
         for (a, b) in connections {
             for (i, pair) in arc(geo(a.0, a.1), geo(b.0, b.1)).windows(2).enumerate() {

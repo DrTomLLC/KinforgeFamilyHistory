@@ -118,6 +118,94 @@ fn alternative_matrix(ui: &mut egui::Ui, claims: &[&EvidenceClaim]) {
             }
         });
 }
+/// A source record asserting several alternatives is a review lead, not a proof
+/// of dependency between distinct sources.
+fn shared_sources(claims: &[&EvidenceClaim]) -> Vec<SourceId> {
+    let mut source_values = BTreeMap::<String, (SourceId, BTreeSet<String>)>::new();
+    for c in claims {
+        source_values
+            .entry(c.source_id.to_string())
+            .or_insert_with(|| (c.source_id.clone(), BTreeSet::new()))
+            .1
+            .insert(key(&c.proposed_value));
+    }
+    source_values
+        .into_values()
+        .filter_map(|(id, values)| (values.len() > 1).then_some(id))
+        .collect()
+}
+fn recorded(s: Option<&str>) -> &str {
+    s.filter(|v| !v.trim().is_empty()).unwrap_or("Not recorded")
+}
+fn proof_draft(g: &Group<'_>, people: &[Person], sources: &[Source]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    writeln!(
+        out,
+        "RESEARCH PROOF DRAFT — NOT A CONCLUSION\nIndividual: {}\nQuestion: {}\n",
+        name(people, &g.person),
+        g.field
+    )
+    .unwrap();
+    writeln!(out,"RECORDED ALTERNATIVES\n{} assertion(s), {} normalized value(s), {} distinct source record(s). Counts are not votes or evidence independence.",g.claims.len(),g.values,g.sources).unwrap();
+    for a in alternatives(&g.claims) {
+        writeln!(
+            out,
+            "• {} — {} supported, {} rejected, {} unresolved; {} source record(s)",
+            a.value,
+            a.supported,
+            a.rejected,
+            a.unresolved,
+            a.sources.len()
+        )
+        .unwrap();
+    }
+    writeln!(out, "\nSOURCE-BACKED ASSERTIONS").unwrap();
+    for (i, c) in g.claims.iter().enumerate() {
+        writeln!(out,"\n[{}] Exact assertion: {}\nReview status: {}\nSource: {}\nLocator: {}\nClassification: {} source / {} information / {} evidence",i+1,c.proposed_value,c.status,source_title(sources,&c.source_id),recorded(c.locator.as_deref()),c.source_kind,c.information_kind,c.evidence_kind).unwrap();
+        if let Some(s) = sources.iter().find(|s| s.id == c.source_id) {
+            writeln!(
+                out,
+                "Repository: {}\nAuthor: {}\nPublication: {}\nYear: {}",
+                recorded(s.repository.as_deref()),
+                recorded(s.author.as_deref()),
+                recorded(s.publication.as_deref()),
+                s.year
+                    .map(|y| y.to_string())
+                    .unwrap_or_else(|| "Not recorded".into())
+            )
+            .unwrap();
+        }
+        writeln!(out,"Diplomatic transcription: {}\nTranslation: {}\nTranslation provenance: {}\nAssessment rationale: {}",recorded(c.transcription.as_deref()),recorded(c.translation.as_deref()),recorded(c.translation_notes.as_deref()),recorded(c.rationale.as_deref())).unwrap();
+    }
+    writeln!(out, "\nCORRELATION REVIEW").unwrap();
+    let shared = shared_sources(&g.claims);
+    if shared.is_empty() {
+        writeln!(out,"No same-record overlap among normalized alternatives was detected. Independence of distinct sources remains unestablished.").unwrap();
+    } else {
+        for id in shared {
+            writeln!(
+                out,
+                "Same source record occurs under multiple alternatives: {}",
+                source_title(sources, &id)
+            )
+            .unwrap();
+        }
+    }
+    writeln!(out,"Differing readings are review leads, not automatically contradictions. Examine original/derivative lineage and identity before resolving.\n\nGENEALOGICAL PROOF WORKPLAN (requires researcher verification)\n[ ] Reasonably exhaustive research: document repositories, searches, gaps and negative results.\n[ ] Complete citations: confirm source provenance and page/entry/image locators.\n[ ] Analysis and correlation: evaluate information quality and source dependency; compare originals.\n[ ] Conflict resolution: explain every significant competing reading without discarding it.\n[ ] Written conclusion: compose and review a reasoned argument linked to the evidence.\n\nResearcher conclusion: NOT ESTABLISHED BY THIS DRAFT.").unwrap();
+    out
+}
+fn proof_task(g: &Group<'_>, people: &[Person], sources: &[Source]) -> Task {
+    let mut task = Task::new(format!(
+        "Proof research: {} / {}",
+        name(people, &g.person),
+        g.field
+    ));
+    task.person_id = Some(g.person.clone());
+    task.notes = Some(proof_draft(g, people, sources));
+    task
+}
+
 #[derive(Default)]
 pub(crate) struct Studio {
     group: Option<GroupKey>,
@@ -128,6 +216,8 @@ pub(crate) enum Action {
     Review(ClaimId),
     Source(SourceId),
     Documents(SourceId),
+    CompareDocuments(SourceId, SourceId),
+    ResearchTask(Task),
 }
 fn name(people: &[Person], id: &PersonId) -> String {
     people
@@ -352,6 +442,17 @@ impl Studio {
         self.left = Some(g.claims[selected_left].id.clone());
         self.right = selected_right.map(|i| g.claims[i].id.clone());
         if let Some(i) = selected_right {
+            if crate::tracked_control(
+                ui.button("Compare preserved originals"),
+                "compare-preserved-originals",
+            )
+            .clicked()
+            {
+                action = Some(Action::CompareDocuments(
+                    g.claims[selected_left].source_id.clone(),
+                    g.claims[i].source_id.clone(),
+                ));
+            }
             if g.claims[selected_left].source_id == g.claims[i].source_id {
                 ui.colored_label(
                     egui::Color32::from_rgb(242, 195, 115),
@@ -363,6 +464,17 @@ impl Studio {
             .id_salt("compare_evidence")
             .show(ui, |ui| {
                 alternative_matrix(ui, &g.claims);
+                egui::CollapsingHeader::new("Correlation and proof workplan").show(ui, |ui| {
+                    let shared=shared_sources(&g.claims);
+                    ui.label(format!("{} source record(s) appear under multiple alternatives. Separate records are not necessarily independent.",shared.len()));
+                    for id in shared {ui.add(egui::Label::new(source_title(sources,&id)).wrap());}
+                    ui.label("Research must establish search coverage, citations, correlation, conflict resolution and a written conclusion.");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Copy proof draft").clicked() {ui.ctx().copy_text(proof_draft(g,people,sources));}
+                        if ui.button("Create proof research task").clicked() {action=Some(Action::ResearchTask(proof_task(g,people,sources)));}
+                    });
+                    ui.small("A proof task is a reviewable snapshot, not a live linkage or an automated conclusion. Save it in the task editor to persist it.");
+                });
                 ui.separator();
                 if let Some(i) = selected_right {
                     if ui.available_width() >= 1000. {
@@ -409,6 +521,45 @@ mod tests {
         assert_eq!(groups(&all, None, "").len(), 2);
     }
 
+    #[test]
+    fn proof_snapshot_preserves_exact_readings_and_flags_only_same_record_overlap() {
+        let p = Person::new(Sex::Unknown);
+        let s = Source::new("Independent review required");
+        let other = Source::new("Distinct source");
+        let mut a = EvidenceClaim::new(p.id.clone(), s.id.clone());
+        a.field = "Mother".into();
+        a.proposed_value = "Reading A".into();
+        a.locator = Some("Page 10".into());
+        a.transcription = Some("Verbatim reading".into());
+        let mut b = EvidenceClaim::new(p.id.clone(), s.id.clone());
+        b.field = "mother".into();
+        b.proposed_value = " Reading B ".into();
+        let mut c = EvidenceClaim::new(p.id.clone(), other.id.clone());
+        c.field = "Mother".into();
+        c.proposed_value = "Reading B".into();
+        let claims = [a, b, c];
+        let groups = groups(&claims, Some(&p.id), "");
+        let g = &groups[0];
+        assert_eq!(shared_sources(&g.claims), vec![s.id.clone()]);
+        let people = [p.clone()];
+        let sources = [s, other];
+        let draft = proof_draft(g, &people, &sources);
+        for needle in [
+            "Exact assertion:  Reading B ",
+            "Page 10",
+            "Verbatim reading",
+            "Same source record occurs under multiple alternatives: Independent review required",
+            "Reasonably exhaustive research",
+            "NOT ESTABLISHED BY THIS DRAFT",
+        ] {
+            assert!(draft.contains(needle), "{needle}");
+        }
+        let task = proof_task(g, &people, &sources);
+        assert_eq!(task.person_id, Some(p.id.clone()));
+        assert_eq!(task.notes, Some(draft));
+        assert_eq!(task.status, TaskStatus::Pending);
+        assert_eq!(claims[1].proposed_value, " Reading B ");
+    }
     #[test]
     fn alternatives_keep_review_statuses_and_deduplicate_sources_within_each_value() {
         let p = PersonId::new();

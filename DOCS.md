@@ -752,3 +752,17 @@ kinforge_ui_desktop    — desktop GUI (egui/eframe: people list, detail panels,
 - [x] Integration tests: 122 total (117 → 122)
 
 **All planned phases complete. Kinforge Family History is feature-complete.**
+
+### Comparative originals and proof research
+
+In Evidence > Compare evidence, select two assertions and choose **Compare preserved originals**. Select one source-linked preserved file per pane; both previews are verified against the managed original checksum. Image zoom/rotation and PDF page navigation are independent. The bounded viewer supports PNG/JPEG and Windows PDF previews plus bounded UTF-8 text; other files and originals over 32 MiB require verified extraction. An unavailable original is not silently replaced with an external file. Closing the viewer does not edit claims or originals.
+
+Expand **Correlation and proof workplan** for same-source-record overlap. The generated proof draft preserves exact recorded readings, citations, classifications, transcription and review rationale. It is explicitly not a genealogical conclusion or an independence determination. Copy it or create a person-linked research task; saving the task persists an editable snapshot. The task is not an automatically refreshed proof graph.
+
+### Sourced historical vector overlays
+
+Place a UTF-8 file named historical-overlays.tsv beside location-references.tsv in the configured library directory. Each non-comment row contains exactly five tab-separated fields:
+
+    layer name<TAB>first year<TAB>last year<TAB>source citation/provenance<TAB>lon,lat lon,lat ...
+
+Use WGS84 longitude/latitude decimal degrees, signed inclusive years, at least two coordinate pairs, and a meaningful archival citation including the map date and georeferencing methodology. Split geometry into separate rows as necessary; repeat the same provenance. Blank/comment rows are ignored. Limits are 1 MiB, 1,000 paths and 20,000 vertices. An invalid row rejects the entire load. Select Sourced historical overlays and a map year; only rows valid in that year are drawn in gold on the map or globe. Modern borders, historical geometry and event periods are separate controls. No historical geometry is shipped or inferred by this format. Raster georeferencing, source-package management and time-varying jurisdiction models remain separate work.

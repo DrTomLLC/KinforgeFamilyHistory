@@ -2635,6 +2635,8 @@ impl KinforgeApp {
                         if let Some(s)=self.sources.iter().find(|s|s.id==id){self.source_edit=Some(SourceEdit::new(Some(s.clone())));self.current_tab=Tab::Sources;}
                     }
                     Some(evidence_studio::Action::Documents(id))=>{self.media_library.scope(MediaEntityType::Source,id.as_str());self.current_tab=Tab::Media;}
+                    Some(evidence_studio::Action::CompareDocuments(left,right))=>{self.media_library.compare_originals(left,right);}
+                    Some(evidence_studio::Action::ResearchTask(task)) if self.task_edit.is_none()=>{self.task_edit=Some((None,task));self.current_tab=Tab::Tasks;}
                     _=>{}
                 }
                 return;

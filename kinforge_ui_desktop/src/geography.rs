@@ -18,6 +18,10 @@ pub(crate) struct Geography {
     reference_path: Option<std::path::PathBuf>,
     references: HashMap<String, LocationReference>,
     reference_error: Option<String>,
+    historical: Vec<HistoricalLine>,
+    historical_error: Option<String>,
+    historical_enabled: bool,
+    historical_year: i32,
 }
 impl Default for Geography {
     fn default() -> Self {
@@ -38,6 +42,10 @@ impl Default for Geography {
             reference_path: None,
             references: HashMap::new(),
             reference_error: None,
+            historical: Vec::new(),
+            historical_error: None,
+            historical_enabled: false,
+            historical_year: 1837,
         }
     }
 }
@@ -59,6 +67,60 @@ fn coastlines() -> &'static Vec<Vec<(f64, f64)>> {
 }
 
 type Lines = Vec<Vec<(f64, f64)>>;
+struct HistoricalLine {
+    name: String,
+    from: i32,
+    to: i32,
+    provenance: String,
+    points: Vec<(f64, f64)>,
+}
+fn parse_historical(text: &str) -> Result<Vec<HistoricalLine>, String> {
+    let mut result = Vec::new();
+    let mut vertices = 0;
+    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<_> = line.split('\t').collect();
+        let invalid = || format!("Invalid historical overlay at line {}", i + 1);
+        if fields.len() != 5 || fields[0].trim().is_empty() || fields[3].trim().is_empty() {
+            return Err(invalid());
+        }
+        let from = fields[1].parse::<i32>().map_err(|_| invalid())?;
+        let to = fields[2].parse::<i32>().map_err(|_| invalid())?;
+        if !(-9999..=9999).contains(&from) || !(-9999..=9999).contains(&to) || from > to {
+            return Err(invalid());
+        }
+        let mut points = Vec::new();
+        for pair in fields[4].split_ascii_whitespace() {
+            let (lon, lat) = pair.split_once(',').ok_or_else(invalid)?;
+            let lon = lon.parse::<f64>().map_err(|_| invalid())?;
+            let lat = lat.parse::<f64>().map_err(|_| invalid())?;
+            if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+                return Err(invalid());
+            }
+            vertices += 1;
+            if vertices > 20_000 {
+                return Err("Historical overlay exceeds 20,000 vertices".into());
+            }
+            points.push((lat, lon));
+        }
+        if points.len() < 2 || result.len() >= 1000 {
+            return Err(invalid());
+        }
+        result.push(HistoricalLine {
+            name: fields[0].into(),
+            from,
+            to,
+            provenance: fields[3].into(),
+            points,
+        });
+    }
+    Ok(result)
+}
+fn historical_at(lines: &[HistoricalLine], year: i32) -> impl Iterator<Item = &HistoricalLine> {
+    lines.iter().filter(move |l| l.from <= year && year <= l.to)
+}
 fn parse_lines(raw: &str) -> Lines {
     raw.lines()
         .map(|line| {
@@ -230,6 +292,38 @@ impl Geography {
         }
         self.reference_path = Some(path);
         self.reload_references();
+        self.reload_historical();
+    }
+    fn reload_historical(&mut self) {
+        self.historical.clear();
+        self.historical_error = None;
+        let Some(path) = self
+            .reference_path
+            .as_ref()
+            .map(|p| p.with_file_name("historical-overlays.tsv"))
+        else {
+            return;
+        };
+        let result = (|| -> Result<_, String> {
+            use std::io::Read;
+            let file = match std::fs::File::open(path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut text = String::new();
+            file.take(1_048_577)
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())?;
+            if text.len() > 1_048_576 {
+                return Err("Historical overlay exceeds 1 MiB".into());
+            }
+            parse_historical(&text)
+        })();
+        match result {
+            Ok(lines) => self.historical = lines,
+            Err(e) => self.historical_error = Some(e),
+        }
     }
     fn reload_references(&mut self) {
         self.references.clear();
@@ -362,6 +456,35 @@ impl Geography {
             });
             ui.label("Period filtering uses recorded date bounds, not fabricated exact dates.");
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.historical_enabled, "Sourced historical overlays");
+            if ui.small_button("Reload historical overlays").clicked() {
+                self.reload_historical();
+            }
+            if self.historical_enabled {
+                ui.add(
+                    egui::DragValue::new(&mut self.historical_year)
+                        .range(-9999..=9999)
+                        .prefix("Map year "),
+                );
+            }
+        });
+        if let Some(e) = &self.historical_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, e);
+        }
+        let active: Vec<_> = if self.historical_enabled {
+            historical_at(&self.historical, self.historical_year).collect()
+        } else {
+            Vec::new()
+        };
+        let historical_paths: Lines = active.iter().map(|l| l.points.clone()).collect();
+        if self.historical_enabled {
+            ui.collapsing(format!("Historical overlay provenance ({} paths)",active.len()),|ui|{
+                if active.is_empty(){ui.label("No sourced overlay for this year. Supply historical-overlays.tsv beside location-references.tsv; no historical boundaries are inferred.");}
+                for l in &active {ui.add(egui::Label::new(format!("{} | {} to {} | {}",l.name,l.from,l.to,l.provenance)).wrap());}
+                ui.small("Gold lines: supplied historical geometry. Modern reference borders are separate. Map year is independent of the event filter; this is not a claim about travel.");
+            });
+        }
         crate::event_order::sort_events(&mut events);
         let mut counts = HashMap::<PlaceId, usize>::new();
         for event in &events {
@@ -422,6 +545,7 @@ impl Geography {
                     labels: self.location_labels,
                     coast: coastlines(),
                     borders: self.modern_boundaries.then(modern_boundaries),
+                    historical: &historical_paths,
                     connections: &connections,
                 },
                 &mut self.selected,
@@ -526,6 +650,13 @@ impl Geography {
                     egui::Stroke::new(0.75_f32, egui::Color32::from_rgb(156, 130, 95)),
                 );
             }
+            draw_lines(
+                &painter,
+                area,
+                &historical_paths,
+                &project,
+                egui::Stroke::new(1.6_f32, egui::Color32::from_rgb(242, 192, 103)),
+            );
             let grid = egui::Stroke::new(0.6_f32, ui.visuals().weak_text_color());
             for lat in (-90..=90).step_by(30) {
                 let a = project(lat as f64, -180.);
@@ -695,6 +826,36 @@ impl Geography {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn historical_overlay_requires_provenance_dates_and_valid_coordinates() {
+        let lines=super::parse_historical("Example boundary\t1800\t1820\tSynthetic test source\t10,20 11,21\nLater boundary\t1821\t1840\tSynthetic test source\t12,22 13,23").unwrap();
+        assert_eq!(lines[0].points, vec![(20., 10.), (21., 11.)]);
+        assert_eq!(super::historical_at(&lines, 1800).count(), 1);
+        assert_eq!(
+            super::historical_at(&lines, 1820).next().unwrap().name,
+            "Example boundary"
+        );
+        assert_eq!(
+            super::historical_at(&lines, 1821).next().unwrap().name,
+            "Later boundary"
+        );
+        assert_eq!(super::historical_at(&lines, 1841).count(), 0);
+        for bad in [
+            "Bad\t1800\t1820\t\t10,20 11,21",
+            "Bad\t1820\t1800\tSource\t10,20 11,21",
+            "Bad\t1800\t1820\tSource\t181,20 11,21",
+            "Bad\t1800\t1820\tSource\t10,NaN 11,21",
+            "Bad\t1800\t1820\tSource\t10,20",
+            "Bad\t1800\t1820\tSource\t10,20 broken",
+        ] {
+            assert!(super::parse_historical(bad).is_err(), "{bad}");
+        }
+        assert!(super::parse_historical(&format!(
+            "Bad\t1800\t1820\tSource\t{}",
+            "10,20 ".repeat(20_001)
+        ))
+        .is_err());
+    }
     use super::*;
     #[test]
     fn settlement_reference_requires_exact_place_and_never_overrides_stored_coordinates() {

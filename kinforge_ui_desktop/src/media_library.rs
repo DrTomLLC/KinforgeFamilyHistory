@@ -7,6 +7,7 @@ type Target = (MediaEntityType, String);
 #[derive(Default)]
 pub(super) struct Library {
     search: String,
+    comparison: Option<DocumentComparison>,
     bulk: bulk_media::Bulk,
     selected: Option<MediaId>,
     filter: Option<Target>,
@@ -323,7 +324,230 @@ fn path_field(ui: &mut egui::Ui, title: &str, path: &mut String) {
         }
     }
 }
+/// Independent, explicitly selected, verified-original previews.
+struct DocumentComparison {
+    left: ComparisonPane,
+    right: ComparisonPane,
+}
+struct ComparisonPane {
+    source: SourceId,
+    selected: Option<MediaId>,
+    preview: Option<Result<ComparisonPreview, String>>,
+    zoom: f32,
+    rotation: u8,
+}
+struct ComparisonPreview {
+    header: String,
+    image: Option<egui::TextureHandle>,
+    text: String,
+    pdf: Option<Arc<Vec<u8>>>,
+    page: u32,
+    count: Option<u32>,
+    job: Option<std::thread::JoinHandle<Result<pdf_preview::Page, String>>>,
+    error: Option<String>,
+}
+fn comparison_size_allowed(size: u64) -> bool {
+    size <= 32 * 1024 * 1024
+}
+impl ComparisonPane {
+    fn new(source: SourceId) -> Self {
+        Self {
+            source,
+            selected: None,
+            preview: None,
+            zoom: 1.,
+            rotation: 0,
+        }
+    }
+    fn load(
+        app: &Application,
+        ctx: &egui::Context,
+        id: &MediaId,
+        source: &SourceId,
+    ) -> Result<ComparisonPreview, String> {
+        if !app
+            .list_media_for_source(source)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|m| &m.id == id)
+        {
+            return Err("Original is not linked to this source.".into());
+        }
+        let info = app
+            .list_original_info()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|i| &i.media_id == id)
+            .ok_or("No preserved original for this attachment")?;
+        if !comparison_size_allowed(info.size_bytes) {
+            return Err(
+                "Original exceeds bounded comparison preview; use verified extraction.".into(),
+            );
+        }
+        let original = app.database().get_original(id).map_err(|e| e.to_string())?;
+        if !comparison_size_allowed(original.bytes.len() as u64) || original.sha256 != info.sha256 {
+            return Err("Original changed during selection; select it again.".into());
+        }
+        let mut p = ComparisonPreview {
+            header: format!(
+                "{} | {} bytes\nSHA-256: {}",
+                original.filename,
+                original.bytes.len(),
+                original.sha256
+            ),
+            image: None,
+            text: String::new(),
+            pdf: None,
+            page: 0,
+            count: None,
+            job: None,
+            error: None,
+        };
+        if original.bytes.starts_with(b"%PDF-") {
+            p.pdf = Some(Arc::new(original.bytes));
+            p.request_page(0);
+        } else if original.bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            || original.bytes.starts_with(b"\xff\xd8\xff")
+        {
+            p.image = Some(ctx.load_texture(
+                format!("comparison-{id}"),
+                decode_managed_image(&original.bytes)?,
+                egui::TextureOptions::LINEAR,
+            ));
+        } else {
+            p.text = text_preview(&original.bytes).unwrap_or_else(|| {
+                "Verified original; this format requires extraction or an external viewer.".into()
+            });
+        }
+        Ok(p)
+    }
+    fn show(&mut self, ui: &mut egui::Ui, app: &Application, side: &str) {
+        ui.push_id(side, |ui| {
+            ui.heading(side);
+            let title = app.list_sources().ok().and_then(|v| v.into_iter().find(|s| s.id == self.source)).map(|s| s.title).unwrap_or_else(|| "Source unavailable".into());
+            ui.add(egui::Label::new(title).wrap());
+            let media = match app.list_media_for_source(&self.source) { Ok(v) => v, Err(e) => {ui.label(e.to_string());return;} };
+            let originals = match app.list_original_info() { Ok(v) => v, Err(e) => {ui.label(e.to_string());return;} };
+            let candidates: Vec<_> = media.iter().filter(|m| originals.iter().any(|o| o.media_id == m.id)).collect();
+            if self.selected.as_ref().is_some_and(|id| !candidates.iter().any(|m| &m.id == id)) {
+                self.selected = None; self.preview = None;
+            }
+            let mut selected = self.selected.clone();
+            egui::ComboBox::from_id_salt("original").width(ui.available_width().min(420.))
+                .selected_text(candidates.iter().find(|m| Some(&m.id) == selected.as_ref()).map(|m| m.title.as_str()).unwrap_or("Select a preserved original"))
+                .show_ui(ui, |ui| {
+                    for m in &candidates { ui.selectable_value(&mut selected, Some(m.id.clone()), &m.title); }
+                });
+            if candidates.is_empty() {ui.label("No preserved originals linked to this source. External references are not opened automatically.");return;}
+            if selected != self.selected {
+                self.selected = selected;
+                self.preview = None; self.zoom = 1.; self.rotation = 0;
+            }
+            if let Some(id) = self.selected.as_ref() {
+                if self.preview.is_none() || ui.button("Reload verified original").clicked() {
+                    self.preview = Some(Self::load(app, ui.ctx(), id, &self.source));
+                }
+            }
+            match &mut self.preview {
+                None => {ui.label("Choose an original independently in each pane.");}
+                Some(Err(e)) => {ui.colored_label(egui::Color32::LIGHT_RED, e.as_str());}
+                Some(Ok(p)) => {
+                    ui.add(egui::Label::new(&p.header).wrap());
+                    p.poll(ui.ctx());
+                    if p.pdf.is_some() {
+                        ui.horizontal_wrapped(|ui| {
+                            let ready = p.job.is_none();
+                            if ui.add_enabled(ready && p.page>0,egui::Button::new("Previous")).clicked(){p.request_page(p.page-1);}
+                            ui.label(format!("Page {} / {}",p.page+1,p.count.map(|n|n.to_string()).unwrap_or_else(|| "?".into())));
+                            if ui.add_enabled(ready && p.count.is_some_and(|n|p.page+1<n),egui::Button::new("Next")).clicked(){p.request_page(p.page+1);}
+                            if ui.add_enabled(ready && p.error.is_some(),egui::Button::new("Retry page")).clicked(){p.request_page(p.page);}
+                        });
+                    }
+                    if p.job.is_some() {ui.spinner();}
+                    if let Some(e) = &p.error {ui.colored_label(egui::Color32::LIGHT_RED,e);}
+                    if let Some(t) = &p.image {
+                        let fit_width = ui.available_width().max(1.);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::Slider::new(&mut self.zoom,0.1..=3.).text("Zoom"));
+                            if ui.button("Fit width").clicked(){let size=t.size_vec2(); let width=if self.rotation % 2 == 1 {size.y} else {size.x}; self.zoom=(fit_width/width.max(1.)).clamp(0.1,3.);}
+                            if ui.button("Rotate").clicked(){self.rotation=(self.rotation+1)%4;}
+                        });
+                        egui::ScrollArea::both().id_salt("image").max_height(420.).show(ui, |ui| draw_rotated_image(ui,t,self.zoom,self.rotation));
+                    } else if !p.text.is_empty() {
+                        egui::ScrollArea::vertical().id_salt("text").max_height(420.).show(ui, |ui| {ui.add(egui::Label::new(&p.text).wrap());});
+                    }
+                }
+            }
+        });
+    }
+}
+static COMPARISON_PDF_WORKERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+struct ComparisonPdfPermit;
+impl Drop for ComparisonPdfPermit {
+    fn drop(&mut self) {
+        COMPARISON_PDF_WORKERS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+impl ComparisonPreview {
+    fn request_page(&mut self, page: u32) {
+        if self.job.is_some() {
+            return;
+        }
+        if let Some(bytes) = self.pdf.clone() {
+            use std::sync::atomic::Ordering;
+            if COMPARISON_PDF_WORKERS
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    (n < 2).then_some(n + 1)
+                })
+                .is_err()
+            {
+                self.error =
+                    Some("Comparison PDF workers busy. Retry when a preview finishes.".into());
+                return;
+            }
+            let permit = ComparisonPdfPermit;
+            self.page = page;
+            self.image = None;
+            self.error = None;
+            self.job = Some(std::thread::spawn(move || {
+                let _permit = permit;
+                pdf_preview::render(&bytes, page)
+            }));
+        }
+    }
+    fn poll(&mut self, ctx: &egui::Context) {
+        if self.job.as_ref().is_some_and(|job| job.is_finished()) {
+            let result = self
+                .job
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err("PDF preview worker failed".into()));
+            match result {
+                Ok(p) => {
+                    self.count = Some(p.count);
+                    self.image = Some(ctx.load_texture(
+                        "comparison-pdf",
+                        p.image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        if self.job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+}
 impl Library {
+    pub(super) fn compare_originals(&mut self, left: SourceId, right: SourceId) {
+        self.comparison = Some(DocumentComparison {
+            left: ComparisonPane::new(left),
+            right: ComparisonPane::new(right),
+        });
+    }
     pub(super) fn take_requested_claim(&mut self) -> Option<EvidenceClaim> {
         self.requested_claim.take()
     }
@@ -548,6 +772,22 @@ impl Library {
             return;
         };
         self.bulk.show(ctx, app, status);
+        if let Some(mut comparison) = self.comparison.take() {
+            let mut open = true;
+            egui::Window::new("Compare preserved originals").open(&mut open).default_size([1100., 720.]).show(ctx, |ui| {
+                ui.small("Read-only, source-linked originals. Verify the exact page and locator independently; matching files are not independent evidence.");
+                egui::ScrollArea::vertical().id_salt("comparison-window").show(ui, |ui| {
+                    if ui.available_width() >= 760. {
+                        ui.columns(2, |cols| { comparison.left.show(&mut cols[0], app, "Left source"); comparison.right.show(&mut cols[1], app, "Right source"); });
+                    } else {
+                        comparison.left.show(ui,app,"Left source"); ui.separator(); comparison.right.show(ui,app,"Right source");
+                    }
+                });
+            });
+            if open {
+                self.comparison = Some(comparison);
+            }
+        }
         let finished = if self
             .pdf_job
             .as_ref()
@@ -1007,6 +1247,64 @@ mod tests {
         );
         assert!(super::text_preview(b"abc\xff").is_none());
         assert!(super::text_preview(b"abc\0").is_none());
+    }
+    #[test]
+    fn comparison_preserves_two_source_originals_and_rejects_unlinked_ids() {
+        let app = Application::open_in_memory().unwrap();
+        let left = app
+            .add_source("Left register", None, None, None, None, None)
+            .unwrap();
+        let right = app
+            .add_source("Right register", None, None, None, None, None)
+            .unwrap();
+        let dir = Temp(std::env::temp_dir().join(format!("kf-compare-{}", MediaId::new())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let one = dir.0.join("one.txt");
+        let two = dir.0.join("two.txt");
+        std::fs::write(&one, b"Original one").unwrap();
+        std::fs::write(&two, b"Original two").unwrap();
+        let a = app
+            .import_original(
+                "A",
+                MediaType::Document,
+                &one,
+                Some((MediaEntityType::Source, left.id.as_str())),
+            )
+            .unwrap();
+        let b = app
+            .import_original(
+                "B",
+                MediaType::Document,
+                &two,
+                Some((MediaEntityType::Source, right.id.as_str())),
+            )
+            .unwrap();
+        let ctx = egui::Context::default();
+        let x = ComparisonPane::load(&app, &ctx, &a.id, &left.id).unwrap();
+        let y = ComparisonPane::load(&app, &ctx, &b.id, &right.id).unwrap();
+        assert!(x.text.contains("Original one"));
+        assert!(y.text.contains("Original two"));
+        assert!(ComparisonPane::load(&app, &ctx, &a.id, &right.id).is_err());
+        assert!(ComparisonPane::load(&app, &ctx, &MediaId::new(), &left.id).is_err());
+        assert!(x
+            .header
+            .contains(&app.database().get_original(&a.id).unwrap().sha256));
+        assert_eq!(
+            app.database().get_original(&a.id).unwrap().bytes,
+            b"Original one"
+        );
+        assert_eq!(
+            app.database().get_original(&b.id).unwrap().bytes,
+            b"Original two"
+        );
+        assert!(comparison_size_allowed(32 * 1024 * 1024));
+        assert!(!comparison_size_allowed(32 * 1024 * 1024 + 1));
+        let mut lib = Library::default();
+        lib.compare_originals(left.id.clone(), right.id.clone());
+        let c = lib.comparison.unwrap();
+        assert_eq!(c.left.source, left.id);
+        assert_eq!(c.right.source, right.id);
+        assert!(c.left.selected.is_none() && c.right.selected.is_none());
     }
     #[test]
     fn rotation_changes_only_view_texture_coordinates() {
