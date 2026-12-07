@@ -902,6 +902,13 @@ impl KinforgeApp {
                 self.claim_edit = Some((Some(claim.clone()), claim));
             }
         }
+        if let Some(draft) = self.media_library.take_requested_new_claim() {
+            if self.claim_edit.is_some() {
+                self.status_msg = "Finish or cancel the open assertion editor first.".into();
+            } else {
+                self.claim_edit = Some((None, draft));
+            }
+        }
         self.relationship_windows(ctx);
         self.merge_window(ctx);
         self.backup_settings_window(ctx);

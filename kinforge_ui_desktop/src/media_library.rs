@@ -19,6 +19,8 @@ pub(super) struct Library {
     preview: Option<(MediaId, Option<Result<Preview, String>>)>,
     pdf_job: Option<PdfJob>,
     requested_claim: Option<EvidenceClaim>,
+    requested_new_claim: Option<EvidenceClaim>,
+    new_assertion: Option<NewAssertion>,
     #[cfg(test)]
     rendered_rows: usize,
     #[cfg(test)]
@@ -120,11 +122,40 @@ fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorI
     ))
 }
 
+struct NewAssertion {
+    media: MediaId,
+    source: SourceId,
+    person: Option<PersonId>,
+    query: String,
+}
 enum ResearchSection {
+    Source(Source),
     Text(String),
     Claim(EvidenceClaim),
 }
 
+/// Construct an unsaved assertion only from an explicitly linked source and
+/// an explicitly selected existing person. No source wording, conclusion,
+/// locator or identity is inferred from the image or its filename.
+fn draft_for_linked_source(
+    app: &Application,
+    media: &MediaId,
+    source: &SourceId,
+    person: &PersonId,
+) -> kinforge_core::KinforgeResult<EvidenceClaim> {
+    app.get_media(media)?;
+    app.get_person(person)?;
+    if !linked_research(app, media)?
+        .iter()
+        .any(|section| matches!(section,ResearchSection::Source(record) if &record.id==source))
+    {
+        return Err(kinforge_core::KinforgeError::Validation(
+            "This document is no longer linked to that source. Refresh its research context."
+                .into(),
+        ));
+    }
+    Ok(EvidenceClaim::new(person.clone(), source.clone()))
+}
 pub(super) fn text_preview(bytes: &[u8]) -> Option<String> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let n = bytes.len().min(65536);
@@ -182,11 +213,7 @@ fn linked_research(
         sources.sort_by_cached_key(SourceId::as_str);
         for id in sources {
             let s = app.get_source(&id)?;
-            sections.push(ResearchSection::Text(format!(
-                "Source: {}\n{}",
-                s.title,
-                s.notes.as_deref().unwrap_or("")
-            )));
+            sections.push(ResearchSection::Source(s));
             for c in app.list_citations_for_source(&id)? {
                 sections.push(ResearchSection::Text(format!(
                     "Citation: {}\nConfidence: {}\n{}",
@@ -299,6 +326,9 @@ fn path_field(ui: &mut egui::Ui, title: &str, path: &mut String) {
 impl Library {
     pub(super) fn take_requested_claim(&mut self) -> Option<EvidenceClaim> {
         self.requested_claim.take()
+    }
+    pub(super) fn take_requested_new_claim(&mut self) -> Option<EvidenceClaim> {
+        self.requested_new_claim.take()
     }
     pub(super) fn refresh_research(&mut self, app: &Application) {
         if let Some((id, Some(Ok(preview)))) = &mut self.preview {
@@ -622,6 +652,13 @@ impl Library {
                             for section in &preview.research{
                                 ui.group(|ui|match section {
                                     ResearchSection::Text(text)=>{ui.label(text);}
+                                    ResearchSection::Source(source)=>{
+                                        ui.strong(&source.title);
+                                        if let Some(notes)=&source.notes{ui.collapsing("Source notes",|ui|{ui.label(notes);});}
+                                        if tracked_control(ui.small_button("Create assertion from this source"),&format!("document-new-claim:{}",source.id)).clicked() && self.new_assertion.is_none(){
+                                            self.new_assertion=Some(NewAssertion{media:id.clone(),source:source.id.clone(),person:None,query:String::new()});
+                                        }
+                                    }
                                     ResearchSection::Claim(c)=>{
                                         ui.strong(format!("{}: {}",c.field,c.proposed_value));
                                         ui.label(format!("Assessment: {}",c.status));
@@ -644,6 +681,55 @@ impl Library {
             });
             if open {
                 self.preview = Some((id, result));
+            }
+        }
+        if let Some(mut request) = self.new_assertion.take() {
+            let (mut open, mut create, mut cancel) = (true, false, false);
+            egui::Window::new("New source-linked assertion").open(&mut open).collapsible(false).default_width(460.).show(ctx,|ui|{
+                match (app.get_media(&request.media),app.get_source(&request.source)){
+                    (Ok(media),Ok(source))=>{
+                        ui.strong(&source.title);
+                        ui.label(format!("Inspecting: {}",media.title));
+                    }
+                    _=>{ui.colored_label(egui::Color32::RED,"The document or source is no longer available.");}
+                }
+                ui.label("Choose the individual explicitly. The assertion editor will ask for the exact locator, original wording and assessment.");
+                ui.add(egui::TextEdit::singleline(&mut request.query).hint_text("Find an individual by name"));
+                match app.list_people(){
+                    Ok(people)=>{
+                        let query=request.query.trim().to_lowercase();
+                        let matches:Vec<_>=people.iter().filter(|p|p.display_name().to_lowercase().contains(&query)).collect();
+                        ui.label(format!("{} matching individuals",matches.len()));
+                        egui::ScrollArea::vertical().max_height(240.).show_rows(ui,26.,matches.len(),|ui,range|{
+                            for index in range{
+                                let person=matches[index];
+                                let selected=request.person.as_ref()==Some(&person.id);
+                                if tracked_control(ui.selectable_label(selected,person.display_name()),&format!("document-assertion-person:{}",person.id)).clicked(){request.person=Some(person.id.clone());}
+                            }
+                        });
+                        if let Some(id)=request.person.as_ref(){
+                            ui.label(format!("Selected: {}",people.iter().find(|p|&p.id==id).map(Person::display_name).unwrap_or_else(||"Unavailable individual".into())));
+                        }
+                    }
+                    Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());}
+                }
+                ui.horizontal(|ui|{
+                    create=tracked_control(ui.add_enabled(request.person.is_some(),egui::Button::new("Continue to assertion editor")),"document-assertion-continue").clicked();
+                    cancel=ui.button("Cancel").clicked();
+                });
+            });
+            if create {
+                if let Some(person) = request.person.as_ref() {
+                    match draft_for_linked_source(app, &request.media, &request.source, person) {
+                        Ok(draft) => self.requested_new_claim = Some(draft),
+                        Err(e) => {
+                            *status = e.to_string();
+                            self.new_assertion = Some(request);
+                        }
+                    }
+                }
+            } else if open && !cancel {
+                self.new_assertion = Some(request);
             }
         }
         if self.pdf_job.is_some() {
@@ -1100,6 +1186,7 @@ mod tests {
         claim.field = "Birth".into();
         claim.proposed_value = "1837".into();
         let claim = app.create_claim(claim).unwrap();
+        let other_id = other.id.clone();
         let mut unrelated = EvidenceClaim::new(person.id.clone(), other.id);
         unrelated.field = "Birth".into();
         unrelated.proposed_value = "1838".into();
@@ -1116,6 +1203,16 @@ mod tests {
         assert!(lib.editor.is_none(), "{status}");
         let id = lib.selected.clone().unwrap();
         let original = app.database().get_original(&id).unwrap();
+        let draft = draft_for_linked_source(&app, &id, &source.id, &person.id).unwrap();
+        assert_eq!(draft.person_id, person.id);
+        assert_eq!(draft.source_id, source.id);
+        assert_eq!(draft.status, ClaimStatus::Unresolved);
+        assert!(draft.field.is_empty());
+        assert!(draft.transcription.is_none());
+        assert!(draft.locator.is_none());
+        assert!(draft_for_linked_source(&app, &id, &other_id, &person.id).is_err());
+        assert!(draft_for_linked_source(&app, &id, &source.id, &PersonId::new()).is_err());
+        assert_eq!(app.list_claims().unwrap().len(), 2);
         lib.preview = Some((id.clone(), None));
         click(
             &ctx,
@@ -1144,6 +1241,11 @@ mod tests {
             .research
             .iter()
             .any(|s| matches!(s,ResearchSection::Claim(c) if c==&changed)));
+        let links = app.list_media_links_for_media(&id).unwrap();
+        assert_eq!(links.len(), 1);
+        app.detach_media(&links[0].id).unwrap();
+        assert!(draft_for_linked_source(&app, &id, &source.id, &person.id).is_err());
+        assert_eq!(app.list_claims().unwrap().len(), 2);
         assert_eq!(
             app.database().get_original(&id).unwrap().bytes,
             original.bytes
