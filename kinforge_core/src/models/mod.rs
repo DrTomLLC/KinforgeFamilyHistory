@@ -25,3 +25,6 @@ pub use task::{Task, TaskPriority, TaskStatus};
 pub mod claim;
 pub use claim::{ClaimStatus, EvidenceClaim, EvidenceKind, InformationKind, SourceKind};
 pub use ids::ClaimId;
+pub mod research;
+pub use ids::ResearchCaseId;
+pub use research::*;

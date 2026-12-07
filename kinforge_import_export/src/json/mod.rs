@@ -26,6 +26,8 @@ struct KinforgeExport {
     originals: Option<Vec<kinforge_storage::originals::ManagedOriginal>>,
     #[serde(default)]
     claims: Option<Vec<EvidenceClaim>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    research_cases: Option<Vec<ResearchCase>>,
 }
 
 pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
@@ -40,7 +42,8 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
     }
     let events = db.list_all_events()?;
     let claims = db.list_claims()?;
-    let version = if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
+    let research_cases = db.list_research_cases()?;
+    let version = if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
     let export = KinforgeExport {
         version: version.to_string(),
         people: db.list_people()?,
@@ -54,6 +57,7 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
         tasks: Some(db.list_tasks()?),
         originals: Some(db.list_portable_originals()?),
         claims: Some(claims),
+        research_cases: (!research_cases.is_empty()).then_some(research_cases),
     };
 
     serde_json::to_writer_pretty(&mut *writer, &export)
@@ -77,7 +81,12 @@ fn import_json_inner<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<I
 fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
     let export: KinforgeExport =
         serde_json::from_str(content).map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
-    if export.version != "1.6.0"
+    if (export.version == "1.7.0") != export.research_cases.is_some() {
+        return Err(KinforgeError::ImportExport(
+            "Research cases require complete archive v1.7.0".into(),
+        ));
+    }
+    if !matches!(export.version.as_str(), "1.6.0" | "1.7.0")
         && export.claims.as_ref().is_some_and(|claims| {
             claims
                 .iter()
@@ -108,13 +117,13 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
                 "Incomplete v1.1.0 archive".into(),
             ))
         }
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0"
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0"
             if export.media.is_some()
                 && export.media_links.is_some()
                 && export.tasks.is_some()
                 && export.originals.is_some()
                 && export.claims.is_some() => {}
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" => {
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" => {
             return Err(KinforgeError::ImportExport(
                 "Incomplete modern archive".into(),
             ))
@@ -127,7 +136,7 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
     }
     if !matches!(
         export.version.as_str(),
-        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0"
+        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0"
     ) && export.events.iter().any(|e| {
         e.partner_id.is_some()
             || e.additional_parent_id.is_some()
@@ -137,15 +146,16 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
             "Joint and adoption events require archive v1.3.0".into(),
         ));
     }
-    if !matches!(export.version.as_str(), "1.4.0" | "1.5.0" | "1.6.0")
-        && export.events.iter().any(|e| {
-            e.description.is_some()
-                || matches!(
-                    e.event_type,
-                    EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening
-                )
-        })
-    {
+    if !matches!(
+        export.version.as_str(),
+        "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0"
+    ) && export.events.iter().any(|e| {
+        e.description.is_some()
+            || matches!(
+                e.event_type,
+                EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening
+            )
+    }) {
         return Err(KinforgeError::ImportExport(
             "Event descriptions and distinct historical event types require archive v1.4.0".into(),
         ));
@@ -240,6 +250,9 @@ fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<Impor
     for claim in export.claims.unwrap_or_default() {
         db.insert_claim(&claim)?;
     }
+    for case in export.research_cases.unwrap_or_default() {
+        db.insert_research_case(&case)?;
+    }
     for task in export.tasks.unwrap_or_default() {
         db.insert_task(&task)?;
     }
@@ -260,6 +273,8 @@ pub struct ArchiveCounts {
     pub tasks: usize,
     pub originals: usize,
     pub claims: usize,
+    #[serde(default)]
+    pub research_cases: usize,
 }
 
 impl ArchiveCounts {
@@ -275,6 +290,7 @@ impl ArchiveCounts {
             + self.tasks
             + self.originals
             + self.claims
+            + self.research_cases
     }
 }
 
@@ -292,6 +308,7 @@ pub fn archive_counts(content: &str) -> KinforgeResult<ArchiveCounts> {
         tasks: a.tasks.as_ref().map_or(0, Vec::len),
         originals: a.originals.as_ref().map_or(0, Vec::len),
         claims: a.claims.as_ref().map_or(0, Vec::len),
+        research_cases: a.research_cases.as_ref().map_or(0, Vec::len),
     })
 }
 
@@ -382,6 +399,7 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
         optional_filter!(media_links);
         optional_filter!(tasks);
         optional_filter!(claims);
+        optional_filter!(research_cases);
         if let Some(records) = &mut remote.originals {
             filter_new(
                 records,
@@ -398,6 +416,122 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
 
 #[cfg(test)]
 mod transaction_tests {
+    #[test]
+    fn research_case_survives_verified_sqlite_snapshot_and_restore() {
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Temp(
+            std::env::temp_dir().join(format!("kf-research-backup-{}", ResearchCaseId::new())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        let live = dir.0.join("live.db");
+        let backup = dir.0.join("backup.db");
+        let restored = dir.0.join("restored.db");
+        let db = Database::open(&live).unwrap();
+        let p = Person::new(Sex::Unknown);
+        db.insert_person(&p).unwrap();
+        let mut first = ProofRevision::new(vec![], vec![]);
+        first.change_reason = "Initial search plan".into();
+        let mut c = ResearchCase::new(p.id.clone(), "Birthplace".into());
+        c.revisions.push(first.clone());
+        db.insert_research_case(&c).unwrap();
+        first.change_reason = "Negative search result".into();
+        first.search_coverage = "Reviewed specified register without matching entry".into();
+        let c = db.append_research_revision(&c, first).unwrap();
+        kinforge_storage::backup::snapshot_file(&live, &backup).unwrap();
+        kinforge_storage::backup::verify_snapshot(&backup).unwrap();
+        kinforge_storage::backup::restore_to_new_file(&backup, &restored).unwrap();
+        let recovered = Database::open(&restored).unwrap();
+        assert_eq!(recovered.list_research_cases().unwrap(), vec![c]);
+        assert_eq!(recovered.list_people().unwrap(), vec![p]);
+    }
+    #[test]
+    fn research_case_archive_preserves_revisions_and_rejects_stale_or_conflicting_changes() {
+        let db = Database::open_in_memory().unwrap();
+        let p = Person::new(Sex::Unknown);
+        let s = Source::new("Register");
+        db.insert_person(&p).unwrap();
+        db.insert_source(&s).unwrap();
+        let mut a = EvidenceClaim::new(p.id.clone(), s.id.clone());
+        a.field = "Mother".into();
+        a.proposed_value = "Reading A".into();
+        a.transcription = Some("Original spelling".into());
+        a.translation = Some("Translation".into());
+        db.insert_claim(&a).unwrap();
+        let mut first = ProofRevision::new(vec![a.clone()], vec![s.clone()]);
+        first.change_reason = "Initial review".into();
+        first.hypotheses.push(Hypothesis {
+            statement: "Reading A is correct".into(),
+            status: HypothesisStatus::Open,
+            rationale: "Needs more evidence".into(),
+            supporting: vec![a.id.clone()],
+            opposing: vec![],
+        });
+        let mut case = ResearchCase::new(p.id.clone(), "Mother".into());
+        case.revisions.push(first.clone());
+        db.insert_research_case(&case).unwrap();
+        let mut second = first.clone();
+        second.change_reason = "Additional review".into();
+        second.correlation = "Correlated against independent evidence".into();
+        let updated = db.append_research_revision(&case, second.clone()).unwrap();
+        assert_eq!(updated.revisions, vec![first, second.clone()]);
+        assert!(db.append_research_revision(&case, second).is_err());
+        assert!(db.delete_person(&p.id).is_err());
+        assert_eq!(db.list_research_cases().unwrap(), vec![updated.clone()]);
+        let mut bytes = Vec::new();
+        export_json(&db, &mut bytes).unwrap();
+        let content = String::from_utf8(bytes).unwrap();
+        assert!(content.contains("\"version\": \"1.7.0\""));
+        assert_eq!(archive_counts(&content).unwrap().research_cases, 1);
+        let restored = Database::open_in_memory().unwrap();
+        import_json(&restored, &mut content.as_bytes()).unwrap();
+        assert_eq!(
+            restored.list_research_cases().unwrap(),
+            vec![updated.clone()]
+        );
+        assert_eq!(restored.list_claims().unwrap(), vec![a]);
+        assert_eq!(
+            merge_json_additive(&restored, &content).unwrap().inserted,
+            0
+        );
+        let mut conflicting = updated.clone();
+        conflicting.revisions[0].change_reason = "Altered historical revision".into();
+        let mut archive: serde_json::Value = serde_json::from_str(&content).unwrap();
+        archive["research_cases"] = serde_json::to_value(vec![conflicting]).unwrap();
+        assert!(merge_json_additive(&restored, &archive.to_string()).is_err());
+        assert_eq!(
+            restored.list_research_cases().unwrap(),
+            vec![updated.clone()]
+        );
+        archive["version"] = "1.6.0".into();
+        assert!(archive_counts(&archive.to_string()).is_err());
+        archive["version"] = "1.7.0".into();
+        archive.as_object_mut().unwrap().remove("research_cases");
+        assert!(archive_counts(&archive.to_string()).is_err());
+    }
+    #[test]
+    fn invalid_research_case_import_rolls_back_all_records() {
+        let db = Database::open_in_memory().unwrap();
+        let p = Person::new(Sex::Unknown);
+        db.insert_person(&p).unwrap();
+        let mut revision = ProofRevision::new(vec![], vec![]);
+        revision.change_reason = "Review".into();
+        let mut c = ResearchCase::new(p.id.clone(), "Question".into());
+        c.revisions.push(revision);
+        db.insert_research_case(&c).unwrap();
+        let mut bytes = Vec::new();
+        export_json(&db, &mut bytes).unwrap();
+        let mut archive: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        archive["research_cases"][0]["person_id"] = serde_json::to_value(PersonId::new()).unwrap();
+        let target = Database::open_in_memory().unwrap();
+        assert!(import_json(&target, &mut archive.to_string().as_bytes()).is_err());
+        assert!(target.list_people().unwrap().is_empty());
+        assert!(target.list_research_cases().unwrap().is_empty());
+    }
     use super::*;
 
     #[test]
@@ -417,6 +551,7 @@ mod transaction_tests {
             tasks: None,
             originals: None,
             claims: None,
+            research_cases: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         assert!(import_json(&db, &mut data.as_slice()).is_err());
@@ -488,6 +623,7 @@ mod transaction_tests {
             tasks: None,
             originals: None,
             claims: None,
+            research_cases: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         import_json(&db, &mut data.as_slice()).unwrap();

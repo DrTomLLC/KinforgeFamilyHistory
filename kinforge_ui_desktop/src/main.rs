@@ -5,6 +5,7 @@ mod bulk_media;
 mod desktop_style;
 mod event_order;
 mod evidence_studio;
+mod proof_workspace;
 use desktop_style::apply_desktop_style;
 mod family_tree;
 mod geographic_globe;
@@ -451,6 +452,7 @@ struct KinforgeApp {
     claim_filter: String,
     evidence_compare: bool,
     evidence_studio: evidence_studio::Studio,
+    proof_workspace: proof_workspace::Workspace,
     claim_person_only: bool,
     task_person_only: bool,
 
@@ -536,6 +538,7 @@ impl KinforgeApp {
             claim_filter: String::new(),
             evidence_compare: false,
             evidence_studio: evidence_studio::Studio::default(),
+            proof_workspace: proof_workspace::Workspace::default(),
             claim_person_only: false,
             task_person_only: false,
             report_output: String::new(),
@@ -630,6 +633,7 @@ impl KinforgeApp {
                     );
                 self.backup_error = None;
                 self.media_library = media_library::Library::default();
+                self.proof_workspace = proof_workspace::Workspace::default();
                 self.profile_research.invalidate();
                 self.merge_dialog = None;
                 self.backup_settings = None;
@@ -896,6 +900,7 @@ impl KinforgeApp {
             Tab::Settings => self.tab_settings(root),
         }
         self.evidence_windows(ctx);
+        self.proof_workspace.show(ctx, self.app.as_ref());
         self.media_library
             .windows(ctx, self.app.as_ref(), &mut self.status_msg);
         if let Some(claim) = self.media_library.take_requested_claim() {
@@ -2621,6 +2626,7 @@ impl KinforgeApp {
             let Some(app)=&self.app else{return};
             let claims=match app.list_claims() {Ok(v)=>v,Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());return}};
             ui.horizontal(|ui|{
+                if ui.button("Research cases").clicked(){self.proof_workspace.open();}
                 ui.selectable_value(&mut self.evidence_compare,false,"All assertions");
                 tracked_control(ui.selectable_value(&mut self.evidence_compare,true,"Compare evidence"),"Compare evidence");
             });
@@ -2636,6 +2642,7 @@ impl KinforgeApp {
                     }
                     Some(evidence_studio::Action::Documents(id))=>{self.media_library.scope(MediaEntityType::Source,id.as_str());self.current_tab=Tab::Media;}
                     Some(evidence_studio::Action::CompareDocuments(left,right))=>{self.media_library.compare_originals(left,right);}
+                    Some(evidence_studio::Action::ProofCase(person,question))=>{self.proof_workspace.for_question(app,person,question);}
                     Some(evidence_studio::Action::ResearchTask(task)) if self.task_edit.is_none()=>{self.task_edit=Some((None,task));self.current_tab=Tab::Tasks;}
                     _=>{}
                 }

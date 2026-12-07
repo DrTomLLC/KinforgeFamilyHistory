@@ -825,6 +825,88 @@ impl Database {
     }
 
     // ── Independent evidence claims ──────────────────────────────────────────
+    fn case_payload(case: &ResearchCase) -> KinforgeResult<String> {
+        case.validate()?;
+        let payload =
+            serde_json::to_string(case).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if payload.len() > 16 * 1024 * 1024 {
+            return Err(KinforgeError::Validation(
+                "Research case exceeds 16 MiB".into(),
+            ));
+        }
+        Ok(payload)
+    }
+    pub fn insert_research_case(&self, case: &ResearchCase) -> KinforgeResult<()> {
+        let payload = Self::case_payload(case)?;
+        self.conn
+            .execute(
+                "INSERT INTO research_cases(id,person_id,payload) VALUES(?1,?2,?3)",
+                params![case.id.as_str(), case.person_id.as_str(), payload],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+    pub fn list_research_cases(&self) -> KinforgeResult<Vec<ResearchCase>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id,person_id,payload FROM research_cases ORDER BY id")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (id, person, payload) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if payload.len() > 16 * 1024 * 1024 {
+                return Err(KinforgeError::Storage("Oversized research case".into()));
+            }
+            let c: ResearchCase = serde_json::from_str(&payload)
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if c.id.as_str() != id || c.person_id.as_str() != person {
+                return Err(KinforgeError::Storage(
+                    "Research case identity mismatch".into(),
+                ));
+            }
+            c.validate()?;
+            result.push(c);
+        }
+        Ok(result)
+    }
+    /// Only append a revision, comparing the entire original inside a reserved write.
+    pub fn append_research_revision(
+        &self,
+        original: &ResearchCase,
+        revision: ProofRevision,
+    ) -> KinforgeResult<ResearchCase> {
+        self.write_reserved(|| {
+            let actual = self
+                .list_research_cases()?
+                .into_iter()
+                .find(|c| c.id == original.id);
+            if actual.as_ref() != Some(original) {
+                return Err(KinforgeError::Validation(
+                    "Research case changed; reopen before saving".into(),
+                ));
+            }
+            let mut next = original.clone();
+            next.revisions.push(revision);
+            let payload = Self::case_payload(&next)?;
+            self.conn
+                .execute(
+                    "UPDATE research_cases SET payload=?2 WHERE id=?1",
+                    params![next.id.as_str(), payload],
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Ok(next)
+        })
+    }
+
     pub fn insert_claim(&self, claim: &EvidenceClaim) -> KinforgeResult<()> {
         claim.validate()?;
         let payload =

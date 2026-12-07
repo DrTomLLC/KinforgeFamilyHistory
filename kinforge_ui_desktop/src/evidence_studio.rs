@@ -218,6 +218,7 @@ pub(crate) enum Action {
     Documents(SourceId),
     CompareDocuments(SourceId, SourceId),
     ResearchTask(Task),
+    ProofCase(PersonId, String),
 }
 fn name(people: &[Person], id: &PersonId) -> String {
     people
@@ -463,6 +464,7 @@ impl Studio {
         egui::ScrollArea::vertical()
             .id_salt("compare_evidence")
             .show(ui, |ui| {
+                if ui.button("Create persistent research case").clicked(){action=Some(Action::ProofCase(g.person.clone(),g.field.clone()));}
                 alternative_matrix(ui, &g.claims);
                 egui::CollapsingHeader::new("Correlation and proof workplan").show(ui, |ui| {
                     let shared=shared_sources(&g.claims);
