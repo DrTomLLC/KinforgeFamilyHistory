@@ -1,2 +1,18 @@
 /target/
+# Private genealogy databases and SQLite auxiliary files.
 *.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.kfr
+# Private working datasets, recovery material and interchange exports.
+/backups/
+/recovery/
+/private-data/
+/exports/
+*.ged
+*.gedcom
+kinforge_export.json
+kinforge_manifest.json

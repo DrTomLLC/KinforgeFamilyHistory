@@ -1,8 +1,7 @@
 # Kinforge Family History — Project Documentation
 
-> **Last updated:** 2026-03-28
-> **Build status:** 122 tests passing · 0 warnings · `cargo build --workspace` clean
-> **Version:** 1.14.0
+> **Historical reference (2026-03-28):** The feature and test inventory below describes version 1.14.0, not the current release.
+> **Production safety:** Follow the current [README](README.md) and release-specific qualification evidence. This document does not certify readiness for real family data.
 
 ---
 
@@ -30,7 +29,7 @@ Kinforge is a local-first, research-grade genealogy program. It stores all data 
 Key design principles:
 - **Local-first**: your data never leaves your machine unless you export it
 - **Source-citation discipline**: every fact can be linked to a source record with a confidence rating
-- **No data loss**: backups are made automatically on every start; schema migrations preserve all existing data
+- **Data protection**: use verified SQLite-native backups, protected recovery points and independently tested restoration. No absolute guarantee against data loss is made.
 - **Standard file formats**: import and export GEDCOM 5.5 (the genealogy industry standard) and JSON
 - **Research-grade**: full-text search, research task tracking, relationship path finding, narrative reports
 
@@ -118,7 +117,7 @@ For one person to use Kinforge productively right now:
 
 - [x] Build the binary (`cargo build --release`)
 - [x] First run auto-creates the database directory and SQLite file
-- [x] Backup fires automatically on every start — no action needed
+- [x] Configurable startup backups; independently verify backup and recovery before production use.
 - [x] Add people, events, relationships, places, sources, citations via CLI
 - [x] Use flexible genealogical dates: exact, approximate, before, after, or between
 - [x] Link places in a hierarchy (e.g. town → county → state)
@@ -138,7 +137,7 @@ For one person to use Kinforge productively right now:
 - [x] Override the database path via `--db` flag or `KINFORGE_DB` environment variable
 - [x] Configure backup limits via `~/.config/kinforge/config.toml`
 
-**Kinforge is fully usable today as a comprehensive single-user local genealogy tool.**
+**Historical checklist only.** Production data entry requires release-specific acceptance of the mandatory gates in [AGENTS.md](AGENTS.md).
 
 ---
 
@@ -264,47 +263,26 @@ kinforge sync pull ~/Dropbox/kinforge-sync
 
 ## Backup System
 
-### How it works
+Use the current [README backup instructions](README.md#desktop-backup-behavior) and [protected recovery instructions](README.md#protected-recovery-history).
 
-Every time Kinforge opens a database, it checks whether `backup_on_open = true` (the default). If so, it:
-
-1. Copies the existing `.db` file to a `backups/` subdirectory next to the database
-2. Names the copy `kinforge_<YYYY-MM-DD_HH-MM-SS>.db`
-3. Counts how many backup files exist; if there are more than `max_backups` (default: 10), the oldest files are deleted
-
-No backup is created if the database does not yet exist (first run).
-
-### Where backups are stored
-
-```
-~/.local/share/kinforge/
-├── kinforge.db                          ← your live database
-└── backups/
-    ├── kinforge_2026-03-20_09-15-00.db
-    ├── kinforge_2026-03-21_14-22-31.db
-    └── kinforge_2026-03-27_08-00-17.db
-```
-
-On Windows the same structure is under `%APPDATA%\kinforge\`.
+- Store the live SQLite database on local disk. Use a separate destination for verified NAS backup copies, not a network share for the live database.
+- Ordinary backups are verified SQLite-native snapshots; do not copy an open database file as a substitute, because committed data may reside in its WAL.
+- Retention of ordinary backups does not prune protected recovery history.
+- Keep independent original documents outside the application as well. Never place production data, archives or backup material in source control.
 
 ### Restoring from backup
 
-Close Kinforge, then copy the desired backup file over the live database:
+Restore only to a new, nonexistent file outside the live database and backup trees:
 
-```bash
-# Linux/macOS
-cp ~/.local/share/kinforge/backups/kinforge_2026-03-21_14-22-31.db \
-   ~/.local/share/kinforge/kinforge.db
+```text
+kinforge backup restore PATH_TO_VERIFIED_BACKUP NEW_DATABASE.db
 ```
+
+For a protected `.kfr` recovery point, retain its adjacent `chunks` directory. Restore to a standalone new database using the same command. Verify restored people, relationships, sources, citations and original media before adopting the recovered file. Keep the previous live database and its recovery history intact. Never overwrite a live database with a raw file copy.
 
 ### Configuring backup behaviour
 
-Edit (or create) `~/.config/kinforge/config.toml`:
-
-```toml
-backup_on_open = true   # set false to disable automatic backups
-max_backups    = 20     # keep up to 20 backup files (oldest pruned)
-```
+Use Settings → Edit backup settings in the current desktop application. Verify startup, periodic and close-time backup protection, ordinary retention and an independent backup destination. See the current README for configuration paths and defaults.
 
 ---
 
@@ -513,7 +491,7 @@ kinforge backup create
 ```
 
 `backup list` shows all backup files for the current database (newest first) with file name, size, and path.
-`backup create` immediately copies the database to the backups directory, respecting the `max_backups` rotation setting.
+`backup create` creates a verified SQLite-native snapshot and applies ordinary backup retention. Use `kinforge backup restore POINT NEW_DB` for a non-overwriting verified restore. See the current README for protected recovery and independent backup behavior.
 
 Backups are stored in a `backups/` subdirectory next to the database file, named `<stem>_<timestamp>.db`.
 
@@ -620,23 +598,13 @@ Opens an interactive terminal UI with four tabs:
 
 ## Data Safety and Migration Policy
 
-### No data loss on upgrades
+Production readiness is release-specific. Before upgrading or importing real data, verify the release's qualification manifest, make an independent SQLite-native backup, and test restoration to a new database. Preserve the old executable, database and original files until the upgraded copy is verified.
 
-Kinforge uses a `schema_version` table in the database. On every open, it checks the current schema version and applies any pending migrations in order. Migrations are append-only — they add new columns or tables but never drop existing data.
+Kinforge uses SQLite WAL mode. Raw copies of an open database are not a reliable backup method. Do not overwrite the live database during recovery.
 
-Currently at schema version 4 (people, events, places, relationships, sources, citations, media, FTS index, research tasks).
+JSON archives are supplementary interchange/archival formats and have supported size limits. GEDCOM is not a complete backup. Keep verified native SQLite snapshots as the primary recovery format.
 
-### Backup guarantee
-
-With default settings (`backup_on_open = true`, `max_backups = 10`), you have up to 10 timestamped snapshots. Increase `max_backups` for longer retention.
-
-### Export as an additional safety net
-
-Use `kinforge export json family.json` before any major import or batch operation. The JSON file is human-readable and can be re-imported if something goes wrong.
-
-### SQLite WAL mode
-
-The database runs in Write-Ahead Logging (WAL) mode for better concurrency and crash safety.
+The current [README](README.md) and [SPDE rules](AGENTS.md) supersede historical claims about migration, backups, synchronization and version numbers.
 
 ---
 
