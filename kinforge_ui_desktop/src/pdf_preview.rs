@@ -94,9 +94,9 @@ pub(crate) fn render(_bytes: &[u8], _index: u32) -> Result<Page, String> {
 }
 
 #[cfg(all(test, target_os = "windows"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn pdf() -> Vec<u8> {
+    pub(crate) fn pdf() -> Vec<u8> {
         let red = "1 0 0 rg\n10 10 180 180 re f\n";
         let blue = "0 0 1 rg\n10 10 180 180 re f\n";
         let objects=[

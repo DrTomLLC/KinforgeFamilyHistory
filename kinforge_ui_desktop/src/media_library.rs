@@ -34,7 +34,12 @@ fn rotated_uv(turns: u8) -> [egui::Pos2; 4] {
     std::array::from_fn(|i| original[(i + 4 - (turns as usize % 4)) % 4])
 }
 
-fn draw_rotated_image(ui: &mut egui::Ui, texture: &egui::TextureHandle, zoom: f32, turns: u8) {
+pub(super) fn draw_rotated_image(
+    ui: &mut egui::Ui,
+    texture: &egui::TextureHandle,
+    zoom: f32,
+    turns: u8,
+) {
     let size = texture.size_vec2() * zoom;
     let size = if turns % 2 == 1 {
         egui::vec2(size.y, size.x)

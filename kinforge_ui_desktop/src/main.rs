@@ -416,6 +416,7 @@ struct KinforgeApp {
     family_tree: family_tree::Tree,
     tree_search: String,
     portrait: profile::Portrait,
+    profile_research: profile::Research,
     dashboard: research_dashboard::Dashboard,
     geography: geography::Geography,
     selected_person_id: Option<PersonId>,
@@ -500,6 +501,7 @@ impl KinforgeApp {
             family_tree: family_tree::Tree::default(),
             tree_search: String::new(),
             portrait: profile::Portrait::default(),
+            profile_research: profile::Research::default(),
             dashboard: research_dashboard::Dashboard::default(),
             geography: geography::Geography::default(),
             selected_person_id: None,
@@ -625,6 +627,7 @@ impl KinforgeApp {
                     );
                 self.backup_error = None;
                 self.media_library = media_library::Library::default();
+                self.profile_research.invalidate();
                 self.merge_dialog = None;
                 self.backup_settings = None;
                 self.settings_saving = false;
@@ -827,6 +830,7 @@ impl KinforgeApp {
         }
         if self.current_tab != Tab::People {
             self.portrait.invalidate();
+            self.profile_research.invalidate();
         }
         match self.current_tab {
             Tab::People => self.tab_people(root),
@@ -1726,6 +1730,26 @@ impl KinforgeApp {
                             self.current_tab = Tab::Tasks;
                         }
                     });
+                    ui.separator();
+                    if let Some(app)=self.app.as_ref(){
+                        match self.profile_research.show(ui,app,&person.id){
+                            Some(profile::ResearchAction::Claim(claim)) if self.claim_edit.is_none()=>self.claim_edit=Some((Some(claim.clone()),claim)),
+                            Some(profile::ResearchAction::Source(source)) if self.source_edit.is_none()=>{
+                                self.source_edit=Some(SourceEdit::new(Some(source)));
+                                self.current_tab=Tab::Sources;
+                            }
+                            Some(profile::ResearchAction::Documents(id))=>{
+                                self.media_library.scope(MediaEntityType::Source,id.as_str());
+                                self.current_tab=Tab::Media;
+                            }
+                            Some(profile::ResearchAction::PersonDocuments)=>{
+                                self.media_library.scope(MediaEntityType::Person,person.id.as_str());
+                                self.current_tab=Tab::Media;
+                            }
+                            Some(profile::ResearchAction::Tasks)=>{self.task_person_only=true;self.current_tab=Tab::Tasks;}
+                            _=>{}
+                        }
+                    }
                     ui.collapsing("Record identifier", |ui| { ui.monospace(person.id.as_str()); });
 
                     if let Some(n) = &person.notes {
@@ -2580,6 +2604,7 @@ impl KinforgeApp {
                 match result {
                     Some(Ok(_)) => {
                         self.status_msg = "Evidence claim saved; tree unchanged.".into();
+                        self.profile_research.invalidate();
                         if let Some(app) = &self.app {
                             self.media_library.refresh_research(app);
                         }
@@ -4394,6 +4419,49 @@ mod full_window_acceptance {
                 assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn profile_dossier_opens_exact_person_assertion_without_modifying_records() {
+        let app = Application::open_in_memory().unwrap();
+        let a = app.add_person(Some("A"), None, Sex::Unknown, None).unwrap();
+        let b = app.add_person(Some("B"), None, Sex::Unknown, None).unwrap();
+        let source = app
+            .add_source("Register", None, None, None, None, None)
+            .unwrap();
+        let mut first = EvidenceClaim::new(a.id.clone(), source.id.clone());
+        first.field = "Mother".into();
+        first.proposed_value = "Recorded name".into();
+        let first = app.create_claim(first).unwrap();
+        let mut second = EvidenceClaim::new(b.id.clone(), source.id);
+        second.field = "Mother".into();
+        second.proposed_value = "Other name".into();
+        let second = app.create_claim(second).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.refresh_sources();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1400., 1000.);
+        click(&ctx, &mut ui, size, "dossier-evidence");
+        frame(&ctx, &mut ui, size, vec![]);
+        ACTION_RECTS.with(|r| {
+            assert!(r
+                .borrow()
+                .contains_key(&format!("dossier-claim:{}", first.id)));
+            assert!(!r
+                .borrow()
+                .contains_key(&format!("dossier-claim:{}", second.id)));
+        });
+        click(&ctx, &mut ui, size, &format!("dossier-claim:{}", first.id));
+        assert_eq!(
+            ui.claim_edit.as_ref().map(|(_, draft)| &draft.id),
+            Some(&first.id)
+        );
+        assert_eq!(ui.app.as_ref().unwrap().list_claims().unwrap().len(), 2);
+        assert_eq!(ui.selected_person_id, Some(a.id));
     }
 
     #[test]

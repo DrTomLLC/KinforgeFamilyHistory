@@ -5,7 +5,98 @@ use std::{path::PathBuf, thread::JoinHandle};
 enum ReviewPreview {
     Image(egui::TextureHandle),
     Text(String),
+    Pdf(PdfReview),
 }
+use std::sync::atomic::{AtomicBool, Ordering};
+static ARCHIVE_PDF_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Permit remains owned by the rendering worker even when its window closes.
+/// A detached native rendering operation cannot create an unbounded worker queue.
+struct PdfPermit;
+impl PdfPermit {
+    fn acquire() -> Option<Self> {
+        ARCHIVE_PDF_BUSY
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+impl Drop for PdfPermit {
+    fn drop(&mut self) {
+        ARCHIVE_PDF_BUSY.store(false, Ordering::Release);
+    }
+}
+
+struct PdfReview {
+    bytes: std::sync::Arc<Vec<u8>>,
+    page: u32,
+    count: Option<u32>,
+    image: Option<egui::TextureHandle>,
+    worker: Option<JoinHandle<Result<pdf_preview::Page, String>>>,
+    pending: u32,
+    error: Option<String>,
+}
+impl PdfReview {
+    fn new(bytes: Vec<u8>) -> Self {
+        let mut view = Self {
+            bytes: std::sync::Arc::new(bytes),
+            page: 0,
+            count: None,
+            image: None,
+            worker: None,
+            pending: 0,
+            error: None,
+        };
+        view.request(0);
+        view
+    }
+    fn request(&mut self, index: u32) {
+        if self.worker.is_some() {
+            return;
+        }
+        self.pending = index;
+        self.error = None;
+        let Some(permit) = PdfPermit::acquire() else {
+            self.error =
+                Some("Another archive page is still rendering. Retry when it finishes.".into());
+            return;
+        };
+        let bytes = self.bytes.clone();
+        match std::thread::Builder::new()
+            .name("archive-pdf-preview".into())
+            .spawn(move || {
+                let _permit = permit;
+                pdf_preview::render(&bytes, index)
+            }) {
+            Ok(worker) => self.worker = Some(worker),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+    fn poll(&mut self, ctx: &egui::Context) {
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            let worker = self.worker.take().unwrap();
+            match worker
+                .join()
+                .unwrap_or_else(|_| Err("PDF preview worker failed".into()))
+            {
+                Ok(rendered) => {
+                    self.page = self.pending;
+                    self.count = Some(rendered.count);
+                    self.image = Some(ctx.load_texture(
+                        "archive-pdf-page",
+                        rendered.image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        if self.worker.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
 fn matching_entries(scan: &Scan, query: &str, available_only: bool) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     scan.entries
@@ -53,6 +144,8 @@ pub(super) struct Bulk {
     query: String,
     available_only: bool,
     preview: Option<(PathBuf, Result<ReviewPreview, String>)>,
+    zoom: f32,
+    rotation: u8,
     manifest: String,
     open: bool,
     target: Option<(MediaEntityType, String)>,
@@ -241,6 +334,8 @@ impl Bulk {
                     if bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"\xff\xd8\xff"){
                         let decoded=super::media_library::decode_managed_image(&bytes)?;
                         Ok(ReviewPreview::Image(ctx.load_texture("archive-review-original",decoded,egui::TextureOptions::LINEAR)))
+                    }else if bytes.starts_with(b"%PDF-"){
+                        Ok(ReviewPreview::Pdf(PdfReview::new(bytes)))
                     }else if let Some(text)=super::media_library::text_preview(&bytes){
                         Ok(ReviewPreview::Text(text))
                     }else{
@@ -248,31 +343,104 @@ impl Bulk {
                     }
                 });
                 self.preview = Some((path, result));
+                self.zoom = 0.8;
+                self.rotation = 0;
             }
         }
-        if let Some((path, result)) = &self.preview {
+        if let Some((path, result)) = &mut self.preview {
             let mut visible = true;
+            if let Ok(ReviewPreview::Pdf(pdf)) = result {
+                pdf.poll(ctx);
+            }
             egui::Window::new("Archival original - read only")
                 .open(&mut visible)
-                .default_width(700.0)
-                .default_height(600.0)
+                .default_width(900.0)
+                .default_height(650.0)
                 .resizable(true)
                 .show(ctx, |ui| {
                     ui.label(path.display().to_string());
-                    egui::ScrollArea::both().show(ui, |ui| match result {
-                        Ok(ReviewPreview::Image(texture)) => {
-                            ui.add(
-                                egui::Image::new(texture)
-                                    .max_width(ui.available_width().max(100.0)),
-                            );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::Slider::new(&mut self.zoom, 0.25..=3.0).text("Zoom"));
+                        if ui.button("Rotate left").clicked() {
+                            self.rotation = (self.rotation + 3) % 4;
                         }
-                        Ok(ReviewPreview::Text(text)) => {
-                            ui.label(text);
+                        if ui.button("Rotate right").clicked() {
+                            self.rotation = (self.rotation + 1) % 4;
                         }
-                        Err(error) => {
-                            ui.colored_label(egui::Color32::RED, error);
+                        if ui.button("Reset view").clicked() {
+                            self.rotation = 0;
+                            self.zoom = 0.8;
                         }
                     });
+                    if let Ok(ReviewPreview::Pdf(pdf)) = result {
+                        ui.horizontal_wrapped(|ui| {
+                            let idle = pdf.worker.is_none();
+                            if ui
+                                .add_enabled(
+                                    idle && pdf.page > 0,
+                                    egui::Button::new("Previous page"),
+                                )
+                                .clicked()
+                            {
+                                pdf.request(pdf.page - 1);
+                            }
+                            ui.label(format!(
+                                "Page {} / {}",
+                                pdf.page + 1,
+                                pdf.count
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_else(|| "?".into())
+                            ));
+                            if ui
+                                .add_enabled(
+                                    idle && pdf.count.is_some_and(|n| pdf.page + 1 < n),
+                                    egui::Button::new("Next page"),
+                                )
+                                .clicked()
+                            {
+                                pdf.request(pdf.page + 1);
+                            }
+                            if !idle {
+                                ui.spinner();
+                                ui.label("Rendering original...");
+                            }
+                            if let Some(error) = &pdf.error {
+                                ui.colored_label(egui::Color32::RED, error);
+                                if ui.button("Retry page").clicked() {
+                                    pdf.request(pdf.pending);
+                                }
+                            }
+                        });
+                    }
+                    egui::ScrollArea::both()
+                        .id_salt("archive-original-scroll")
+                        .max_height((ctx.content_rect().height() - 220.0).max(160.0))
+                        .show(ui, |ui| match result {
+                            Ok(ReviewPreview::Image(texture)) => {
+                                super::media_library::draw_rotated_image(
+                                    ui,
+                                    texture,
+                                    self.zoom,
+                                    self.rotation,
+                                )
+                            }
+                            Ok(ReviewPreview::Pdf(pdf)) => {
+                                if let Some(texture) = &pdf.image {
+                                    super::media_library::draw_rotated_image(
+                                        ui,
+                                        texture,
+                                        self.zoom,
+                                        self.rotation,
+                                    );
+                                }
+                            }
+                            Ok(ReviewPreview::Text(text)) => {
+                                ui.label(text.as_str());
+                            }
+                            Err(error) => {
+                                ui.colored_label(egui::Color32::RED, error);
+                            }
+                        });
                 });
             if !visible {
                 self.preview = None;
@@ -289,6 +457,43 @@ mod tests {
     use super::*;
     #[cfg(test)]
     use std::collections::HashSet;
+    #[test]
+    fn archive_pdf_permit_stays_exclusive_until_worker_releases_it() {
+        let permit = PdfPermit::acquire().unwrap();
+        assert!(PdfPermit::acquire().is_none());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _permit = permit;
+            rx.recv().unwrap();
+        });
+        assert!(PdfPermit::acquire().is_none());
+        tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(PdfPermit::acquire().is_some());
+        #[cfg(target_os = "windows")]
+        {
+            let bytes = pdf_preview::tests::pdf();
+            let mut pdf = PdfReview::new(bytes.clone());
+            let ctx = egui::Context::default();
+            let wait = |view: &mut PdfReview| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                while view.worker.is_some() && std::time::Instant::now() < deadline {
+                    view.poll(&ctx);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(view.worker.is_none(), "Render did not finish");
+                assert!(view.error.is_none(), "{:?}", view.error);
+            };
+            wait(&mut pdf);
+            assert_eq!(pdf.count, Some(2));
+            assert_eq!(pdf.page, 0);
+            assert!(pdf.image.is_some());
+            pdf.request(1);
+            wait(&mut pdf);
+            assert_eq!(pdf.page, 1);
+            assert_eq!(*pdf.bytes, bytes);
+        }
+    }
     #[test]
     fn reviewed_folder_import_detects_duplicates_changed_bytes_and_failed_links() {
         let dir = std::env::temp_dir().join(format!("kf-bulk-{}", MediaId::new()));
