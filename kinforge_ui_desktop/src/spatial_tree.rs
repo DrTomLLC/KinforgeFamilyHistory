@@ -37,6 +37,28 @@ struct Point {
 
 fn layout(g: &Graph, direction: Direction) -> HashMap<PersonId, Point> {
     let mut points = HashMap::new();
+    if direction == Direction::Family {
+        for (label, row) in chart_rows(g, direction) {
+            let (y, z) = match label.as_str() {
+                "Parents" => (1.65, 0.0),
+                "Individual and recorded spouses" => (0.0, 0.0),
+                "Children" => (-1.65, 0.0),
+                _ => (0.0, -1.8),
+            };
+            let middle = (row.len().saturating_sub(1)) as f32 * 0.5;
+            for (i, id) in row.into_iter().enumerate() {
+                points.insert(
+                    id,
+                    Point {
+                        x: (i as f32 - middle) * 1.3,
+                        y,
+                        z,
+                    },
+                );
+            }
+        }
+        return points;
+    }
     let levels = g.levels.len().max(1) as f32;
     for (i, row) in g.levels.iter().enumerate() {
         let radius = if i == 0 {
@@ -119,6 +141,16 @@ impl Spatial {
             );
             ui.add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"));
             ui.add(egui::Slider::new(&mut self.zoom, 0.35..=3.5).text("3D zoom"));
+            if ui.button("Front").clicked() {
+                self.yaw = 0.;
+                self.pitch = 0.;
+                self.pan = egui::Vec2::ZERO;
+            }
+            if ui.button("Oblique").clicked() {
+                self.yaw = 0.6;
+                self.pitch = -0.35;
+                self.pan = egui::Vec2::ZERO;
+            }
             if ui.button("Reset camera").clicked() {
                 self.reset();
             }
@@ -160,6 +192,12 @@ impl Spatial {
                 self.yaw = (self.yaw + delta.x * 0.009 + std::f32::consts::PI).rem_euclid(TAU)
                     - std::f32::consts::PI;
                 self.pitch = (self.pitch + delta.y * 0.009).clamp(-1.45, 1.45);
+            }
+        }
+        if response.hovered() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            if wheel != 0. {
+                self.zoom = (self.zoom * (wheel * 0.0015).exp()).clamp(0.35, 3.5);
             }
         }
         let points = layout(g, direction);
@@ -260,27 +298,33 @@ impl Spatial {
                 ui.ctx().clone(),
             ));
         }
-        let mut selected = None;
         let click = response
             .clicked()
             .then(|| response.interact_pointer_pos())
             .flatten();
         let hover = response.hover_pos();
-        let mut hovered = None;
-        for (id, _) in order {
-            let (at, m) = projected[&id];
-            let radius = (10.0 * m * self.zoom.sqrt()).clamp(5.0, 24.0);
-            let label = names
-                .get(&id)
-                .map(String::as_str)
-                .unwrap_or("Missing record");
-            let is_focus = &id == focal;
-            let color = if is_focus {
-                egui::Color32::from_rgb(255, 193, 87)
-            } else {
-                egui::Color32::from_rgb(78, 174, 196)
-            };
-            if !solid {
+        let sphere_rects: Vec<_> = order
+            .iter()
+            .map(|(id, _)| {
+                let (at, m) = projected[id];
+                let radius = (10. * m * self.zoom.sqrt()).clamp(5., 24.);
+                (
+                    id.clone(),
+                    egui::Rect::from_center_size(at, egui::Vec2::splat(2. * radius)),
+                )
+            })
+            .collect();
+        // Far-to-near fallback painting. Near-first hit tests avoid selecting
+        // a hidden individual when two projected nodes coincide.
+        if !solid {
+            for (id, rect) in &sphere_rects {
+                let at = rect.center();
+                let radius = rect.width() * 0.5;
+                let color = if id == focal {
+                    egui::Color32::from_rgb(255, 193, 87)
+                } else {
+                    egui::Color32::from_rgb(78, 174, 196)
+                };
                 painter.circle_filled(at, radius, egui::Color32::from_rgb(8, 17, 25));
                 painter.circle_filled(
                     at - egui::vec2(radius * 0.12, radius * 0.15),
@@ -293,32 +337,96 @@ impl Spatial {
                     egui::Color32::from_rgb(219, 240, 245),
                 );
             }
-            let galley = painter.layout_no_wrap(
-                label.to_string(),
-                egui::FontId::proportional((12.0 * m).clamp(9.0, 17.0)),
-                egui::Color32::WHITE,
-            );
-            let label_pos = at + egui::vec2(-galley.size().x / 2.0, radius + 3.0);
-            let label_rect = egui::Rect::from_min_size(label_pos, galley.size()).expand(2.0);
-            if is_focus || order_visible(g, m) {
-                painter.rect_filled(
-                    label_rect,
-                    3.0,
-                    egui::Color32::from_rgba_unmultiplied(12, 24, 34, 210),
-                );
-                painter.galley(label_pos, galley, egui::Color32::WHITE);
-            }
-            let hit = |p: egui::Pos2| {
-                p.distance(at) <= radius + 4.0
-                    || ((is_focus || order_visible(g, m)) && label_rect.contains(p))
-            };
-            if click.is_some_and(hit) {
-                selected = Some(id.clone());
-            }
-            if hover.is_some_and(hit) {
-                hovered = Some(id);
-            }
         }
+        let hit_sphere = |p: egui::Pos2| {
+            sphere_rects
+                .iter()
+                .rev()
+                .find(|(_, r)| p.distance(r.center()) <= r.width() * 0.5 + 3.)
+                .map(|(id, _)| id.clone())
+        };
+        let mut selected = click.and_then(hit_sphere);
+        let mut hovered = hover.and_then(hit_sphere);
+        // Give the focal individual priority, then nearest visible nodes.
+        // Labels may move around a node but never cover another label or sphere.
+        let mut priority: Vec<_> = sphere_rects.iter().rev().collect();
+        priority.sort_by_key(|(id, _)| id != focal);
+        let mut labels = Vec::new();
+        let mut label_hits = Vec::new();
+        for (id, rect) in priority {
+            if !area.intersects(*rect) {
+                continue;
+            }
+            let (_, m) = projected[id];
+            if id != focal && hovered.as_ref() != Some(id) && !order_visible(g, m) {
+                continue;
+            }
+            let name = names
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or("Missing record");
+            let text = painter.layout(
+                name.to_owned(),
+                egui::FontId::proportional((13. * m).clamp(11., 16.)),
+                egui::Color32::WHITE,
+                178.,
+            );
+            let size = text.size() + egui::vec2(12., 8.);
+            let Some(label) = place_label(*rect, size, area, &labels, &sphere_rects) else {
+                continue;
+            };
+            labels.push(label);
+            label_hits.push((id.clone(), label));
+            let focused = id == focal;
+            let fill = if focused {
+                egui::Color32::from_rgb(85, 64, 31)
+            } else {
+                egui::Color32::from_rgb(30, 48, 63)
+            };
+            painter.rect(
+                label,
+                6.,
+                fill,
+                egui::Stroke::new(
+                    1_f32,
+                    if focused {
+                        egui::Color32::from_rgb(220, 177, 99)
+                    } else {
+                        egui::Color32::from_rgb(76, 111, 133)
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(label.min + egui::vec2(6., 4.), text, egui::Color32::WHITE);
+        }
+        if selected.is_none() {
+            selected = click.and_then(|p| {
+                label_hits
+                    .iter()
+                    .find(|(_, r)| r.contains(p))
+                    .map(|(id, _)| id.clone())
+            });
+        }
+        if hovered.is_none() {
+            hovered = hover.and_then(|p| {
+                label_hits
+                    .iter()
+                    .find(|(_, r)| r.contains(p))
+                    .map(|(id, _)| id.clone())
+            });
+        }
+        painter.text(
+            area.left_bottom() + egui::vec2(12., -10.),
+            egui::Align2::LEFT_BOTTOM,
+            format!(
+                "{} individuals  |  {} recorded links  |  {} labels",
+                order.len(),
+                g.edges.len(),
+                labels.len()
+            ),
+            egui::FontId::proportional(11.),
+            egui::Color32::from_rgb(174, 199, 215),
+        );
         if let Some(id) = hovered {
             let roles = g
                 .edges
@@ -353,6 +461,29 @@ impl Spatial {
     }
 }
 
+fn place_label(
+    node: egui::Rect,
+    size: egui::Vec2,
+    area: egui::Rect,
+    labels: &[egui::Rect],
+    nodes: &[(PersonId, egui::Rect)],
+) -> Option<egui::Rect> {
+    let center = node.center();
+    let candidates = [
+        egui::pos2(center.x - size.x / 2., node.bottom() + 8.),
+        egui::pos2(center.x - size.x / 2., node.top() - size.y - 8.),
+        egui::pos2(node.right() + 8., center.y - size.y / 2.),
+        egui::pos2(node.left() - size.x - 8., center.y - size.y / 2.),
+    ];
+    candidates
+        .into_iter()
+        .map(|pos| egui::Rect::from_min_size(pos, size))
+        .find(|r| {
+            area.shrink(4.).contains_rect(*r)
+                && !labels.iter().any(|l| l.expand(3.).intersects(*r))
+                && !nodes.iter().any(|(_, n)| n.expand(3.).intersects(*r))
+        })
+}
 fn order_visible(g: &Graph, m: f32) -> bool {
     g.levels.iter().map(Vec::len).sum::<usize>() <= 70 || m > 1.15
 }
@@ -360,6 +491,19 @@ fn order_visible(g: &Graph, m: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn label_placement_avoids_nodes_and_existing_labels() {
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 300.));
+        let node = egui::Rect::from_center_size(area.center(), egui::vec2(20., 20.));
+        let other =
+            egui::Rect::from_center_size(area.center() + egui::vec2(0., 40.), egui::vec2(70., 24.));
+        let nodes = vec![(PersonId::new(), node), (PersonId::new(), other)];
+        let label = place_label(node, egui::vec2(80., 26.), area, &[], &nodes).unwrap();
+        assert!(label.bottom() < node.top());
+        let next = place_label(node, egui::vec2(80., 26.), area, &[label], &nodes).unwrap();
+        assert!(!next.intersects(label));
+        assert!(!next.intersects(other));
+    }
     #[test]
     fn orbit_rotates_real_depth_and_projection_is_finite() {
         let p = Point {
