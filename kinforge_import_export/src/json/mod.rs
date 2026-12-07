@@ -29,6 +29,10 @@ struct KinforgeExport {
 }
 
 pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
+    db.atomic(|| export_json_snapshot(db, writer))
+}
+
+fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
     let media = db.list_media()?;
     let mut media_links = Vec::new();
     for item in &media {

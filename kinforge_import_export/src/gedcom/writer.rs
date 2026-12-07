@@ -5,6 +5,10 @@ use std::io::Write;
 
 /// Export all data to GEDCOM 5.5 format.
 pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
+    db.atomic(|| export_gedcom_snapshot(db, writer))
+}
+
+fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
     // Write header
     writeln!(writer, "0 HEAD")?;
     writeln!(writer, "1 SOUR Kinforge")?;
@@ -643,6 +647,65 @@ mod write_failure_tests {
             .map(|r| r.person2_id.clone())
             .collect();
         assert_eq!(children.len(), 2);
+    }
+
+    #[test]
+    fn direct_gedcom_export_preserves_snapshot_during_concurrent_event_deletion() {
+        let dir = std::env::temp_dir().join(format!("kf-export-snapshot-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("synthetic.db");
+        let db = Database::open(&path).unwrap();
+        let person = Person::new(Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let event = Event::new(EventType::Birth, person.id.clone());
+        db.insert_event(&event).unwrap();
+        let concurrent = Database::open(&path).unwrap();
+
+        struct ConcurrentWriter<'a> {
+            bytes: Vec<u8>,
+            concurrent: &'a Database,
+            event: &'a EventId,
+            deleted: bool,
+        }
+        impl Write for ConcurrentWriter<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.extend_from_slice(buf);
+                if !self.deleted && self.bytes.ends_with(b" INDI\n") {
+                    self.concurrent
+                        .delete_event(self.event)
+                        .map_err(|err| io::Error::other(err.to_string()))?;
+                    self.deleted = true;
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = ConcurrentWriter {
+            bytes: Vec::new(),
+            concurrent: &concurrent,
+            event: &event.id,
+            deleted: false,
+        };
+        export_gedcom(&db, &mut writer).unwrap();
+        assert!(writer.deleted);
+        assert!(concurrent.get_event(&event.id).is_err());
+        let restored = Database::open_in_memory().unwrap();
+        super::super::import_gedcom(std::str::from_utf8(&writer.bytes).unwrap(), &restored)
+            .unwrap();
+        let events = restored.list_all_events().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, EventType::Birth);
+        assert!(db.get_event(&event.id).is_err());
     }
 
     #[test]
