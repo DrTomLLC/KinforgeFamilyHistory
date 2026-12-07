@@ -2,6 +2,7 @@
 
 mod backup_settings;
 mod media_library;
+mod note_preview;
 mod person_merge;
 
 use eframe::egui;
@@ -2676,11 +2677,7 @@ impl KinforgeApp {
                         .max_height(200.0)
                         .show(ui, |ui| {
                             for m in self.notes_search_results.clone().iter() {
-                                let snippet = if m.notes.len() > 60 {
-                                    format!("{}…", &m.notes[..59])
-                                } else {
-                                    m.notes.clone()
-                                };
+                                let snippet = note_preview::note_preview(&m.notes);
                                 ui.label(
                                     egui::RichText::new(format!(
                                         "[{}] {}\n\"{}\"",
