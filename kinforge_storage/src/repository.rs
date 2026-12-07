@@ -26,7 +26,8 @@ pub struct Database {
 
 impl Database {
     pub fn open<P: AsRef<Path>>(path: P) -> KinforgeResult<Self> {
-        let conn = Connection::open(path).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let conn = crate::open_file_connection(path.as_ref(), rusqlite::OpenFlags::default())
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         run_migrations(&conn).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         Ok(Self { conn })
     }

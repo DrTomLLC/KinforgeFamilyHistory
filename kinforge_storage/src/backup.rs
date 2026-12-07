@@ -16,7 +16,7 @@ fn storage(e: rusqlite::Error) -> KinforgeError {
 }
 
 fn read_only(path: &Path) -> KinforgeResult<Connection> {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)
+    crate::open_file_connection(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(storage)
 }
 
 pub fn needs_migration(path: &Path) -> KinforgeResult<bool> {
@@ -96,7 +96,7 @@ pub fn is_snapshot_name(path: &Path) -> bool {
 /// Read-only media can still be restored through a writable staged copy.
 pub fn verify_snapshot(path: &Path) -> KinforgeResult<()> {
     let conn =
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(storage)?;
+        crate::open_file_connection(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(storage)?;
     let tx = conn.unchecked_transaction().map_err(storage)?;
     let result = verify_connection(&tx);
     tx.rollback().map_err(storage)?;
@@ -230,7 +230,8 @@ pub(crate) fn snapshot_connection(source: &Connection, destination: &Path) -> Ki
     }
     let staged = Staging(staged);
     {
-        let mut target = Connection::open(&staged.0).map_err(storage)?;
+        let mut target =
+            crate::open_file_connection(&staged.0, OpenFlags::default()).map_err(storage)?;
         {
             let backup = Backup::new(source, &mut target).map_err(storage)?;
             let mut progress = SnapshotProgress::new(Instant::now());
@@ -528,6 +529,33 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_long_paths_preserve_snapshot_and_restore() {
+        let dir = Temp::new();
+        let nested = (0..5).fold(dir.0.clone(), |p, n| {
+            p.join(format!("segment-{n}-{}", "a".repeat(52)))
+        });
+        fs::create_dir_all(&nested).unwrap();
+        let live = nested.join("live.db");
+        assert!(live.as_os_str().len() > 260);
+        let db = Database::open(&live).unwrap();
+        let person = Person::new(Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let snapshot = new_snapshot_path(&nested);
+        db.snapshot(&snapshot).unwrap();
+        verify_snapshot(&snapshot).unwrap();
+        let restored = nested.join("restored.db");
+        restore_to_new_file(&snapshot, &restored).unwrap();
+        assert_eq!(
+            Database::open(&restored)
+                .unwrap()
+                .get_person(&person.id)
+                .unwrap(),
+            person
+        );
+        assert!(restore_to_new_file(&snapshot, &restored).is_err());
+    }
     #[test]
     fn standalone_fast_copy_and_named_wal_fallback_preserve_data() {
         let dir = Temp::new();
