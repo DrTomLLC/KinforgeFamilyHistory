@@ -8,6 +8,7 @@ use std::sync::{
 };
 type V = [f32; 3];
 type Lines = Vec<Vec<(f64, f64)>>;
+pub(super) type Connection = ((f64, f64), (f64, f64));
 const CAMERA: f32 = 4.0;
 const HORIZON: f32 = 1.0 / CAMERA;
 fn point(lat: f64, lon: f64, center_lat: f32, center_lon: f32) -> V {
@@ -47,7 +48,69 @@ fn clipped(a: V, b: V) -> Option<(V, V)> {
         }
     }
 }
+/// Dashed great-circle reference, not a reconstruction of historical travel.
+/// Antipodal locations have no unique shortest arc and are omitted.
+fn arc(a: V, b: V) -> Vec<V> {
+    let dot = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| x * y)
+        .sum::<f32>()
+        .clamp(-1., 1.);
+    if !(-0.9999..0.9999999).contains(&dot) {
+        return Vec::new();
+    }
+    let theta = dot.acos();
+    let n = ((theta.to_degrees() / 2.).ceil() as usize).clamp(2, 96);
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            normalized(std::array::from_fn(|j| {
+                (a[j] * ((1. - t) * theta).sin() + b[j] * (t * theta).sin()) / theta.sin()
+            }))
+        })
+        .collect()
+}
+/// Stable screen-space grouping. Membership is an explicit list, never a
+/// fabricated centroid coordinate or automatic choice of an identity.
+fn clusters(points: &[egui::Pos2], threshold: f32) -> Vec<Vec<usize>> {
+    let mut result: Vec<Vec<usize>> = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        if let Some(group) = result
+            .iter_mut()
+            .find(|g| g.iter().all(|j| points[*j].distance(*p) <= threshold))
+        {
+            group.push(i);
+        } else {
+            result.push(vec![i]);
+        }
+    }
+    result
+}
+fn cluster_label(
+    at: egui::Pos2,
+    size: egui::Vec2,
+    area: egui::Rect,
+    used: &[egui::Rect],
+    centers: &[egui::Pos2],
+) -> Option<egui::Rect> {
+    let candidates = [
+        egui::vec2(22., -size.y / 2.),
+        egui::vec2(-size.x - 22., -size.y / 2.),
+        egui::vec2(-size.x / 2., 22.),
+        egui::vec2(-size.x / 2., -size.y - 22.),
+    ];
+    candidates
+        .into_iter()
+        .map(|delta| egui::Rect::from_min_size(at + delta, size).expand(3.))
+        .find(|rect| {
+            area.contains_rect(*rect)
+                && !used.iter().any(|r| r.intersects(*rect))
+                && !centers.iter().any(|p| rect.expand(14.).contains(*p))
+        })
+}
 pub(super) struct Globe {
+    cluster_members: Vec<PlaceId>,
     lat: f32,
     lon: f32,
     zoom: f32,
@@ -56,6 +119,7 @@ pub(super) struct Globe {
 impl Default for Globe {
     fn default() -> Self {
         Self {
+            cluster_members: Vec::new(),
             lat: 35.,
             lon: -35.,
             zoom: 1.,
@@ -69,6 +133,7 @@ pub(super) struct Scene<'a> {
     pub labels: bool,
     pub coast: &'a Lines,
     pub borders: Option<&'a Lines>,
+    pub connections: &'a [Connection],
 }
 impl Globe {
     pub(super) fn focus(&mut self, lat: f64, lon: f64) {
@@ -93,9 +158,11 @@ impl Globe {
             labels,
             coast,
             borders,
+            connections,
         } = scene;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Reset globe").clicked() {
+                self.cluster_members.clear();
                 self.lat = 35.;
                 self.lon = -35.;
                 self.zoom = 1.;
@@ -192,6 +259,18 @@ impl Globe {
                 draw(path, egui::Color32::from_rgb(114, 143, 157), 0.65);
             }
         }
+        for (a, b) in connections {
+            for (i, pair) in arc(geo(a.0, a.1), geo(b.0, b.1)).windows(2).enumerate() {
+                if i % 2 == 0 {
+                    if let Some((a, b)) = clipped(pair[0], pair[1]) {
+                        painter.line_segment(
+                            [project(a, center, scale), project(b, center, scale)],
+                            egui::Stroke::new(2_f32, egui::Color32::from_rgb(242, 192, 103)),
+                        );
+                    }
+                }
+            }
+        }
         let mut markers: Vec<_> = locations
             .iter()
             .filter_map(|(place, lat, lon)| {
@@ -200,70 +279,121 @@ impl Globe {
             })
             .filter(|(_, _, p)| area.contains(*p))
             .collect();
-        markers.sort_by(|a, b| a.1[2].total_cmp(&b.1[2]));
-        let pointer = response.hover_pos();
-        let hit = pointer.and_then(|p| {
-            markers
+        markers.sort_by_key(|a| a.0.id.as_str());
+        let positions: Vec<_> = markers.iter().map(|m| m.2).collect();
+        let groups = clusters(&positions, 18.);
+        let centers: Vec<_> = groups
+            .iter()
+            .map(|g| {
+                let sum = g
+                    .iter()
+                    .fold(egui::Vec2::ZERO, |s, i| s + positions[*i].to_vec2());
+                (sum / g.len() as f32).to_pos2()
+            })
+            .collect();
+        let hit = response.hover_pos().and_then(|p| {
+            centers
                 .iter()
-                .rev()
-                .filter(|(_, _, at)| p.distance(*at) <= 10.)
-                .min_by(|a, b| p.distance(a.2).total_cmp(&p.distance(b.2)))
-                .map(|(place, _, _)| *place)
+                .enumerate()
+                .filter(|(i, c)| p.distance(**c) <= if groups[*i].len() > 1 { 14. } else { 9. })
+                .min_by(|a, b| p.distance(*a.1).total_cmp(&p.distance(*b.1)))
+                .map(|(i, _)| i)
         });
         if response.clicked() {
-            if let Some(p) = hit {
-                *selected = Some(p.id.clone());
+            self.cluster_members.clear();
+            if let Some(i) = hit {
+                if groups[i].len() == 1 {
+                    *selected = Some(markers[groups[i][0]].0.id.clone());
+                } else {
+                    self.cluster_members =
+                        groups[i].iter().map(|j| markers[*j].0.id.clone()).collect();
+                }
             }
         }
-        for (place, _, at) in &markers {
-            let active = selected.as_ref() == Some(&place.id);
+        for (i, group) in groups.iter().enumerate() {
+            let at = centers[i];
+            let active = group
+                .iter()
+                .any(|j| selected.as_ref() == Some(&markers[*j].0.id));
             let color = if active {
                 egui::Color32::GOLD
             } else {
                 egui::Color32::from_rgb(112, 224, 206)
             };
-            painter.circle_filled(
-                *at,
-                if active { 8. } else { 5. },
-                egui::Color32::from_rgb(14, 30, 41),
-            );
-            painter.circle_filled(*at, if active { 5. } else { 3.5 }, color);
+            if group.len() > 1 {
+                painter.circle_filled(at, 13., egui::Color32::from_rgb(16, 48, 60));
+                painter.circle_stroke(at, 13., egui::Stroke::new(2_f32, color));
+                painter.text(
+                    at,
+                    egui::Align2::CENTER_CENTER,
+                    group.len().to_string(),
+                    egui::FontId::proportional(12.),
+                    color,
+                );
+            } else {
+                painter.circle_filled(
+                    at,
+                    if active { 8. } else { 5. },
+                    egui::Color32::from_rgb(14, 30, 41),
+                );
+                painter.circle_filled(at, if active { 5. } else { 3.5 }, color);
+            }
         }
         if labels {
             let mut used: Vec<egui::Rect> = Vec::new();
-            markers.sort_by_key(|(p, _, _)| selected.as_ref() != Some(&p.id));
-            for (place, _, at) in &markers {
+            for (i, group) in groups.iter().enumerate() {
+                let at = centers[i];
+                let title = if group.len() == 1 {
+                    markers[group[0]].0.name.clone()
+                } else {
+                    format!("{} nearby locations", group.len())
+                };
                 let galley = painter.layout(
-                    place.name.clone(),
-                    egui::FontId::proportional(12.),
+                    title,
+                    egui::FontId::proportional(13.),
                     egui::Color32::WHITE,
-                    160.,
+                    180.,
                 );
-                for delta in [
-                    egui::vec2(9., -galley.size().y / 2.),
-                    egui::vec2(-galley.size().x - 9., -galley.size().y / 2.),
-                    egui::vec2(0., 9.),
-                ] {
-                    let pos = *at + delta;
-                    let rect = egui::Rect::from_min_size(pos, galley.size()).expand(3.);
-                    if area.contains_rect(rect)
-                        && !used.iter().any(|r| r.intersects(rect))
-                        && !markers.iter().any(|(_, _, p)| rect.expand(4.).contains(*p))
-                    {
-                        painter.rect_filled(rect, 3., egui::Color32::from_rgb(21, 43, 55));
-                        painter.galley(pos, galley.clone(), egui::Color32::WHITE);
-                        used.push(rect);
-                        break;
-                    }
+                if let Some(rect) = cluster_label(at, galley.size(), area, &used, &centers) {
+                    painter.rect_filled(rect, 3., egui::Color32::from_rgb(21, 43, 55));
+                    painter.galley(rect.min + egui::vec2(3., 3.), galley, egui::Color32::WHITE);
+                    used.push(rect);
                 }
             }
         }
-        if let Some(p) = hit {
-            response.on_hover_text(format!(
-                "{} | {} recorded event(s)",
-                p.name,
-                counts.get(&p.id).copied().unwrap_or(0)
-            ));
+        if let Some(i) = hit {
+            response.on_hover_text(
+                groups[i]
+                    .iter()
+                    .map(|j| {
+                        let p = markers[*j].0;
+                        format!(
+                            "{} | {} recorded event(s)",
+                            p.name,
+                            counts.get(&p.id).copied().unwrap_or(0)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+        self.cluster_members
+            .retain(|id| locations.iter().any(|(p, _, _)| &p.id == id));
+        if !self.cluster_members.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Choose a nearby location:");
+                if ui.small_button("Close").clicked() {
+                    self.cluster_members.clear();
+                }
+                for (p, lat, lon) in locations {
+                    if self.cluster_members.contains(&p.id) && ui.button(&p.name).clicked() {
+                        *selected = Some(p.id.clone());
+                        self.focus(*lat, *lon);
+                        self.cluster_members.clear();
+                        break;
+                    }
+                }
+            });
         }
         painter.text(
             area.left_bottom() + egui::vec2(12., -10.),
@@ -281,6 +411,35 @@ impl Globe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cluster_labels_remain_visible_with_own_marker_clearance() {
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 250.));
+        let centers = [egui::pos2(150., 100.), egui::pos2(180., 100.)];
+        let a = cluster_label(centers[0], egui::vec2(100., 24.), area, &[], &centers).unwrap();
+        let b = cluster_label(centers[1], egui::vec2(100., 24.), area, &[a], &centers).unwrap();
+        assert!(!a.intersects(b));
+        assert!(centers
+            .iter()
+            .all(|p| !a.expand(14.).contains(*p) && !b.expand(14.).contains(*p)));
+    }
+    #[test]
+    fn clusters_keep_all_identities_and_arc_respects_ambiguity() {
+        let p = [
+            egui::pos2(10., 10.),
+            egui::pos2(14., 12.),
+            egui::pos2(80., 80.),
+        ];
+        assert_eq!(clusters(&p, 18.), vec![vec![0, 1], vec![2]]);
+        let a = [0., 0., 1.];
+        let b = [1., 0., 0.];
+        let path = arc(a, b);
+        assert!(path.len() > 20);
+        assert_eq!(path[0], a);
+        assert!(path
+            .iter()
+            .all(|p| (p.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 1e-5));
+        assert!(arc(a, [0., 0., -1.]).is_empty());
+    }
     #[test]
     fn globe_orientation_and_horizon() {
         let p = point(48.6, 7.8, 48.6, 7.8);

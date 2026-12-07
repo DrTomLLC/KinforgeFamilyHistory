@@ -4,6 +4,7 @@ use std::collections::HashMap;
 pub(crate) struct Geography {
     selected: Option<PlaceId>,
     globe_view: bool,
+    globe_connections: bool,
     globe: crate::geographic_globe::Globe,
     focus_only: bool,
     zoom: f32,
@@ -23,6 +24,7 @@ impl Default for Geography {
         Self {
             selected: None,
             globe_view: false,
+            globe_connections: false,
             globe: crate::geographic_globe::Globe::default(),
             focus_only: false,
             zoom: 1.0,
@@ -199,6 +201,19 @@ fn chronologically_separated(first: &Event, second: &Event) -> bool {
     matches!((a,b),(Some(a),Some(b)) if a<b)
 }
 
+fn ordered_location_pairs(events: &[Event]) -> impl Iterator<Item = (&Event, &Event)> {
+    events.windows(2).filter_map(|pair| {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.person_id == b.person_id
+            && chronologically_separated(a, b)
+            && matches!((&a.place_id,&b.place_id),(Some(x),Some(y)) if x!=y)
+        {
+            Some((a, b))
+        } else {
+            None
+        }
+    })
+}
 pub(crate) enum Action {
     Edit(Place),
     Person(PersonId),
@@ -369,7 +384,36 @@ impl Geography {
             plotted.len(),
             visible.len() - plotted.len()
         ));
+        let mut action = None;
         if self.globe_view {
+            ui.add_enabled(
+                self.focus_only,
+                egui::Checkbox::new(&mut self.globe_connections, "Connect ordered locations"),
+            );
+            if self.globe_connections && self.focus_only {
+                ui.label("Dashed great-circle references connect strictly ordered events for this individual in the selected period. They do not establish an actual route, travel date, transport or migration.");
+            }
+            let coordinate_index: HashMap<_, _> = plotted
+                .iter()
+                .map(|(p, lat, lon)| (&p.id, (*lat, *lon)))
+                .collect();
+            let ordered: Vec<_> = if self.globe_connections && self.focus_only {
+                ordered_location_pairs(&events)
+                    .filter_map(|(a, b)| {
+                        Some((
+                            a,
+                            b,
+                            (
+                                *coordinate_index.get(a.place_id.as_ref()?)?,
+                                *coordinate_index.get(b.place_id.as_ref()?)?,
+                            ),
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let connections: Vec<_> = ordered.iter().map(|(_, _, c)| *c).collect();
             self.globe.show(
                 ui,
                 crate::geographic_globe::Scene {
@@ -378,9 +422,24 @@ impl Geography {
                     labels: self.location_labels,
                     coast: coastlines(),
                     borders: self.modern_boundaries.then(modern_boundaries),
+                    connections: &connections,
                 },
                 &mut self.selected,
             );
+            if self.focus_only && self.globe_connections {
+                ui.collapsing(format!("Chronological evidence links ({})",ordered.len()),|ui|{
+                    if ordered.is_empty(){ui.label("No strictly ordered, distinct coordinate locations in this period.");}
+                    for (a,b,_) in &ordered{
+                        ui.horizontal_wrapped(|ui|{
+                            for (label,event) in [("Earlier",*a),("Later",*b)]{
+                                let place=places.iter().find(|p|Some(&p.id)==event.place_id.as_ref()).map(|p|p.name.as_str()).unwrap_or("Unresolved location");
+                                ui.label(format!("{label}: {} | {} | {place}",event.date.as_ref().map(ToString::to_string).unwrap_or_default(),event.event_type));
+                                if ui.small_button("Citations").clicked(){action=Some(Action::Citations(event.id.clone()));}
+                            }
+                        });
+                    }
+                });
+            }
         } else {
             if self.focus_only {
                 ui.label("Lines show straight connections between chronologically separated recorded events, not documented migration routes.");
@@ -557,7 +616,6 @@ impl Geography {
                 ));
             }
         }
-        let mut action = None;
         if let Some(place) = self
             .selected
             .as_ref()
@@ -705,6 +763,25 @@ mod tests {
         assert_eq!(coordinates(&p), None);
         p.latitude = Some(48.0);
         assert_eq!(coordinates(&p), Some((48.0, 3.0)));
+    }
+    #[test]
+    fn ordered_connections_exclude_other_people_missing_places_and_uncertain_order() {
+        let id = PersonId::new();
+        let mut a = Event::new(EventType::Residence, id.clone());
+        let mut b = Event::new(EventType::Residence, id.clone());
+        a.date = EventDate::parse_calendar_input("1837");
+        b.date = EventDate::parse_calendar_input("1838");
+        a.place_id = Some(PlaceId::new());
+        b.place_id = Some(PlaceId::new());
+        assert_eq!(ordered_location_pairs(&[a.clone(), b.clone()]).count(), 1);
+        b.person_id = PersonId::new();
+        assert_eq!(ordered_location_pairs(&[a.clone(), b.clone()]).count(), 0);
+        b.person_id = id;
+        b.place_id = None;
+        assert_eq!(ordered_location_pairs(&[a.clone(), b.clone()]).count(), 0);
+        b.place_id = Some(PlaceId::new());
+        b.date = EventDate::parse_calendar_input("1837-12");
+        assert_eq!(ordered_location_pairs(&[a, b]).count(), 0);
     }
     #[test]
     fn overlapping_historical_periods_are_not_connected_as_ordered() {
