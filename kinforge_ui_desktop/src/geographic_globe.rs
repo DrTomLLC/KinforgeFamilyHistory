@@ -144,24 +144,17 @@ impl Globe {
         self.lon = lon as f32;
         self.zoom = 1.;
     }
-    pub(super) fn focus_raster(&mut self, lat: f64, lon: f64, zoom: f32) {
-        self.focus(lat, lon);
-        self.zoom = (zoom * 0.4).clamp(0.8, 180.);
-    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         scene: Scene<'_>,
         selected: &mut Option<PlaceId>,
     ) {
-        ui.label(if self.zoom > 2.5 {
-            "Projected globe close-up"
-        } else {
-            match self.mesh_status.load(Ordering::Acquire) {
-                1 => "Native illuminated globe",
-                2 => "Projected globe fallback",
-                _ => "Geographic reference globe",
-            }
+        ui.label(match self.mesh_status.load(Ordering::Acquire) {
+            1 => "Native illuminated 3D world globe",
+            2 => "3D renderer unavailable; projected reference fallback",
+            _ => "Geographic reference globe",
         });
         let Scene {
             locations,
@@ -190,7 +183,7 @@ impl Globe {
                 }
             }
             ui.add(
-                egui::Slider::new(&mut self.zoom, 0.8..=180.)
+                egui::Slider::new(&mut self.zoom, 0.8..=2.5)
                     .logarithmic(true)
                     .text("Magnification"),
             );
@@ -209,7 +202,7 @@ impl Globe {
         }
         if response.hovered() {
             let d = ui.input(|i| i.smooth_scroll_delta.y);
-            self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, 180.);
+            self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, 2.5);
         }
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 8., egui::Color32::from_rgb(13, 24, 36));
@@ -217,8 +210,7 @@ impl Globe {
         let scale =
             area.width().min(area.height()) * 0.44 * self.zoom * (1. - HORIZON * HORIZON).sqrt();
         let radius = scale / (1. - HORIZON * HORIZON).sqrt();
-        let native = self.zoom <= 2.5
-            && spatial_mesh::native_available(ui.ctx())
+        let native = spatial_mesh::native_available(ui.ctx())
             && self.mesh_status.load(Ordering::Acquire) != 2;
         if native {
             let mut mesh = spatial_mesh::Mesh::default();

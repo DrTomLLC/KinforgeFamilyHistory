@@ -30,7 +30,7 @@ impl Default for Geography {
     fn default() -> Self {
         Self {
             selected: None,
-            globe_view: false,
+            globe_view: true,
             globe_connections: false,
             globe: crate::geographic_globe::Globe::default(),
             focus_only: false,
@@ -292,6 +292,9 @@ impl Geography {
     pub(crate) fn open_globe(&mut self) {
         self.globe_view = true;
     }
+    pub(crate) fn open_map(&mut self) {
+        self.globe_view = false;
+    }
     pub(crate) fn configure_references(&mut self, path: std::path::PathBuf) {
         if self.reference_path.as_ref() == Some(&path) {
             return;
@@ -379,7 +382,7 @@ impl Geography {
         ui.heading("Historical geography");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.globe_view, false, "Map");
-            ui.selectable_value(&mut self.globe_view, true, "3D globe");
+            ui.selectable_value(&mut self.globe_view, true, "3D World Globe");
         });
         ui.label("Offline geographic reference · Natural Earth modern generalized coastline. No historical borders or travel routes are inferred.");
         ui.horizontal_wrapped(|ui|{
@@ -498,10 +501,7 @@ impl Geography {
                 .controls(ui, &mut self.historical_year, self.globe_view)
         {
             self.center = center;
-            if self.globe_view {
-                self.globe
-                    .focus_raster(center.y as f64, center.x as f64, zoom);
-            }
+            self.globe_view = false;
             self.zoom = zoom;
         }
         self.jurisdictions.controls(ui);

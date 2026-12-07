@@ -781,7 +781,7 @@ The three coordinates specify outer pixel-edge corners in WGS84 decimal degrees.
 
 ### Historical globe and jurisdiction references
 
-The same verified historical imagery can be displayed on the globe. A bounded geographic texture mesh projects the image onto the visible hemisphere; hidden triangles are omitted, and narrow horizon gaps may appear where a cell crosses the visible edge. Use Focus image and use its map year to position the globe. Close-up magnification uses a projected globe surface instead of the illuminated native sphere; drag sensitivity decreases with magnification. Geographic registration remains approximate, not survey-grade.
+The same verified historical imagery can be displayed on the globe. A bounded geographic texture mesh projects the image onto the visible hemisphere; hidden triangles are omitted, and narrow horizon gaps may appear where a cell crosses the visible edge. Focus image and use its map year opens the flat map for detailed sheet inspection. The default geographic view is the illuminated native 3D globe, with bounded magnification and explicit Map selection. The world globe never switches to a flat surface simply because a historical image is selected. Geographic registration remains approximate, not survey-grade.
 
 An optional UTF-8 historical-jurisdictions.tsv beside location-references.tsv holds seven tab-separated fields:
 

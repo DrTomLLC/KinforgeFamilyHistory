@@ -46,6 +46,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1440.0, 960.0])
             .with_min_inner_size([900.0, 600.0])
             .with_title("Kinforge Family History"),
+        renderer: eframe::Renderer::Glow,
         depth_buffer: 24,
         ..Default::default()
     };
@@ -590,6 +591,8 @@ impl KinforgeApp {
                 self.current_tab = startup.tab;
                 if startup.globe {
                     self.geography.open_globe();
+                } else if startup.tab == Tab::Geography {
+                    self.geography.open_map();
                 }
                 if startup.spatial {
                     self.family_tree.open_spatial();

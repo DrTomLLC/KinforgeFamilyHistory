@@ -188,9 +188,9 @@ fn main() -> eframe::Result<()> {
                 None
             } else {
                 let mut g = geographic_globe::Globe::default();
-                let (center, zoom) = rasters.extent().unwrap();
+                let (center, _zoom) = rasters.extent().unwrap();
                 if mode == "globe" {
-                    g.focus_raster(center.y as f64, center.x as f64, zoom);
+                    g.focus(center.y as f64, center.x as f64);
                 } else {
                     g.focus(
                         -(center.y as f64),
