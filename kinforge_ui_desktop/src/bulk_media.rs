@@ -1,32 +1,11 @@
 use super::*;
-use kinforge_storage::originals::{ManagedOriginal, MAX_ORIGINAL_BYTES};
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    thread::JoinHandle,
-};
+use kinforge_app::archive_review::{scan_folder, Scan, MAX_BATCH_BYTES, MAX_BATCH_FILES};
+use std::{path::PathBuf, thread::JoinHandle};
 
-const MAX_FILES: usize = 10000;
-const MAX_SCAN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const MAX_BATCH_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_BATCH_FILES: usize = 128;
-
-struct Entry {
-    path: PathBuf,
-    size: u64,
-    hash: String,
-    selected: bool,
-    result: String,
-}
-struct Scan {
-    entries: Vec<Entry>,
-    warnings: Vec<String>,
-    skipped: usize,
-    limited: bool,
-}
 #[derive(Default)]
 pub(super) struct Bulk {
     folder: String,
+    manifest: String,
     open: bool,
     target: Option<(MediaEntityType, String)>,
     worker: Option<JoinHandle<Result<Scan, String>>>,
@@ -37,117 +16,6 @@ pub(super) struct Bulk {
     imported: usize,
     duplicates: usize,
     failed: usize,
-}
-fn ordinary(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return false;
-        }
-    }
-    true
-}
-fn supported(path: &Path) -> bool {
-    path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
-        matches!(
-            s.to_ascii_lowercase().as_str(),
-            "pdf"
-                | "jpg"
-                | "jpeg"
-                | "png"
-                | "tif"
-                | "tiff"
-                | "txt"
-                | "md"
-                | "csv"
-                | "docx"
-                | "webp"
-        )
-    })
-}
-fn scan_folder(root: &Path, known: HashSet<String>) -> Result<Scan, String> {
-    let meta = std::fs::symlink_metadata(root).map_err(|e| e.to_string())?;
-    if !meta.is_dir() || !ordinary(&meta) {
-        return Err("Choose a regular folder, not a symbolic link".into());
-    }
-    let mut scan = Scan {
-        entries: Vec::new(),
-        warnings: Vec::new(),
-        skipped: 0,
-        limited: false,
-    };
-    let mut stack = vec![root.to_path_buf()];
-    let mut seen = known;
-    let mut bytes = 0_u64;
-    let mut visited = 0;
-    while let Some(dir) = stack.pop() {
-        let items = match std::fs::read_dir(&dir) {
-            Ok(i) => i,
-            Err(e) => {
-                scan.warnings.push(format!("{}: {e}", dir.display()));
-                continue;
-            }
-        };
-        for item in items {
-            visited += 1;
-            if visited > MAX_FILES {
-                scan.limited = true;
-                return Ok(scan);
-            }
-            let result = item.and_then(|e| {
-                let p = e.path();
-                let m = std::fs::symlink_metadata(&p)?;
-                Ok((p, m))
-            });
-            let (p, m) = match result {
-                Ok(v) => v,
-                Err(e) => {
-                    scan.warnings.push(e.to_string());
-                    continue;
-                }
-            };
-            if !ordinary(&m) {
-                scan.skipped += 1;
-                continue;
-            }
-            if m.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            if !m.is_file() || !supported(&p) || m.len() > MAX_ORIGINAL_BYTES as u64 {
-                scan.skipped += 1;
-                continue;
-            }
-            if bytes.saturating_add(m.len()) > MAX_SCAN_BYTES {
-                scan.limited = true;
-                return Ok(scan);
-            }
-            bytes += m.len();
-            match ManagedOriginal::read_file(MediaId::new(), &p) {
-                Ok(o) => {
-                    let duplicate = !seen.insert(o.sha256.clone());
-                    scan.entries.push(Entry {
-                        path: p,
-                        size: o.bytes.len() as u64,
-                        hash: o.sha256,
-                        selected: false,
-                        result: if duplicate {
-                            "Duplicate bytes - skipped".into()
-                        } else {
-                            String::new()
-                        },
-                    });
-                }
-                Err(e) => scan.warnings.push(format!("{}: {e}", p.display())),
-            }
-        }
-    }
-    scan.entries.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(scan)
 }
 impl Bulk {
     pub(super) fn open(&mut self, target: Option<(MediaEntityType, String)>) {
@@ -171,24 +39,9 @@ impl Bulk {
         }
         if let Some(i) = self.queue.pop() {
             if let Some(scan) = &mut self.scan {
+                let result = scan.import_entry(app, i, self.target.clone());
                 let entry = &mut scan.entries[i];
-                let title = entry
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                let mut media = Media::new(title, MediaType::Document);
-                media.description = Some(format!(
-                    "Imported from reviewed file: {}",
-                    entry.path.display()
-                ));
-                match app.preserve_reviewed_media(
-                    media,
-                    &entry.path,
-                    &entry.hash,
-                    self.target.clone(),
-                ) {
+                match result {
                     Ok(Some(_)) => {
                         entry.result = "Imported".into();
                         self.imported += 1;
@@ -237,6 +90,29 @@ impl Bulk {
                     }
                 });
             });
+            ui.add_enabled_ui(!busy,|ui|{
+                ui.horizontal_wrapped(|ui|{
+                    ui.add(egui::TextEdit::singleline(&mut self.manifest).hint_text("Local review manifest .json path").desired_width(500.0));
+                    if ui.button("Load review").clicked(){
+                        let path=PathBuf::from(self.manifest.trim());
+                        match Scan::load(&path){
+                            Ok(review)=>{self.folder=review.root.display().to_string();self.scan=Some(review);self.error.clear();}
+                            Err(e)=>self.error=e.to_string(),
+                        }
+                    }
+                    if ui.add_enabled(self.scan.is_some(),egui::Button::new("Save review as new file")).clicked(){
+                        let path=PathBuf::from(self.manifest.trim());
+                        if !path.is_absolute(){self.error="Choose a new absolute manifest path.".into();}
+                        else if let Some(scan)=&self.scan{
+                            match scan.save(&path){
+                                Ok(())=>{self.error.clear();*status="Private review manifest saved; originals unchanged.".into();}
+                                Err(e)=>self.error=e.to_string(),
+                            }
+                        }
+                    }
+                });
+                ui.label("Review manifests contain private paths and checksums. Source association is the explicit current scope, not inferred from the saved file.");
+            });
             if self.worker.is_some(){ui.spinner();ui.label("Reading and hashing original files...");}
             if !self.error.is_empty(){ui.colored_label(egui::Color32::RED,&self.error);}
             if self.processed>0||!self.queue.is_empty(){
@@ -282,6 +158,8 @@ impl Bulk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(test)]
+    use std::collections::HashSet;
     #[test]
     fn reviewed_folder_import_detects_duplicates_changed_bytes_and_failed_links() {
         let dir = std::env::temp_dir().join(format!("kf-bulk-{}", MediaId::new()));

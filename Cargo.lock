@@ -1565,6 +1565,7 @@ dependencies = [
  "kinforge_reports",
  "kinforge_storage",
  "serde",
+ "serde_json",
  "thiserror 1.0.69",
 ]
 

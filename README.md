@@ -62,7 +62,7 @@ Before a destructive or overwriting application operation, Kinforge reserves the
 
 Use the Evidence view or `kinforge claim --help` to record competing claims without fabricating relationships. Original media is preserved in the database; older external path references remain external unless explicitly imported. Managed files currently have a 32 MiB per-file limit; portable JSON/sync has a 128 MiB aggregate original-file limit. Native SQLite snapshots preserve larger total collections.
 
-The desktop Media tab manages preserved originals and external references. Open it directly, or use Manage person/source media or an event's Media action for a scoped library. Create records with historical dates and descriptions, paste or drop an original path, and explicitly save. Attach one original to multiple people, events or sources without duplicating its bytes. Verify the original checksum, inspect bounded PNG/text previews, or extract any supported original to a new file for an external viewer. Metadata edits reject stale records; attachment removal keeps the original, and confirmed deletion requires protected recovery. No external file is modified or deleted. Other image formats, PDFs, audio and video are preserved as exact bytes and can be extracted, not rendered in-app.
+The desktop Media tab manages preserved originals and external references. Open it directly, or use Manage person/source media or an event's Media action for a scoped library. Create records with historical dates and descriptions, paste or drop an original path, and explicitly save. Attach one original to multiple people, events or sources without duplicating its bytes. Verify the original checksum, inspect bounded PNG/text previews, or extract any supported original to a new file for an external viewer. Metadata edits reject stale records; attachment removal keeps the original, and confirmed deletion requires protected recovery. No external file is modified or deleted. PNG and JPEG images, bounded UTF-8 text, and multipage PDFs on Windows have native previews. Other formats are preserved as exact bytes and can be extracted. Original document bytes are never changed by preview rotation or evidence editing.
 
 Use `kinforge media preserve --help` and `kinforge media extract --help` for verified byte preservation and retrieval.
 
@@ -85,3 +85,13 @@ Build and qualify on the owner-approved server-local build host. Publish only ac
 ## License
 
 MIT OR Apache-2.0.
+
+
+### Reviewed archival folder imports
+
+In the Media Library, open Reviewed folder import, enter an absolute source-folder path, scan, and select the originals to preserve. Save review as a new JSON file outside the repository, then Load review to resume without hashing the entire collection again. CLI equivalents:
+
+    kinforge --db RESEARCH.db media scan-folder ABSOLUTE_FOLDER NEW_REVIEW.kf-review.json
+    kinforge --db RESEARCH.db media import-reviewed REVIEW.kf-review.json
+
+Review manifests initially select nothing. Select only reviewed entries in the desktop or set their selected fields to true in the local manifest before CLI import. Each batch is limited to 128 files / 128 MiB; each scan to 10,000 directory entries / 2 GiB. Explicit source association is optional, not inferred from filenames or manifests. Changed bytes and duplicate hashes are rejected or skipped; individual successes remain committed and failed entries can be retried. Existing originals and manifests are not overwritten. Use SQLite snapshots for full recovery above the portable JSON size limit. Never commit private manifests or source data to Git.

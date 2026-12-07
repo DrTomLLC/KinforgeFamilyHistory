@@ -6,6 +6,7 @@ use kinforge_storage::{repository::DatabaseStats, Database, FtsResult};
 pub use person_merge::{MergeResult, MergeReview, MergeSide};
 use std::path::Path;
 use std::sync::Mutex;
+pub mod archive_review;
 
 /// A single issue found during an integrity check.
 #[derive(Debug, Clone)]

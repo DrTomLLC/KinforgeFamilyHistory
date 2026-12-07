@@ -6,6 +6,18 @@ use kinforge_core::models::{MediaEntityType, MediaType};
 
 #[derive(Subcommand)]
 pub enum MediaCommands {
+    /// Recursively index originals into a new private JSON review manifest.
+    ScanFolder {
+        folder: std::path::PathBuf,
+        manifest: std::path::PathBuf,
+    },
+    /// Import only explicitly selected manifest entries (maximum 128 files / 128 MiB).
+    ImportReviewed {
+        manifest: std::path::PathBuf,
+        /// Optional source ID or prefix; never infer source associations.
+        #[arg(long)]
+        source: Option<String>,
+    },
     /// Preserve a local original file in the database (up to 32 MiB).
     Preserve {
         file: std::path::PathBuf,
@@ -110,6 +122,44 @@ pub enum MediaCommands {
 
 pub fn handle(cmd: MediaCommands, app: &Application) -> Result<()> {
     match cmd {
+        MediaCommands::ScanFolder { folder, manifest } => {
+            let known = app
+                .list_original_info()?
+                .into_iter()
+                .map(|o| o.sha256)
+                .collect();
+            let review = kinforge_app::archive_review::scan_folder(&folder, known)
+                .map_err(anyhow::Error::msg)?;
+            review.save(&manifest)?;
+            println!("Indexed {} files; {} duplicate; {} skipped; {} read errors; limited={}. All entries require explicit selection.",review.entries.len(),review.entries.iter().filter(|e|!e.result.is_empty()).count(),review.skipped,review.warnings.len(),review.limited);
+        }
+        MediaCommands::ImportReviewed { manifest, source } => {
+            let review = kinforge_app::archive_review::Scan::load(&manifest)?;
+            let selected = review.selected_indices()?;
+            let link = source
+                .map(|id| {
+                    app.resolve_source_id(&id)
+                        .map(|id| (MediaEntityType::Source, id.as_str()))
+                })
+                .transpose()?;
+            let mut imported = 0;
+            let mut duplicates = 0;
+            let mut failed = 0;
+            for i in selected {
+                match review.import_entry(app, i, link.clone()) {
+                    Ok(Some(_)) => imported += 1,
+                    Ok(None) => duplicates += 1,
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("Reviewed entry {} failed: {e}", i + 1);
+                    }
+                }
+            }
+            println!("Preserved {imported}; duplicate {duplicates}; failed {failed}. Successful files remain committed; rerun safely after correcting failures.");
+            if failed > 0 {
+                anyhow::bail!("One or more reviewed originals failed");
+            }
+        }
         MediaCommands::Preserve {
             file,
             title,

@@ -16,3 +16,5 @@
 *.gedcom
 kinforge_export.json
 kinforge_manifest.json
+
+*.kf-review.json
