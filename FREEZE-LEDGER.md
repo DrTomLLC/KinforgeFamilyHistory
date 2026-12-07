@@ -29,7 +29,7 @@ These already-deployed internal invariants were freshly exercised. They do not f
 | KF-06.01 | Family/ancestry/descendant/pedigree layouts; portraits, dates, evidence, no clipping/overlap | PARTIAL |
 | KF-06.02 | Fan/hourglass/kinship/network/timeline, semantic zoom, multi-path search, vector output | PLANNED |
 | KF-07.01 | Genuine GPU 3D scene, picking, depth, label LOD, frame-time benchmark and accessible fallback | PARTIAL; native solid mesh core qualified on Zen, precise analytic sphere picking tested; full performance and native interaction pending |
-| KF-07.02 | Virtual globe, time slider, linked historical locations | PLANNED |
+| KF-07.02 | Virtual globe, timeline scrubber and linked events; native rendering with horizon-clipped modern geographic overlays | PARTIAL; native actual-data capture PASS; physical interaction, migration visualization, distinct viewport and performance qualification outstanding |
 | KF-08.01 | Sourced location/precision, chronological events and migration | PARTIAL |
 | KF-08.02 | Licensed historic overlays, temporal jurisdictions, offline maps, georeferencing, exports | PLANNED |
 | KF-09.01 | Individual/family proof reports, charts, citations, tested print/PDF layout | PARTIAL |
@@ -58,3 +58,5 @@ Native desktop inspection unavailable in previous qualification; owner visual ac
 2026-12-07 owner directive: proceed with native Zen builds despite the previous percentage rule. Existing bounded cache reused, actual physical free capacity checked. No unrelated file deletion or paid resources. Earlier capacity entry is historical, not an active blocker.
 
 2026-12-07: KF-07.01a scope freeze is restricted to the demonstrated Windows Radeon 880M rendering invariant. Parent KF-07.01 remains open; ray selection is analytic sphere intersection (not exact triangle or tube occlusion), native pointer acceptance, sustained large-graph performance, distinct large viewport and professional visual acceptance remain outstanding. Private QA uses a read-only archive in memory, no live research data committed.
+
+2026-12-07: KF-07.02 advanced in 2f7b5de. Native globe verified in private actual-research QA using four coordinate references; timeline controls and projection tests passed in the build. Not frozen. Modern reference coastline is not historical cartography. Nearby locations may overlap, selectable in list; geographic globe currently has no movement arcs or historical overlays. 23.46 ms p95 warm redraw on Zen at 2880x1800; 60 FPS target not met. Existing KF-07.01a native renderer invariant unchanged in scope.
