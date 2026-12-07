@@ -10,6 +10,7 @@ use desktop_style::apply_desktop_style;
 mod family_tree;
 mod geographic_globe;
 mod geography;
+mod historical_jurisdiction;
 mod historical_raster;
 mod media_library;
 mod note_preview;

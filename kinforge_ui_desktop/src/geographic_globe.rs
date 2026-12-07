@@ -134,6 +134,8 @@ pub(super) struct Scene<'a> {
     pub coast: &'a Lines,
     pub borders: Option<&'a Lines>,
     pub historical: &'a Lines,
+    pub rasters: &'a crate::historical_raster::Rasters,
+    pub historical_year: i32,
     pub connections: &'a [Connection],
 }
 impl Globe {
@@ -142,16 +144,24 @@ impl Globe {
         self.lon = lon as f32;
         self.zoom = 1.;
     }
+    pub(super) fn focus_raster(&mut self, lat: f64, lon: f64, zoom: f32) {
+        self.focus(lat, lon);
+        self.zoom = (zoom * 0.4).clamp(0.8, 180.);
+    }
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         scene: Scene<'_>,
         selected: &mut Option<PlaceId>,
     ) {
-        ui.label(match self.mesh_status.load(Ordering::Acquire) {
-            1 => "Native illuminated globe",
-            2 => "Projected globe fallback",
-            _ => "Geographic reference globe",
+        ui.label(if self.zoom > 2.5 {
+            "Projected globe close-up"
+        } else {
+            match self.mesh_status.load(Ordering::Acquire) {
+                1 => "Native illuminated globe",
+                2 => "Projected globe fallback",
+                _ => "Geographic reference globe",
+            }
         });
         let Scene {
             locations,
@@ -160,6 +170,8 @@ impl Globe {
             coast,
             borders,
             historical,
+            rasters,
+            historical_year,
             connections,
         } = scene;
         ui.horizontal_wrapped(|ui| {
@@ -177,7 +189,11 @@ impl Globe {
                     self.focus(*lat, *lon);
                 }
             }
-            ui.add(egui::Slider::new(&mut self.zoom, 0.8..=2.5).text("Magnification"));
+            ui.add(
+                egui::Slider::new(&mut self.zoom, 0.8..=180.)
+                    .logarithmic(true)
+                    .text("Magnification"),
+            );
             ui.label("Rotate by dragging | select a location");
         });
         let height = (ui.available_height() * 0.70).clamp(250., 620.);
@@ -187,12 +203,13 @@ impl Globe {
         );
         if response.dragged() {
             let delta = ui.input(|i| i.pointer.delta());
-            self.lon = (self.lon - delta.x * 0.35 + 180.).rem_euclid(360.) - 180.;
-            self.lat = (self.lat + delta.y * 0.35).clamp(-90., 90.);
+            self.lon =
+                (self.lon - delta.x * 0.35 / self.zoom.max(1.) + 180.).rem_euclid(360.) - 180.;
+            self.lat = (self.lat + delta.y * 0.35 / self.zoom.max(1.)).clamp(-90., 90.);
         }
         if response.hovered() {
             let d = ui.input(|i| i.smooth_scroll_delta.y);
-            self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, 2.5);
+            self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, 180.);
         }
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 8., egui::Color32::from_rgb(13, 24, 36));
@@ -200,7 +217,8 @@ impl Globe {
         let scale =
             area.width().min(area.height()) * 0.44 * self.zoom * (1. - HORIZON * HORIZON).sqrt();
         let radius = scale / (1. - HORIZON * HORIZON).sqrt();
-        let native = spatial_mesh::native_available(ui.ctx())
+        let native = self.zoom <= 2.5
+            && spatial_mesh::native_available(ui.ctx())
             && self.mesh_status.load(Ordering::Acquire) != 2;
         if native {
             let mut mesh = spatial_mesh::Mesh::default();
@@ -218,14 +236,22 @@ impl Globe {
                 ui.ctx().clone(),
             ));
         } else {
-            painter.circle_filled(center, radius, egui::Color32::from_rgb(24, 68, 91));
-            painter.circle_stroke(
-                center,
-                radius,
-                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(96, 142, 165)),
-            );
+            if radius >= area.size().length() * 0.5 {
+                painter.rect_filled(area, 0., egui::Color32::from_rgb(24, 68, 91));
+            } else {
+                painter.circle_filled(center, radius, egui::Color32::from_rgb(24, 68, 91));
+                painter.circle_stroke(
+                    center,
+                    radius,
+                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(96, 142, 165)),
+                );
+            }
         }
         let geo = |lat, lon| point(lat, lon, self.lat, self.lon);
+        rasters.draw_globe(&painter, historical_year, &|lat, lon| {
+            let p = geo(lat, lon);
+            visible(p).then(|| project(p, center, scale))
+        });
         let draw = |path: &[(f64, f64)], color: egui::Color32, width: f32| {
             for pair in path.windows(2) {
                 let a = geo(pair[0].0, pair[0].1);

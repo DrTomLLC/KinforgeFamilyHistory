@@ -23,6 +23,7 @@ pub(crate) struct Geography {
     historical_enabled: bool,
     historical_year: i32,
     rasters: crate::historical_raster::Rasters,
+    jurisdictions: crate::historical_jurisdiction::References,
 }
 impl Default for Geography {
     fn default() -> Self {
@@ -48,6 +49,7 @@ impl Default for Geography {
             historical_enabled: false,
             historical_year: 1837,
             rasters: Default::default(),
+            jurisdictions: Default::default(),
         }
     }
 }
@@ -293,6 +295,7 @@ impl Geography {
             return;
         }
         self.rasters.configure(&path);
+        self.jurisdictions.configure(&path);
         self.reference_path = Some(path);
         self.reload_references();
         self.reload_historical();
@@ -493,8 +496,13 @@ impl Geography {
                 .controls(ui, &mut self.historical_year, self.globe_view)
         {
             self.center = center;
+            if self.globe_view {
+                self.globe
+                    .focus_raster(center.y as f64, center.x as f64, zoom);
+            }
             self.zoom = zoom;
         }
+        self.jurisdictions.controls(ui);
         crate::event_order::sort_events(&mut events);
         let mut counts = HashMap::<PlaceId, usize>::new();
         for event in &events {
@@ -556,6 +564,8 @@ impl Geography {
                     coast: coastlines(),
                     borders: self.modern_boundaries.then(modern_boundaries),
                     historical: &historical_paths,
+                    rasters: &self.rasters,
+                    historical_year: self.historical_year,
                     connections: &connections,
                 },
                 &mut self.selected,
@@ -800,6 +810,7 @@ impl Geography {
                     }
                 });
                 if self.selected.as_ref() == Some(&place.id) {
+                    self.jurisdictions.show(ui, place, self.historical_year);
                     for e in events
                         .iter()
                         .filter(|e| e.place_id.as_ref() == Some(&place.id))

@@ -144,6 +144,56 @@ fn verified_image(directory: &Path, layer: &Layer) -> Result<egui::ColorImage, S
         decoded.as_raw(),
     ))
 }
+fn globe_mesh(
+    layer: &Layer,
+    texture: egui::TextureId,
+    opacity: f32,
+    project: &impl Fn(f64, f64) -> Option<egui::Pos2>,
+) -> egui::Mesh {
+    let [a, b, c, _] = layer.corners;
+    let subdivisions = |p: (f64, f64), q: (f64, f64)| {
+        ((p.0 - q.0).abs().max((p.1 - q.1).abs()) / 0.5)
+            .ceil()
+            .clamp(4., 128.) as usize
+    };
+    let nx = subdivisions(a, b);
+    let ny = subdivisions(a, c);
+    let color = egui::Color32::from_white_alpha((255.0 * opacity.clamp(0., 1.)).round() as u8);
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let mut grid = Vec::with_capacity((nx + 1) * (ny + 1));
+    for y in 0..=ny {
+        for x in 0..=nx {
+            let u = x as f64 / nx as f64;
+            let v = y as f64 / ny as f64;
+            let lat = a.0 + u * (b.0 - a.0) + v * (c.0 - a.0);
+            let lon = a.1 + u * (b.1 - a.1) + v * (c.1 - a.1);
+            let vertex = project(lat, lon)
+                .filter(|p| p.x.is_finite() && p.y.is_finite())
+                .map(|pos| {
+                    let id = mesh.vertices.len() as u32;
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos,
+                        uv: egui::pos2(u as f32, v as f32),
+                        color,
+                    });
+                    id
+                });
+            grid.push(vertex);
+        }
+    }
+    for y in 0..ny {
+        for x in 0..nx {
+            let i = y * (nx + 1) + x;
+            for triangle in [[i, i + 1, i + nx + 1], [i + nx + 1, i + 1, i + nx + 2]] {
+                if let [Some(a), Some(b), Some(c)] = triangle.map(|i| grid[i]) {
+                    mesh.indices.extend([a, b, c]);
+                }
+            }
+        }
+    }
+    mesh
+}
+
 #[derive(Default)]
 pub(super) struct Rasters {
     directory: Option<PathBuf>,
@@ -228,11 +278,11 @@ impl Rasters {
         &mut self,
         ui: &mut egui::Ui,
         year: &mut i32,
-        globe: bool,
+        _globe: bool,
     ) -> Option<(egui::Vec2, f32)> {
         let mut focus = false;
         ui.collapsing("Georeferenced historical imagery",|ui|{
-            ui.small("Offline WGS84 affine-aligned imagery; this layer is a sourced map reference, not an event location. Raster display is available on the flat map.");
+            ui.small("Offline WGS84 affine-aligned imagery; this layer is a sourced map reference, not an event location. Raster imagery is available on the map and globe.");
             if ui.button("Reload raster package").clicked(){self.reload();}
             if self.layers.is_empty(){ui.label("No raster package loaded. See DOCS.md for manifest and georeferencing requirements.");}
             let previous=self.selected;
@@ -244,8 +294,8 @@ impl Rasters {
             if let Some(l)=self.selected.and_then(|i|self.layers.get(i)){
                 ui.add(egui::Label::new(format!("{} | {} to {}\n{}\nSHA-256: {}",l.name,l.from,l.to,l.provenance,l.sha)).wrap());
                 ui.add(egui::Slider::new(&mut self.opacity,0.0..=1.0).text("Image opacity"));
-                if globe{ui.label("Switch to Map to display this raster.");}
-                else { if !(l.from..=l.to).contains(year){ui.label("Image is outside the selected map year.");}
+                {
+                if !(l.from..=l.to).contains(year){ui.label("Image is outside the selected map year.");}
                 if ui.add_enabled(self.image.is_some(),egui::Button::new("Focus image and use its map year")).clicked(){*year=l.from;focus=true;} }
             }
             if let Some(e)=&self.error{ui.colored_label(egui::Color32::LIGHT_RED,e);}
@@ -256,6 +306,30 @@ impl Rasters {
             None
         }
     }
+    /// Tessellate geographic coordinates onto the visible globe surface.
+    /// Fully hidden triangles and partial horizon cells are omitted rather
+    /// than projecting texture from the far side. Small horizon gaps are possible.
+    pub(super) fn draw_globe(
+        &self,
+        painter: &egui::Painter,
+        year: i32,
+        project: &impl Fn(f64, f64) -> Option<egui::Pos2>,
+    ) {
+        let Some(layer) = self.selected.and_then(|i| self.layers.get(i)) else {
+            return;
+        };
+        if !(layer.from..=layer.to).contains(&year) {
+            return;
+        }
+        let Some(texture) = &self.image else {
+            return;
+        };
+        let mesh = globe_mesh(layer, texture.id(), self.opacity, project);
+        if !mesh.indices.is_empty() {
+            painter.add(egui::Shape::mesh(mesh));
+        }
+    }
+
     pub(super) fn draw(
         &self,
         painter: &egui::Painter,
@@ -296,6 +370,29 @@ mod tests {
     use super::*;
     fn row(file: &str, sha: &str, corners: &str) -> String {
         format!("Test only\t1830\t1840\tSynthetic fixture, not historical evidence\t{file}\t{sha}\t{corners}")
+    }
+    #[test]
+    fn globe_mesh_preserves_uvs_and_omits_hidden_faces() {
+        let layer = parse_manifest(&row("sheet.png", &"a".repeat(64), "7,49\t8,49\t7,48"))
+            .unwrap()
+            .remove(0);
+        let texture = egui::TextureId::Managed(1);
+        let full = globe_mesh(&layer, texture, 0.5, &|lat, lon| {
+            Some(egui::pos2(lon as f32, lat as f32))
+        });
+        assert!(full.is_valid());
+        assert_eq!(full.indices.len(), 4 * 4 * 6);
+        assert_eq!(full.vertices[0].uv, egui::pos2(0., 0.));
+        assert_eq!(full.vertices.last().unwrap().uv, egui::pos2(1., 1.));
+        assert_eq!(full.vertices[0].color.a(), 128);
+        let hidden = globe_mesh(&layer, texture, 1., &|_, _| None);
+        assert!(hidden.indices.is_empty() && hidden.vertices.is_empty());
+        let partial = globe_mesh(&layer, texture, 1., &|lat, lon| {
+            (lon <= 7.5).then(|| egui::pos2(lon as f32, lat as f32))
+        });
+        assert!(partial.is_valid());
+        assert_eq!(partial.indices.len(), 2 * 4 * 6);
+        assert!(partial.vertices.iter().all(|v| v.uv.x <= 0.5));
     }
     #[test]
     fn manifest_rejects_invalid_geometry_dates_paths_and_hashes() {
