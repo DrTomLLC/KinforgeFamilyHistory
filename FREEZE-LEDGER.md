@@ -7,6 +7,8 @@
 | KF-14.01 | Restore valid native SQLite snapshot to new DB; exact archive after independent NAS restore; refuse existing destination and preserve bytes | kinforge_storage/src/backup.rs; CLI backup restore | Installed Windows 5a5a828; prior locked suite 309 passed; fresh private candidate NAS backup and restored archive exact SHA256 equality; existing destination refusal exit 1 and unchanged hash | FROZEN (Windows CLI invariant only) |
 | KF-03.01 | Preserve managed source bytes and explicit association; extract exact bytes to new file; refuse existing destination without mutation | kinforge_app/src/lib.rs; kinforge_storage/src/originals.rs; CLI media preserve/extract | Installed Windows 5a5a828; prior locked suite; fresh actual derivative-register preserve/extract checksum equality, association and record readback; existing destination refusal exit 1 and unchanged hash | FROZEN (managed supported-size file invariant only) |
 
+| KF-07.01a | Native mesh shader, lighting and depth-buffer invariant on Zen Radeon 880M; actual family renderer produces visible geometry without draw-order dependence | kinforge_ui_desktop/src/spatial_mesh.rs; native_mesh_qa and native_family_qa examples | 9b6558a installed and started; isolated native occlusion capture PASS; real private archive native captures PASS at 1800x1200 and 2880x1800 physical framebuffer; geometry regressions pass | FROZEN (Zen native renderer invariant only) |
+
 These already-deployed internal invariants were freshly exercised. They do not freeze viewers, large-document support, entire archive workflows, overall backup product, or competitive workstreams. Existing live WAL backup, non-destructive restore, corrupt-original and managed-byte integrity regression tests remain mandatory. Reopen on regression. No native GPU or desktop interaction claim applies to CLI-only gates. Comparative benchmarking remains open.
 
 ## Active inventory and acceptance criteria
@@ -26,7 +28,7 @@ These already-deployed internal invariants were freshly exercised. They do not f
 | KF-05.02 | Render primary workflows at 900x600, 1440x960 and large viewport; native pointer QA | PARTIAL |
 | KF-06.01 | Family/ancestry/descendant/pedigree layouts; portraits, dates, evidence, no clipping/overlap | PARTIAL |
 | KF-06.02 | Fan/hourglass/kinship/network/timeline, semantic zoom, multi-path search, vector output | PLANNED |
-| KF-07.01 | Genuine GPU 3D scene, picking, depth, label LOD, frame-time benchmark and accessible fallback | PARTIAL; projected graph only |
+| KF-07.01 | Genuine GPU 3D scene, picking, depth, label LOD, frame-time benchmark and accessible fallback | PARTIAL; native solid mesh core qualified on Zen, precise analytic sphere picking tested; full performance and native interaction pending |
 | KF-07.02 | Virtual globe, time slider, linked historical locations | PLANNED |
 | KF-08.01 | Sourced location/precision, chronological events and migration | PARTIAL |
 | KF-08.02 | Licensed historic overlays, temporal jurisdictions, offline maps, georeferencing, exports | PLANNED |
@@ -54,3 +56,5 @@ Zen C: 47.39 GiB free of 952.76 GiB at preflight (4.97%), below mandatory 20% ev
 Native desktop inspection unavailable in previous qualification; owner visual acceptance open. Next executable: reconcile eligible build storage and implement source/region research workflow and native visual reconstruction. Advance independent private research and qualification while build is blocked.
 
 2026-12-07 owner directive: proceed with native Zen builds despite the previous percentage rule. Existing bounded cache reused, actual physical free capacity checked. No unrelated file deletion or paid resources. Earlier capacity entry is historical, not an active blocker.
+
+2026-12-07: KF-07.01a scope freeze is restricted to the demonstrated Windows Radeon 880M rendering invariant. Parent KF-07.01 remains open; ray selection is analytic sphere intersection (not exact triangle or tube occlusion), native pointer acceptance, sustained large-graph performance, distinct large viewport and professional visual acceptance remain outstanding. Private QA uses a read-only archive in memory, no live research data committed.
