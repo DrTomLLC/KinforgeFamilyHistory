@@ -68,34 +68,86 @@ impl Portrait {
             self.load(app, &person.id, ui.ctx());
         }
         let mut media = false;
-        egui::Frame::group(ui.style()).show(ui,|ui|{
-            ui.horizontal_top(|ui|{
-                ui.vertical(|ui|{
-                    if let Some(Ok((title,texture)))=&self.result {
-                        ui.add(egui::Image::new(texture).max_width(112.0).max_height(130.0)).on_hover_text(title);
-                    }else{
-                        let (rect,_)=ui.allocate_exact_size(egui::vec2(100.,100.),egui::Sense::hover());
-                        ui.painter().rect_filled(rect,8.0,ui.visuals().faint_bg_color);
-                        ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,"No photo",egui::FontId::proportional(14.),ui.visuals().text_color());
-                        if let Some(Err(message))=&self.result{ui.label(egui::RichText::new(message).small());}
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    if let Some(Ok((title, texture))) = &self.result {
+                        ui.add(egui::Image::new(texture).max_width(112.0).max_height(130.0))
+                            .on_hover_text(title);
+                    } else {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(100., 100.), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, 8.0, ui.visuals().faint_bg_color);
+                        let name = person.display_name();
+                        let initials: String = name
+                            .split_whitespace()
+                            .filter_map(|word| word.chars().next())
+                            .take(2)
+                            .flat_map(char::to_uppercase)
+                            .collect();
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initials,
+                            egui::FontId::proportional(32.),
+                            ui.visuals().text_color(),
+                        );
+                        if let Some(Err(message)) = &self.result {
+                            ui.label(egui::RichText::new("No portrait").small())
+                                .on_hover_text(message);
+                        }
                     }
-                    if ui.small_button("Refresh photo").clicked(){self.load(app,&person.id,ui.ctx());}
-                    if ui.small_button("Linked media").clicked(){media=true;}
+                    if ui.small_button("Refresh photo").clicked() {
+                        self.load(app, &person.id, ui.ctx());
+                    }
+                    if ui.small_button("Linked media").clicked() {
+                        media = true;
+                    }
                 });
-                ui.vertical(|ui|{
+                ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Vital records").strong());
-                    for (kind,label) in [(EventType::Birth,"Birth"),(EventType::Baptism,"Baptism"),(EventType::Marriage,"Marriage"),(EventType::Death,"Death"),(EventType::Burial,"Burial")] {
-                        let matches:Vec<_>=events.iter().filter(|e|e.event_type==kind).collect();
-                        if matches.is_empty(){if matches!(kind,EventType::Birth|EventType::Death){ui.label(format!("{label}: not recorded"));}continue;}
+                    for (kind, label) in [
+                        (EventType::Birth, "Birth"),
+                        (EventType::Baptism, "Baptism"),
+                        (EventType::Marriage, "Marriage"),
+                        (EventType::Death, "Death"),
+                        (EventType::Burial, "Burial"),
+                    ] {
+                        let matches: Vec<_> =
+                            events.iter().filter(|e| e.event_type == kind).collect();
+                        if matches.is_empty() {
+                            if matches!(kind, EventType::Birth | EventType::Death) {
+                                ui.label(format!("{label}: not recorded"));
+                            }
+                            continue;
+                        }
                         for event in matches {
-                            let date=event.date.as_ref().map(ToString::to_string).unwrap_or_else(||"Undated".into());
-                            let place=event.place_id.as_ref().map(|id|match app.get_place(id){Ok(p)=>p.name,Err(e)=>format!("Location error: {e}")}).unwrap_or_default();
+                            let date = event
+                                .date
+                                .as_ref()
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| "Undated".into());
+                            let place = event
+                                .place_id
+                                .as_ref()
+                                .map(|id| match app.get_place(id) {
+                                    Ok(p) => p.name,
+                                    Err(e) => format!("Location error: {e}"),
+                                })
+                                .unwrap_or_default();
                             ui.label(format!("{label}  {date}  {place}"));
                         }
                     }
                     ui.separator();
-                    ui.label(format!("{} recorded life events  |  {} explicit family connections",events.len(),relationships.len()));
-                    ui.label(egui::RichText::new("Dates retain their recorded precision. Unresolved dates appear at the end of the timeline.").small());
+                    ui.label(format!(
+                        "{} recorded life events  |  {} explicit family connections",
+                        events.len(),
+                        relationships.len()
+                    ));
+                    ui.label(
+                        egui::RichText::new("Recorded dates; unknowns remain unknown.").small(),
+                    );
                 });
             });
         });

@@ -51,13 +51,31 @@ fn main() -> eframe::Result {
 
 fn apply_desktop_style(ctx: &egui::Context) {
     let mut style = (*ctx.global_style()).clone();
+    style.visuals = egui::Visuals::dark();
+    let v = &mut style.visuals;
+    v.panel_fill = egui::Color32::from_rgb(23, 29, 37);
+    v.window_fill = egui::Color32::from_rgb(30, 38, 48);
+    v.extreme_bg_color = egui::Color32::from_rgb(15, 20, 27);
+    v.faint_bg_color = egui::Color32::from_rgb(35, 44, 55);
+    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(39, 49, 61);
+    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 65, 81);
+    v.widgets.active.bg_fill = egui::Color32::from_rgb(53, 94, 108);
+    v.selection.bg_fill = egui::Color32::from_rgb(34, 94, 112);
+    v.selection.stroke.color = egui::Color32::WHITE;
+    v.hyperlink_color = egui::Color32::from_rgb(113, 198, 220);
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(9.0, 4.0);
-    style.visuals.selection.bg_fill = egui::Color32::from_rgb(37, 105, 119);
-    style.visuals.selection.stroke.color = egui::Color32::WHITE;
-    style
-        .text_styles
-        .insert(egui::TextStyle::Heading, egui::FontId::proportional(21.0));
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size.y = 24.0;
+    for (kind, size) in [
+        (egui::TextStyle::Heading, 24.0),
+        (egui::TextStyle::Body, 14.0),
+        (egui::TextStyle::Button, 14.0),
+        (egui::TextStyle::Small, 12.0),
+    ] {
+        style
+            .text_styles
+            .insert(kind, egui::FontId::proportional(size));
+    }
     ctx.set_global_style(style);
 }
 
@@ -722,44 +740,87 @@ impl KinforgeApp {
             });
         }
 
-        // Tab bar
-        egui::Panel::top("tabs").show_inside(root, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (tab, label) in [
-                    (Tab::People, "People"),
-                    (Tab::FamilyTree, "Family tree"),
-                    (Tab::Research, "Research overview"),
-                    (Tab::Geography, "Map"),
-                    (Tab::Sources, "Sources"),
-                    (Tab::Media, "Media"),
-                    (Tab::Places, "Places"),
-                    (Tab::Tasks, "Research tasks"),
-                    (Tab::Evidence, "Evidence"),
-                    (Tab::Reports, "Reports"),
-                    (Tab::ImportExport, "Import / Export"),
-                    (Tab::Settings, "Settings"),
-                ] {
-                    let response = ui.selectable_value(&mut self.current_tab, tab, label);
-                    #[cfg(test)]
-                    ACTION_RECTS.with(|rects| {
-                        rects
-                            .borrow_mut()
-                            .insert(format!("tab:{tab:?}"), response.rect);
-                    });
-                    #[cfg(not(test))]
-                    let _ = response;
+        egui::Panel::bottom("workspace_status").show_inside(root, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("{} people", self.people.len())).small());
+                ui.separator();
+                ui.label(egui::RichText::new("Local library").small());
+                if !self.status_msg.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new(&self.status_msg).small());
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !self.status_msg.is_empty() {
-                        ui.label(
-                            egui::RichText::new(&self.status_msg)
-                                .small()
-                                .color(egui::Color32::from_rgb(140, 200, 140)),
-                        );
-                    }
-                });
             });
         });
+        egui::Panel::left("workspace_navigation")
+            .resizable(false)
+            .default_size(164.0)
+            .show_inside(root, |ui| {
+                ui.add_space(5.0);
+                ui.label(egui::RichText::new("KINFORGE").size(20.0).strong());
+                ui.label(egui::RichText::new("Family history").small());
+                ui.add_space(6.0);
+                let library = std::path::Path::new(&self.db_path_str)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Research");
+                ui.label(
+                    egui::RichText::new(library)
+                        .strong()
+                        .color(egui::Color32::from_rgb(113, 198, 220)),
+                )
+                .on_hover_text(&self.db_path_str);
+                ui.separator();
+                for (group, tabs) in [
+                    (
+                        "FAMILY",
+                        &[
+                            (Tab::People, "People"),
+                            (Tab::FamilyTree, "Family tree"),
+                            (Tab::Geography, "Map"),
+                            (Tab::Places, "Places"),
+                        ][..],
+                    ),
+                    (
+                        "RESEARCH",
+                        &[
+                            (Tab::Research, "Research overview"),
+                            (Tab::Evidence, "Evidence"),
+                            (Tab::Sources, "Sources"),
+                            (Tab::Media, "Documents"),
+                            (Tab::Tasks, "Research tasks"),
+                        ][..],
+                    ),
+                    (
+                        "LIBRARY",
+                        &[
+                            (Tab::Reports, "Reports"),
+                            (Tab::ImportExport, "Import / export"),
+                            (Tab::Settings, "Settings"),
+                        ][..],
+                    ),
+                ] {
+                    ui.add_space(3.0);
+                    ui.label(
+                        egui::RichText::new(group)
+                            .size(10.0)
+                            .strong()
+                            .color(egui::Color32::from_rgb(151, 166, 185)),
+                    );
+                    for &(tab, label) in tabs {
+                        let response = ui.add_sized(
+                            [ui.available_width(), 24.0],
+                            egui::Button::selectable(self.current_tab == tab, label),
+                        );
+                        if response.clicked() {
+                            self.current_tab = tab;
+                        }
+                        #[cfg(test)]
+                        ACTION_RECTS.with(|r| {
+                            r.borrow_mut().insert(format!("tab:{tab:?}"), response.rect);
+                        });
+                    }
+                }
+            });
 
         if self.current_tab != Tab::Research {
             self.dashboard.invalidate();
@@ -1373,6 +1434,101 @@ impl KinforgeApp {
         if chosen.is_none() {
             chosen = self.people.first().map(|p| p.id.clone());
         }
+        // The inspector stays connected to the focal person rather than creating a second selection.
+        if root.available_width() >= 900.0 {
+            egui::Panel::right("tree_inspector")
+                .resizable(true)
+                .default_size(244.0)
+                .min_size(200.0)
+                .show_inside(root, |ui| {
+                    ui.heading("Individual");
+                    if let Some(id) = chosen.clone() {
+                        if let Some(p) = self.people.iter().find(|p| p.id == id) {
+                            ui.label(egui::RichText::new(p.display_name()).size(19.0).strong());
+                            if tracked_action(ui, "Open individual profile").clicked() {
+                                self.current_tab = Tab::People;
+                            }
+                            if self.selected_person_id.as_ref() == Some(&id) {
+                                ui.separator();
+                                ui.strong("Vital records");
+                                for event in self.person_events.iter().filter(|e| {
+                                    matches!(
+                                        e.event_type,
+                                        EventType::Birth | EventType::Death | EventType::Marriage
+                                    )
+                                }) {
+                                    ui.label(format!(
+                                        "{}: {}",
+                                        event.event_type,
+                                        event
+                                            .date
+                                            .as_ref()
+                                            .map(ToString::to_string)
+                                            .unwrap_or_else(|| "Undated".into())
+                                    ));
+                                }
+                                if self.person_events.is_empty() {
+                                    ui.label("No recorded events");
+                                }
+                                ui.separator();
+                                ui.strong("Family connections");
+                                egui::ScrollArea::vertical()
+                                    .max_height(240.0)
+                                    .show(ui, |ui| {
+                                        for relationship in &self.person_relationships {
+                                            let other = if relationship.person1_id == id {
+                                                &relationship.person2_id
+                                            } else {
+                                                &relationship.person1_id
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(relationship_label(
+                                                    relationship,
+                                                    &id,
+                                                ))
+                                                .small(),
+                                            );
+                                            if ui
+                                                .link(self.person_label(other))
+                                                .on_hover_text(
+                                                    relationship
+                                                        .notes
+                                                        .as_deref()
+                                                        .unwrap_or("Recorded relationship"),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.selected_person_id = Some(other.clone());
+                                            }
+                                        }
+                                    });
+                                if self.selected_person_id.as_ref() != Some(&id) {
+                                    chosen = self.selected_person_id.clone();
+                                    self.confirm_delete_person = None;
+                                    self.refresh_selected_person();
+                                }
+                            }
+                            ui.separator();
+                            if tracked_action(ui, "Evidence and assertions").clicked() {
+                                self.claim_person_only = true;
+                                self.claim_filter.clear();
+                                self.current_tab = Tab::Evidence;
+                            }
+                            if ui.button("Research tasks").clicked() {
+                                self.task_person_only = true;
+                                self.current_tab = Tab::Tasks;
+                            }
+                            if ui.button("Linked documents").clicked() {
+                                if let Some(id) = chosen.as_ref() {
+                                    self.media_library
+                                        .scope(MediaEntityType::Person, id.as_str());
+                                    self.current_tab = Tab::Media;
+                                }
+                            }
+                        }
+                    }
+                });
+        }
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Focus individual");
@@ -1447,7 +1603,7 @@ impl KinforgeApp {
         let ctx = &context;
         egui::Panel::left("people_list")
             .resizable(true)
-            .default_size(280.0)
+            .default_size(210.0)
             .min_size(180.0)
             .show_inside(root, |ui| {
                 ui.heading("People");
@@ -1506,7 +1662,10 @@ impl KinforgeApp {
                             } else {
                                 egui::Color32::LIGHT_GRAY
                             });
-                            let resp = ui.selectable_label(selected, label);
+                            let resp = ui.add_sized(
+                                [ui.available_width(), 28.0],
+                                egui::Button::selectable(selected, label),
+                            );
                             #[cfg(test)]
                             ACTION_RECTS.with(|r| {
                                 r.borrow_mut()
@@ -1526,11 +1685,12 @@ impl KinforgeApp {
             });
 
         egui::CentralPanel::default().show_inside(root, |ui| {
+            egui::ScrollArea::vertical().id_salt("individual_profile_scroll").auto_shrink([false,false]).show(ui, |ui| {
             let selected_id = self.selected_person_id.clone();
             if let Some(pid) = &selected_id {
                 let person_opt = self.people.iter().find(|p| &p.id == pid).cloned();
                 if let Some(person) = person_opt {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.heading(person.display_name());
                         if ui.button("Family tree").clicked() { self.current_tab=Tab::FamilyTree; }
                         if tracked_action(ui, "Edit person").clicked() && self.edit_person.is_none() {
@@ -1634,11 +1794,10 @@ impl KinforgeApp {
                                         }
                                     }
                                 }else{ui.label(place);}
-                                ui.label(
-                                    egui::RichText::new([ev.description.as_deref(), ev.notes.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n"))
-                                        .small()
-                                        .color(egui::Color32::GRAY),
-                                );
+                                let details=[ev.description.as_deref(),ev.notes.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                                if details.is_empty(){ui.label("-");}else{
+                                    if ui.link("View notes").on_hover_text(&details).clicked() && self.edit_event.is_none(){self.edit_event=Some(EventEdit::new(ev.clone()));}
+                                }
                                 ui.horizontal(|ui| {
                                     if ui.small_button("Edit").clicked() && self.edit_event.is_none() {
                                         self.edit_event = Some(EventEdit::new(ev.clone()));
@@ -1754,6 +1913,7 @@ impl KinforgeApp {
                     );
                 });
             }
+            });
         });
 
         self.edit_windows(ctx);
@@ -4170,6 +4330,32 @@ mod full_window_acceptance {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn styled_tree_inspector_navigates_to_focal_evidence_and_profile() {
+        let app = Application::open_in_memory().unwrap();
+        let person = app
+            .add_person(Some("Research"), Some("Subject"), Sex::Unknown, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.selected_person_id = Some(person.id.clone());
+        ui.refresh_selected_person();
+        ui.current_tab = Tab::FamilyTree;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1400., 900.);
+        click(&ctx, &mut ui, size, "Evidence and assertions");
+        assert_eq!(ui.current_tab, Tab::Evidence);
+        assert!(ui.claim_person_only);
+        assert_eq!(ui.selected_person_id, Some(person.id.clone()));
+        click(&ctx, &mut ui, size, "tab:FamilyTree");
+        click(&ctx, &mut ui, size, "Open individual profile");
+        assert_eq!(ui.current_tab, Tab::People);
+        assert_eq!(ui.selected_person_id, Some(person.id));
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
     }
 
     #[test]
