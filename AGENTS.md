@@ -36,3 +36,10 @@ Report exact commit, changed files, commands, tests, audit, deployment,
 frozen gates, cleanup, storage delta, blockers and next actionable priority.
 Resume interrupted work rather than duplicating it. Do not mark a feature
 complete until applicable qualification and cleanup gates pass.
+
+## Product superiority requirement
+Read and execute PRODUCT-STANDARD.md before planning any feature or UI work.
+The owner requires academic-grade competitive superiority, not basic parity.
+Maintain traceable competitor capabilities and end-to-end acceptance evidence.
+Visual acceptance includes rendered review and native interaction; successful
+compilation and tests alone are insufficient. SPDE and privacy remain mandatory.
