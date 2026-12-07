@@ -1,11 +1,18 @@
 use super::*;
+use crate::spatial_mesh;
 use std::f32::consts::TAU;
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Arc,
+};
 
 pub(super) struct Spatial {
     yaw: f32,
     pitch: f32,
     pan: egui::Vec2,
     zoom: f32,
+    solid_mesh: bool,
+    mesh_status: Arc<AtomicU8>,
 }
 
 impl Default for Spatial {
@@ -15,6 +22,8 @@ impl Default for Spatial {
             pitch: -0.23,
             pan: egui::Vec2::ZERO,
             zoom: 1.0,
+            solid_mesh: false,
+            mesh_status: Arc::new(AtomicU8::new(0)),
         }
     }
 }
@@ -89,7 +98,10 @@ fn project(
 
 impl Spatial {
     pub(super) fn reset(&mut self) {
-        *self = Self::default();
+        self.yaw = 0.35;
+        self.pitch = -0.23;
+        self.pan = egui::Vec2::ZERO;
+        self.zoom = 1.;
     }
     pub(super) fn show(
         &mut self,
@@ -111,7 +123,27 @@ impl Spatial {
                 self.reset();
             }
         });
-        ui.label("Drag to orbit; Shift-drag to pan. Select a person sphere or label to explore.");
+        let available = spatial_mesh::native_available(ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    available,
+                    egui::Checkbox::new(&mut self.solid_mesh, "Native solid 3D (preview)"),
+                )
+                .changed()
+            {
+                self.mesh_status.store(0, Ordering::Release);
+            }
+            if self.solid_mesh && available {
+                ui.label(match self.mesh_status.load(Ordering::Acquire) {
+                    1 => "Depth-tested OpenGL meshes",
+                    2 => "Native renderer unavailable; projected fallback",
+                    _ => "Initializing native 3D",
+                });
+            }
+            ui.label("Drag to orbit | Shift-drag to pan | Select a person");
+        });
+        let solid = self.solid_mesh && available && self.mesh_status.load(Ordering::Acquire) != 2;
         let (area, response) = ui.allocate_exact_size(
             egui::vec2(
                 ui.available_width().max(180.0),
@@ -137,11 +169,13 @@ impl Spatial {
             .fold(1.0_f32, f32::max);
         let scale = area.width().min(area.height()) * 0.36 / extent * self.zoom;
         let camera = extent * 2.8;
+        let mut rotated = HashMap::new();
         let mut projected = HashMap::new();
         let mut order = Vec::new();
         for (id, p) in points {
             let p = rotate(p, self.yaw, self.pitch);
             let (position, magnification) = project(p, area, scale, camera, self.pan);
+            rotated.insert(id.clone(), [p.x, p.y, p.z]);
             projected.insert(id.clone(), (position, magnification));
             order.push((id, p.z));
         }
@@ -151,6 +185,14 @@ impl Spatial {
         });
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 8.0, egui::Color32::from_rgb(18, 31, 43));
+        let mut mesh = spatial_mesh::Mesh::default();
+        let rgb = |c: egui::Color32| {
+            [
+                c.r() as f32 / 255.,
+                c.g() as f32 / 255.,
+                c.b() as f32 / 255.,
+            ]
+        };
         for relationship in &g.edges {
             if let (Some((a, _)), Some((b, _))) = (
                 projected.get(&relationship.person1_id),
@@ -161,18 +203,62 @@ impl Spatial {
                 } else {
                     relationship_color(&relationship.rel_type)
                 };
-                painter.line_segment(
-                    [*a, *b],
-                    egui::Stroke::new(
-                        if highlight.contains(&relationship.id) {
-                            3.5_f32
+                if solid {
+                    mesh.link(
+                        rotated[&relationship.person1_id],
+                        rotated[&relationship.person2_id],
+                        (if highlight.contains(&relationship.id) {
+                            2.2
                         } else {
-                            1.5_f32
-                        },
-                        color,
-                    ),
-                );
+                            1.2
+                        }) / scale.max(0.001),
+                        rgb(color),
+                    );
+                } else {
+                    painter.line_segment(
+                        [*a, *b],
+                        egui::Stroke::new(
+                            if highlight.contains(&relationship.id) {
+                                3.5_f32
+                            } else {
+                                1.5_f32
+                            },
+                            color,
+                        ),
+                    );
+                }
             }
+        }
+        if solid {
+            let detail = if order.len() > 150 {
+                8
+            } else if order.len() > 60 {
+                12
+            } else {
+                20
+            };
+            for (id, _) in &order {
+                let (_, m) = projected[id];
+                let radius = (10. * m * self.zoom.sqrt()).clamp(5., 24.);
+                let color = if id == focal {
+                    [0.95, 0.68, 0.27]
+                } else {
+                    [0.23, 0.66, 0.79]
+                };
+                mesh.sphere(rotated[id], radius / (scale * m).max(0.001), color, detail);
+            }
+            painter.add(spatial_mesh::callback(
+                mesh,
+                spatial_mesh::Camera {
+                    scale,
+                    distance: camera,
+                    pan: self.pan,
+                    size: area.size(),
+                },
+                area,
+                self.mesh_status.clone(),
+                ui.ctx().clone(),
+            ));
         }
         let mut selected = None;
         let click = response
@@ -194,17 +280,19 @@ impl Spatial {
             } else {
                 egui::Color32::from_rgb(78, 174, 196)
             };
-            painter.circle_filled(at, radius, egui::Color32::from_rgb(8, 17, 25));
-            painter.circle_filled(
-                at - egui::vec2(radius * 0.12, radius * 0.15),
-                radius * 0.86,
-                color,
-            );
-            painter.circle_filled(
-                at - egui::vec2(radius * 0.32, radius * 0.34),
-                radius * 0.25,
-                egui::Color32::from_rgb(219, 240, 245),
-            );
+            if !solid {
+                painter.circle_filled(at, radius, egui::Color32::from_rgb(8, 17, 25));
+                painter.circle_filled(
+                    at - egui::vec2(radius * 0.12, radius * 0.15),
+                    radius * 0.86,
+                    color,
+                );
+                painter.circle_filled(
+                    at - egui::vec2(radius * 0.32, radius * 0.34),
+                    radius * 0.25,
+                    egui::Color32::from_rgb(219, 240, 245),
+                );
+            }
             let galley = painter.layout_no_wrap(
                 label.to_string(),
                 egui::FontId::proportional((12.0 * m).clamp(9.0, 17.0)),

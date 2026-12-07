@@ -1,0 +1,320 @@
+//! Native 3D geometry for the family workspace.
+use super::*;
+use eframe::glow::{self, HasContext};
+use std::{
+    cell::RefCell,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    },
+};
+
+type V = [f32; 3];
+fn add(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+fn sub(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn mul(a: V, s: f32) -> V {
+    a.map(|x| x * s)
+}
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn length(a: V) -> f32 {
+    a.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+fn unit(a: V) -> V {
+    mul(a, 1. / length(a).max(0.000001))
+}
+#[derive(Default)]
+pub(super) struct Mesh {
+    vertices: Vec<f32>,
+}
+impl Mesh {
+    fn vertex(&mut self, p: V, n: V, c: V) {
+        self.vertices.extend(p);
+        self.vertices.extend(n);
+        self.vertices.extend(c);
+    }
+    pub(super) fn sphere(&mut self, center: V, r: f32, color: V, detail: usize) {
+        let n = detail.clamp(6, 24);
+        let rows = n / 2;
+        let sample = |row: usize, col: usize| {
+            let phi = std::f32::consts::PI * row as f32 / rows as f32;
+            let theta = std::f32::consts::TAU * col as f32 / n as f32;
+            [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()]
+        };
+        for i in 0..rows {
+            for j in 0..n {
+                let a = sample(i, j);
+                let b = sample(i + 1, j);
+                let c = sample(i + 1, j + 1);
+                let d = sample(i, j + 1);
+                for v in [a, b, c, a, c, d] {
+                    self.vertex(add(center, mul(v, r)), v, color);
+                }
+            }
+        }
+    }
+    pub(super) fn link(&mut self, a: V, b: V, r: f32, color: V) {
+        let d = sub(b, a);
+        if length(d) < 0.00001 {
+            return;
+        }
+        let axis = unit(d);
+        let u = unit(cross(
+            axis,
+            if axis[1].abs() > 0.9 {
+                [1., 0., 0.]
+            } else {
+                [0., 1., 0.]
+            },
+        ));
+        let v = cross(axis, u);
+        let ring = |i: usize| {
+            let t = std::f32::consts::TAU * i as f32 / 8.;
+            add(mul(u, t.cos()), mul(v, t.sin()))
+        };
+        for i in 0..8 {
+            let n = ring(i);
+            let m = ring(i + 1);
+            for (p, normal) in [(a, n), (b, n), (b, m), (a, n), (b, m), (a, m)] {
+                self.vertex(add(p, mul(normal, r)), normal, color);
+            }
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Camera {
+    pub scale: f32,
+    pub distance: f32,
+    pub pan: egui::Vec2,
+    pub size: egui::Vec2,
+}
+impl Camera {
+    fn uniforms(self) -> [f32; 4] {
+        [
+            2. * self.scale / self.size.x,
+            2. * self.scale / self.size.y,
+            2. * self.pan.x / self.size.x,
+            -2. * self.pan.y / self.size.y,
+        ]
+    }
+}
+const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 normal;
+layout(location=2) in vec3 color;
+uniform vec4 camera;
+uniform float distance;
+out vec3 N;
+out vec3 C;
+void main() {
+    float w=distance-position.z;
+    float near=distance*0.15;
+    float far=distance*2.5;
+    gl_Position=vec4(position.x*camera.x*distance+camera.z*w,
+                     position.y*camera.y*distance+camera.w*w,
+                     (far+near)/(far-near)*w-2.0*far*near/(far-near),w);
+    N=normal; C=color;
+}"#;
+const FRAGMENT: &str = r#"#version 330 core
+in vec3 N;
+in vec3 C;
+out vec4 outputColor;
+void main(){
+    vec3 n=normalize(N);
+    vec3 l=normalize(vec3(-0.45,0.7,0.9));
+    float diffuse=max(dot(n,l),0.0);
+    float spec=pow(max(dot(n,normalize(l+vec3(0.0,0.0,1.0))),0.0),32.0);
+    float rim=pow(1.0-max(n.z,0.0),3.0);
+    outputColor=vec4(C*(0.30+0.68*diffuse)+vec3(0.25*spec+0.08*rim),1.0);
+}"#;
+struct Resources {
+    program: glow::Program,
+    vao: glow::VertexArray,
+    buffer: glow::Buffer,
+}
+thread_local! {static RESOURCES:RefCell<Option<Resources>>=const{RefCell::new(None)};}
+impl Resources {
+    // Called only by the native render thread with its active GL context.
+    unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
+        unsafe {
+            let program = gl.create_program()?;
+            let mut shaders = Vec::new();
+            let result = (|| -> Result<(), String> {
+                for (kind, source) in [
+                    (glow::VERTEX_SHADER, VERTEX),
+                    (glow::FRAGMENT_SHADER, FRAGMENT),
+                ] {
+                    let shader = gl.create_shader(kind)?;
+                    shaders.push(shader);
+                    gl.shader_source(shader, source);
+                    gl.compile_shader(shader);
+                    if !gl.get_shader_compile_status(shader) {
+                        return Err(gl.get_shader_info_log(shader));
+                    }
+                    gl.attach_shader(program, shader);
+                }
+                gl.link_program(program);
+                if !gl.get_program_link_status(program) {
+                    return Err(gl.get_program_info_log(program));
+                }
+                Ok(())
+            })();
+            for shader in shaders {
+                gl.delete_shader(shader);
+            }
+            if let Err(e) = result {
+                gl.delete_program(program);
+                return Err(e);
+            }
+            let vao = match gl.create_vertex_array() {
+                Ok(v) => v,
+                Err(e) => {
+                    gl.delete_program(program);
+                    return Err(e);
+                }
+            };
+            let buffer = match gl.create_buffer() {
+                Ok(v) => v,
+                Err(e) => {
+                    gl.delete_vertex_array(vao);
+                    gl.delete_program(program);
+                    return Err(e);
+                }
+            };
+            Ok(Self {
+                program,
+                vao,
+                buffer,
+            })
+        }
+    }
+    unsafe fn destroy(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_buffer(self.buffer);
+            gl.delete_vertex_array(self.vao);
+            gl.delete_program(self.program);
+        }
+    }
+}
+pub(crate) fn release(gl: &glow::Context) {
+    RESOURCES.with(|slot| {
+        if let Some(r) = slot.borrow_mut().take() {
+            unsafe {
+                r.destroy(gl);
+            }
+        }
+    });
+}
+pub(super) fn native_available(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new("kinforge-native-gl")))
+        .unwrap_or(false)
+}
+pub(super) fn callback(
+    mesh: Mesh,
+    camera: Camera,
+    area: egui::Rect,
+    status: Arc<AtomicU8>,
+    ctx: egui::Context,
+) -> egui::PaintCallback {
+    egui::PaintCallback {
+        rect: area,
+        callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+            let gl = painter.gl();
+            let result = RESOURCES.with(|slot| -> Result<(), String> {
+                let mut cache = slot.borrow_mut();
+                unsafe {
+                    if cache.is_none() {
+                        *cache = Some(Resources::new(gl)?);
+                    }
+                    let resources = cache.as_ref().expect("initialized");
+                    let viewport = info.viewport_in_pixels();
+                    if viewport.width_px <= 0 || viewport.height_px <= 0 {
+                        return Ok(());
+                    }
+                    let mut scissor = [0; 4];
+                    gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut scissor);
+                    let x = scissor[0].max(viewport.left_px);
+                    let y = scissor[1].max(viewport.from_bottom_px);
+                    let right = (scissor[0] + scissor[2]).min(viewport.left_px + viewport.width_px);
+                    let top =
+                        (scissor[1] + scissor[3]).min(viewport.from_bottom_px + viewport.height_px);
+                    gl.scissor(x, y, (right - x).max(0), (top - y).max(0));
+                    gl.enable(glow::DEPTH_TEST);
+                    gl.depth_func(glow::LEQUAL);
+                    gl.depth_mask(true);
+                    gl.clear_depth_f32(1.0);
+                    gl.clear(glow::DEPTH_BUFFER_BIT);
+                    gl.disable(glow::BLEND);
+                    gl.disable(glow::CULL_FACE);
+                    gl.use_program(Some(resources.program));
+                    gl.bind_vertex_array(Some(resources.vao));
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(resources.buffer));
+                    // f32 slice has contiguous initialized bytes; borrowed only for the upload.
+                    let bytes = std::slice::from_raw_parts(
+                        mesh.vertices.as_ptr().cast::<u8>(),
+                        std::mem::size_of_val(mesh.vertices.as_slice()),
+                    );
+                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
+                    for i in 0..3 {
+                        gl.enable_vertex_attrib_array(i);
+                        gl.vertex_attrib_pointer_f32(i, 3, glow::FLOAT, false, 36, i as i32 * 12);
+                    }
+                    let values = camera.uniforms();
+                    gl.uniform_4_f32_slice(
+                        gl.get_uniform_location(resources.program, "camera")
+                            .as_ref(),
+                        &values,
+                    );
+                    gl.uniform_1_f32(
+                        gl.get_uniform_location(resources.program, "distance")
+                            .as_ref(),
+                        camera.distance,
+                    );
+                    gl.draw_arrays(glow::TRIANGLES, 0, (mesh.vertices.len() / 9) as i32);
+                    gl.bind_vertex_array(None);
+                    gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                    gl.use_program(None);
+                    gl.disable(glow::DEPTH_TEST);
+                    gl.depth_mask(false);
+                    gl.scissor(scissor[0], scissor[1], scissor[2], scissor[3]);
+                    let error = gl.get_error();
+                    if error != glow::NO_ERROR {
+                        return Err(format!("GL error {error}"));
+                    }
+                    Ok(())
+                }
+            });
+            let next = if result.is_ok() { 1 } else { 2 };
+            if status.swap(next, Ordering::AcqRel) != next {
+                ctx.request_repaint();
+            }
+        })),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn solid_geometry_has_finite_unit_normals_and_bounded_size() {
+        let mut mesh = Mesh::default();
+        mesh.sphere([0., 0., 0.], 1., [0.2, 0.6, 0.8], 16);
+        mesh.link([0., 0., 0.], [0., 2., 0.], 0.1, [1., 0., 0.]);
+        assert_eq!(mesh.vertices.len() / 9, 16 * 8 * 6 + 8 * 6);
+        assert!(mesh.vertices.iter().all(|v| v.is_finite()));
+        for v in mesh.vertices.as_chunks::<9>().0 {
+            assert!((length([v[3], v[4], v[5]]) - 1.).abs() < 0.00001);
+        }
+        let before = mesh.vertices.len();
+        mesh.link([1.; 3], [1.; 3], 0.1, [1.; 3]);
+        assert_eq!(mesh.vertices.len(), before);
+    }
+}

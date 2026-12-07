@@ -11,6 +11,7 @@ mod person_merge;
 mod print_report;
 mod profile;
 mod research_dashboard;
+mod spatial_mesh;
 #[cfg(test)]
 mod visual_qa;
 
@@ -37,6 +38,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1440.0, 960.0])
             .with_min_inner_size([900.0, 600.0])
             .with_title("Kinforge Family History"),
+        depth_buffer: 24,
         ..Default::default()
     };
     eframe::run_native(
@@ -44,6 +46,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             apply_desktop_style(&cc.egui_ctx);
+            cc.egui_ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new("kinforge-native-gl"), cc.gl.is_some()));
             let mut app = KinforgeApp::new();
             app.apply_startup(startup);
             Ok(Box::new(app))
@@ -689,6 +693,11 @@ impl KinforgeApp {
 impl eframe::App for KinforgeApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render(root);
+    }
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            spatial_mesh::release(gl);
+        }
     }
 }
 
