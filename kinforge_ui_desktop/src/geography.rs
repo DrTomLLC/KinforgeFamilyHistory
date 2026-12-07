@@ -6,6 +6,12 @@ pub(crate) struct Geography {
     focus_only: bool,
     zoom: f32,
     center: egui::Vec2,
+    period_filter: bool,
+    year_from: i32,
+    year_to: i32,
+    include_unresolved_dates: bool,
+    modern_boundaries: bool,
+    location_labels: bool,
 }
 impl Default for Geography {
     fn default() -> Self {
@@ -14,6 +20,12 @@ impl Default for Geography {
             focus_only: false,
             zoom: 1.0,
             center: egui::Vec2::ZERO,
+            period_filter: false,
+            year_from: 1700,
+            year_to: 2026,
+            include_unresolved_dates: true,
+            modern_boundaries: false,
+            location_labels: true,
         }
     }
 }
@@ -34,6 +46,58 @@ fn coastlines() -> &'static Vec<Vec<(f64, f64)>> {
     })
 }
 
+type Lines = Vec<Vec<(f64, f64)>>;
+fn parse_lines(raw: &str) -> Lines {
+    raw.lines()
+        .map(|line| {
+            line.split_ascii_whitespace()
+                .filter_map(|pair| {
+                    let (lon, lat) = pair.split_once(',')?;
+                    Some((lat.parse().ok()?, lon.parse().ok()?))
+                })
+                .collect()
+        })
+        .collect()
+}
+fn detailed_coastlines() -> &'static Lines {
+    static DATA: std::sync::OnceLock<Lines> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| parse_lines(include_str!("../assets/coastline-50m.txt")))
+}
+fn modern_boundaries() -> &'static Lines {
+    static DATA: std::sync::OnceLock<Lines> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| parse_lines(include_str!("../assets/modern-boundaries-110m.txt")))
+}
+fn event_in_period(event: &Event, from: i32, to: i32, unresolved: bool) -> bool {
+    if from > to {
+        return false;
+    }
+    match &event.date {
+        Some(date) if date.search_bounds().is_some() => date.overlaps_years(Some(from), Some(to)),
+        _ => unresolved,
+    }
+}
+fn draw_lines(
+    painter: &egui::Painter,
+    area: egui::Rect,
+    lines: &Lines,
+    project: &impl Fn(f64, f64) -> egui::Pos2,
+    stroke: egui::Stroke,
+) {
+    for path in lines {
+        let mut previous: Option<(f64, egui::Pos2)> = None;
+        for &(lat, lon) in path {
+            let at = project(lat, lon);
+            if let Some((old_lon, prior)) = previous {
+                if (lon - old_lon).abs() <= 180.0
+                    && egui::Rect::from_two_pos(prior, at).intersects(area)
+                {
+                    painter.line_segment([prior, at], stroke);
+                }
+            }
+            previous = Some((lon, at));
+        }
+    }
+}
 fn coordinates(place: &Place) -> Option<(f64, f64)> {
     match (place.latitude, place.longitude) {
         (Some(lat), Some(lon))
@@ -72,6 +136,7 @@ impl Geography {
     pub(crate) fn focus_location(&mut self, place: &Place) {
         self.selected = Some(place.id.clone());
         self.focus_only = false;
+        self.period_filter = false;
         if let Some((lat, lon)) = coordinates(place) {
             self.center = egui::vec2(lon as f32, lat as f32);
             self.zoom = 8.0;
@@ -110,6 +175,35 @@ impl Geography {
                 return None;
             }
         };
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.period_filter, "Filter historical period");
+            if self.period_filter {
+                ui.label("From");
+                ui.add(egui::DragValue::new(&mut self.year_from).range(-9999..=9999));
+                ui.label("To");
+                ui.add(egui::DragValue::new(&mut self.year_to).range(-9999..=9999));
+                ui.checkbox(
+                    &mut self.include_unresolved_dates,
+                    "Include unresolved dates",
+                );
+            }
+            ui.checkbox(&mut self.modern_boundaries, "Modern borders (reference)");
+            ui.checkbox(&mut self.location_labels, "Location labels");
+        });
+        if self.period_filter {
+            if self.year_from > self.year_to {
+                ui.colored_label(egui::Color32::RED, "Start year must not exceed end year.");
+            }
+            events.retain(|event| {
+                event_in_period(
+                    event,
+                    self.year_from,
+                    self.year_to,
+                    self.include_unresolved_dates,
+                )
+            });
+            ui.label("Period filtering uses recorded date bounds, not fabricated exact dates.");
+        }
         profile::sort_events(&mut events);
         let mut counts = HashMap::<PlaceId, usize>::new();
         for event in &events {
@@ -119,7 +213,7 @@ impl Geography {
         }
         let visible: Vec<_> = places
             .iter()
-            .filter(|p| !self.focus_only || counts.contains_key(&p.id))
+            .filter(|p| !(self.focus_only || self.period_filter) || counts.contains_key(&p.id))
             .collect();
         let plotted: Vec<_> = visible
             .iter()
@@ -177,19 +271,25 @@ impl Geography {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 4.0, ui.visuals().faint_bg_color);
         let coastline = egui::Stroke::new(1.0_f32, ui.visuals().text_color().gamma_multiply(0.65));
-        for path in coastlines() {
-            for points in path.windows(2) {
-                if (points[0].1 - points[1].1).abs() > 180.0 {
-                    continue;
-                }
-                painter.line_segment(
-                    [
-                        project(points[0].0, points[0].1),
-                        project(points[1].0, points[1].1),
-                    ],
-                    coastline,
-                );
-            }
+        draw_lines(
+            &painter,
+            area,
+            if self.zoom >= 3.0 {
+                detailed_coastlines()
+            } else {
+                coastlines()
+            },
+            &project,
+            coastline,
+        );
+        if self.modern_boundaries {
+            draw_lines(
+                &painter,
+                area,
+                modern_boundaries(),
+                &project,
+                egui::Stroke::new(0.75_f32, egui::Color32::from_rgb(156, 130, 95)),
+            );
         }
         let grid = egui::Stroke::new(0.6_f32, ui.visuals().weak_text_color());
         for lat in (-90..=90).step_by(30) {
@@ -237,6 +337,7 @@ impl Geography {
                 }
             }
         }
+        let mut label_rects: Vec<egui::Rect> = Vec::new();
         for (place, _, _) in &plotted {
             let at = positions[&place.id];
             if !area.contains(at) {
@@ -253,6 +354,20 @@ impl Geography {
                 egui::Color32::from_rgb(76, 143, 205)
             };
             painter.circle_filled(at, 5.0, color);
+            if self.location_labels {
+                let galley = painter.layout_no_wrap(
+                    place.name.clone(),
+                    egui::FontId::proportional(11.0),
+                    ui.visuals().text_color(),
+                );
+                let pos = at + egui::vec2(8.0, -galley.size().y / 2.0);
+                let label = egui::Rect::from_min_size(pos, galley.size()).expand(2.0);
+                if area.contains_rect(label) && !label_rects.iter().any(|r| r.intersects(label)) {
+                    painter.rect_filled(label, 2.0, ui.visuals().panel_fill.gamma_multiply(0.9));
+                    painter.galley(pos, galley, ui.visuals().text_color());
+                    label_rects.push(label);
+                }
+            }
             response.on_hover_text(format!(
                 "{} — {} event(s)",
                 place.name,
@@ -336,6 +451,27 @@ impl Geography {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detailed_reference_assets_preserve_pinned_geometry() {
+        for (lines, n) in [(detailed_coastlines(), 1429), (modern_boundaries(), 333)] {
+            assert_eq!(lines.len(), n);
+            assert!(lines.iter().all(|line| line.len() >= 2
+                && line.iter().all(
+                    |(lat, lon)| (-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon)
+                )));
+        }
+    }
+    #[test]
+    fn historical_filter_uses_bounds_and_explicit_unresolved_policy() {
+        let mut event = Event::new(EventType::Birth, PersonId::new());
+        event.date = EventDate::parse_calendar_input("1837-12");
+        assert!(event_in_period(&event, 1837, 1837, false));
+        assert!(!event_in_period(&event, 1838, 1900, true));
+        event.date = None;
+        assert!(!event_in_period(&event, 1800, 1900, false));
+        assert!(event_in_period(&event, 1800, 1900, true));
+        assert!(!event_in_period(&event, 1900, 1800, true));
+    }
     #[test]
     fn bundled_public_domain_coastline_has_valid_paths() {
         let paths = coastlines();

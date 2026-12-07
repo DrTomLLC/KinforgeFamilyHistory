@@ -154,6 +154,44 @@ fn graph(
             }
         }
     }
+    // Keep relatives adjacent to the previous generation where possible. Identity
+    // and edges remain unchanged; this is presentation-only ordering.
+    let mut neighbors: HashMap<PersonId, Vec<PersonId>> = HashMap::new();
+    for r in &edges {
+        neighbors
+            .entry(r.person1_id.clone())
+            .or_default()
+            .push(r.person2_id.clone());
+        neighbors
+            .entry(r.person2_id.clone())
+            .or_default()
+            .push(r.person1_id.clone());
+    }
+    for i in 1..levels.len() {
+        let positions: HashMap<_, _> = levels[i - 1]
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.clone(), index as f64))
+            .collect();
+        levels[i].sort_by_cached_key(|id| {
+            let attached: Vec<_> = neighbors
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter_map(|n| positions.get(n).copied())
+                .collect();
+            let rank = if attached.is_empty() {
+                f64::MAX
+            } else {
+                attached.iter().sum::<f64>() / attached.len() as f64
+            };
+            (
+                rank.to_bits(),
+                names.get(id).cloned().unwrap_or_default().to_lowercase(),
+                id.as_str(),
+            )
+        });
+    }
     Graph {
         levels,
         edges,
@@ -529,6 +567,36 @@ impl Tree {
     }
 }
 
+fn print_tiles(width: usize, height: usize) -> Vec<(usize, usize, usize, usize)> {
+    fn offsets(total: usize, span: usize, overlap: usize) -> Vec<usize> {
+        if total <= span {
+            return vec![0];
+        }
+        let mut result = vec![0];
+        let stride = span - overlap;
+        loop {
+            let last = *result.last().unwrap();
+            if last + span >= total {
+                break;
+            }
+            let next = (last + stride).min(total - span);
+            if next <= last {
+                break;
+            }
+            result.push(next);
+        }
+        result
+    }
+    let w = width.min(640);
+    let h = height.min(800);
+    let mut tiles = Vec::new();
+    for y in offsets(height, h, 120.min(h.saturating_sub(1))) {
+        for x in offsets(width, w, 200.min(w.saturating_sub(1))) {
+            tiles.push((x, y, w, h));
+        }
+    }
+    tiles
+}
 fn export_chart(
     path: &std::path::Path,
     title: &str,
@@ -563,7 +631,7 @@ fn export_chart(
     if g.truncated {
         body.push_str("<p class=\"notice\">This view is limited to 300 individuals. Select a smaller branch or generation depth for additional charts.</p>");
     }
-    let _=write!(body,"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" role=\"img\" aria-label=\"Family relationship chart\">");
+    let mut svg = String::new();
     for r in &g.edges {
         if let (Some(a), Some(b)) = (positions.get(&r.person1_id), positions.get(&r.person2_id)) {
             let stroke = if r.rel_type == RelationshipType::ParentChild {
@@ -571,7 +639,7 @@ fn export_chart(
             } else {
                 "#317da6"
             };
-            let _=write!(body,"<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"2\"/>",a.0+90,a.1+32,b.0+90,b.1+32);
+            let _=write!(svg,"<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"2\"/>",a.0+90,a.1+32,b.0+90,b.1+32);
         }
     }
     for row in &g.levels {
@@ -582,10 +650,26 @@ fn export_chart(
             if n.chars().count() > 23 {
                 label.push('…');
             }
-            let _=write!(body,"<g><title>{}</title><rect x=\"{x}\" y=\"{y}\" width=\"180\" height=\"64\" rx=\"8\" fill=\"#e6eff1\" stroke=\"#277b85\"/><text x=\"{}\" y=\"{}\" font-size=\"12\" font-family=\"sans-serif\" text-anchor=\"middle\" fill=\"#182a3a\">{}</text></g>",escape(n),x+90,y+36,escape(&label));
+            let _=write!(svg,"<g><title>{}</title><rect x=\"{x}\" y=\"{y}\" width=\"180\" height=\"64\" rx=\"8\" fill=\"#e6eff1\" stroke=\"#277b85\"/><text x=\"{}\" y=\"{}\" font-size=\"12\" font-family=\"sans-serif\" text-anchor=\"middle\" fill=\"#182a3a\">{}</text></g>",escape(n),x+90,y+36,escape(&label));
         }
     }
-    body.push_str("</svg><h2>People by generation</h2>");
+    let tiles = print_tiles(width, height);
+    if tiles.len() > 1 {
+        body.push_str("<style>.chart-print{display:none}@media print{.chart-overview{display:none}.chart-print{display:block;break-before:page}.chart-print svg{width:100%;height:auto}}</style>");
+        let _=write!(body,"<p>Printed chart uses {} overlapping pages. Page labels identify their positions; all full names and connection types follow in tables.</p>",tiles.len());
+    }
+    let overview_class = if tiles.len() > 1 {
+        "chart-overview"
+    } else {
+        "chart-single"
+    };
+    let _=write!(body,"<div class=\"{overview_class}\"><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" role=\"img\" aria-label=\"Family relationship chart\">{svg}</svg></div>");
+    if tiles.len() > 1 {
+        for (index, (x, y, w, h)) in tiles.iter().enumerate() {
+            let _=write!(body,"<section class=\"chart-print\"><h2>Chart sheet {} of {}</h2><p class=\"muted\">Horizontal offset {x}; vertical offset {y}. Overlap with adjacent sheets preserves connections.</p><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{x} {y} {w} {h}\" role=\"img\" aria-label=\"Chart sheet\">{svg}</svg></section>",index+1,tiles.len());
+        }
+    }
+    body.push_str("<h2>People by generation</h2>");
     for (i, row) in g.levels.iter().enumerate() {
         let _ = write!(
             body,
@@ -631,6 +715,22 @@ mod tests {
     use super::*;
     fn rel(kind: RelationshipType, a: &Person, b: &Person) -> Relationship {
         Relationship::new(kind, a.id.clone(), b.id.clone())
+    }
+    #[test]
+    fn print_tiles_cover_the_full_chart_and_keep_every_card_whole_on_a_sheet() {
+        let tiles = print_tiles(6040, 1030);
+        assert!(tiles.len() > 1);
+        assert!(tiles.iter().all(|(_, _, w, h)| *w <= 640 && *h <= 800));
+        // Overlap is at least one card width and one card height.
+        for x in (20..5800).step_by(73) {
+            for y in (20..900).step_by(67) {
+                assert!(tiles.iter().any(|(tx, ty, w, h)| x >= *tx
+                    && y >= *ty
+                    && x + 180 <= tx + w
+                    && y + 64 <= ty + h));
+            }
+        }
+        assert_eq!(print_tiles(400, 300), vec![(0, 0, 400, 300)]);
     }
     #[test]
     fn shortest_path_preserves_link_types_and_handles_disconnected_people() {
