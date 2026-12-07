@@ -785,6 +785,13 @@ impl KinforgeApp {
         self.evidence_windows(ctx);
         self.media_library
             .windows(ctx, self.app.as_ref(), &mut self.status_msg);
+        if let Some(claim) = self.media_library.take_requested_claim() {
+            if self.claim_edit.is_some() {
+                self.status_msg = "Finish or cancel the open assertion editor first.".into();
+            } else {
+                self.claim_edit = Some((Some(claim.clone()), claim));
+            }
+        }
         self.relationship_windows(ctx);
         self.merge_window(ctx);
         self.backup_settings_window(ctx);
@@ -2399,7 +2406,13 @@ impl KinforgeApp {
                     None => a.create_claim(draft.clone()),
                 });
                 match result {
-                    Some(Ok(_)) => self.status_msg = "Evidence claim saved; tree unchanged.".into(),
+                    Some(Ok(_)) => {
+                        self.status_msg = "Evidence claim saved; tree unchanged.".into();
+                        if let Some(app) = &self.app {
+                            self.media_library.refresh_research(app);
+                        }
+                        self.dashboard.invalidate();
+                    }
                     Some(Err(e)) => {
                         self.status_msg = e.to_string();
                         self.claim_edit = Some((original, draft));

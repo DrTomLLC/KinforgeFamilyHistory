@@ -17,6 +17,7 @@ pub(super) struct Library {
     extract: Option<(MediaId, String)>,
     preview: Option<(MediaId, Option<Result<Preview, String>>)>,
     pdf_job: Option<PdfJob>,
+    requested_claim: Option<EvidenceClaim>,
     #[cfg(test)]
     rendered_rows: usize,
     #[cfg(test)]
@@ -62,7 +63,7 @@ fn draw_rotated_image(ui: &mut egui::Ui, texture: &egui::TextureHandle, zoom: f3
 struct Preview {
     text: String,
     image: Option<egui::TextureHandle>,
-    research: Vec<String>,
+    research: Vec<ResearchSection>,
     zoom: f32,
     rotation: u8,
     pdf: Option<PdfState>,
@@ -113,13 +114,46 @@ fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorI
     ))
 }
 
-fn linked_research(app: &Application, id: &MediaId) -> kinforge_core::KinforgeResult<Vec<String>> {
+enum ResearchSection {
+    Text(String),
+    Claim(EvidenceClaim),
+}
+
+fn text_preview(bytes: &[u8]) -> Option<String> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let n = bytes.len().min(65536);
+    let text = match std::str::from_utf8(&bytes[..n]) {
+        Ok(text) => text,
+        Err(e) if n < bytes.len() && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
+    Some(format!(
+        "\n{text}{}",
+        if n < bytes.len() {
+            "\n[Preview truncated; extract full original.]"
+        } else {
+            ""
+        }
+    ))
+}
+
+fn linked_research(
+    app: &Application,
+    id: &MediaId,
+) -> kinforge_core::KinforgeResult<Vec<ResearchSection>> {
     use std::collections::HashSet;
     let db = app.database();
     db.atomic(|| {
-        let links = app.list_media_links_for_media(id)?;
         let mut sources = HashSet::new();
-        for link in links {
+        for link in app.list_media_links_for_media(id)? {
             match link.entity_type {
                 MediaEntityType::Source => {
                     if let Ok(s) = SourceId::from_str(&link.entity_id) {
@@ -142,28 +176,21 @@ fn linked_research(app: &Application, id: &MediaId) -> kinforge_core::KinforgeRe
         sources.sort_by_cached_key(SourceId::as_str);
         for id in sources {
             let s = app.get_source(&id)?;
-            sections.push(format!(
+            sections.push(ResearchSection::Text(format!(
                 "Source: {}\n{}",
                 s.title,
                 s.notes.as_deref().unwrap_or("")
-            ));
+            )));
             for c in app.list_citations_for_source(&id)? {
-                sections.push(format!(
+                sections.push(ResearchSection::Text(format!(
                     "Citation: {}\nConfidence: {}\n{}",
                     c.page.as_deref().unwrap_or("No locator"),
                     c.confidence,
                     c.notes.as_deref().unwrap_or("")
-                ));
+                )));
             }
             for c in claims.iter().filter(|c| c.source_id == id) {
-                sections.push(format!(
-                    "{}: {}\nAssessment: {}\nOriginal wording: {}\nReasoning: {}",
-                    c.field,
-                    c.proposed_value,
-                    c.status,
-                    c.transcription.as_deref().unwrap_or("Not transcribed"),
-                    c.rationale.as_deref().unwrap_or("")
-                ));
+                sections.push(ResearchSection::Claim(c.clone()));
             }
         }
         Ok(sections)
@@ -264,6 +291,18 @@ fn path_field(ui: &mut egui::Ui, title: &str, path: &mut String) {
     }
 }
 impl Library {
+    pub(super) fn take_requested_claim(&mut self) -> Option<EvidenceClaim> {
+        self.requested_claim.take()
+    }
+    pub(super) fn refresh_research(&mut self, app: &Application) {
+        if let Some((id, Some(Ok(preview)))) = &mut self.preview {
+            preview.research = linked_research(app, id).unwrap_or_else(|e| {
+                vec![ResearchSection::Text(format!(
+                    "Cannot read linked research: {e}"
+                ))]
+            });
+        }
+    }
     pub(super) fn scope(&mut self, kind: MediaEntityType, id: String) {
         self.filter = Some((kind, id));
         self.selected = None;
@@ -487,7 +526,7 @@ impl Library {
             let contents=result.get_or_insert_with(||{
                 let original=app.database().get_original(&id).map_err(|e|e.to_string())?;
                 let header=format!("{}\n{} bytes\nSHA-256: {}\n",original.filename,original.bytes.len(),original.sha256);
-                let research=linked_research(app,&id).unwrap_or_else(|e|vec![format!("Cannot read linked research: {e}")]);
+                let research=linked_research(app,&id).unwrap_or_else(|e|vec![ResearchSection::Text(format!("Cannot read linked research: {e}"))]);
                 let mut preview=Preview{text:header,image:None,research,zoom:1.0,rotation:0,pdf:None};
                 if original.bytes.starts_with(b"%PDF-"){
                     preview.pdf=Some(PdfState{bytes:Arc::new(original.bytes),index:0,count:None,requested:Some(0),error:None});
@@ -497,11 +536,7 @@ impl Library {
                         Err(e)=>preview.text.push_str(&format!("\nPreview unavailable: {e}. Verified original is intact; extract to inspect.")),
                     }
                 }else{
-                    let n=original.bytes.len().min(65536);
-                    let text=match std::str::from_utf8(&original.bytes[..n]){
-                        Ok(t) if !t.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))=>format!("\n{t}{}",if n<original.bytes.len(){"\n[Preview truncated; extract full original.]"}else{""}),
-                        _=>"\nBinary original verified. Extract to a new file to inspect with your preferred viewer.".into(),
-                    };
+                    let text = text_preview(&original.bytes).unwrap_or_else(|| "\nBinary original verified. Extract to a new file to inspect with your preferred viewer.".into());
                     preview.text.push_str(&text);
                 }
                 Ok(preview)
@@ -568,7 +603,25 @@ impl Library {
                             ui.heading("Linked source context");
                             ui.label("Assertions below belong to linked sources; they are not automatically findings about this particular image.");
                             if preview.research.is_empty(){ui.label("No linked source citations or assertions.");}
-                            for section in &preview.research{ui.group(|ui|{ui.label(section);});}
+                            if ui.small_button("Refresh linked research").clicked(){
+                                preview.research=linked_research(app,&id).unwrap_or_else(|e|vec![ResearchSection::Text(format!("Cannot read linked research: {e}"))]);
+                            }
+                            for section in &preview.research{
+                                ui.group(|ui|match section {
+                                    ResearchSection::Text(text)=>{ui.label(text);}
+                                    ResearchSection::Claim(c)=>{
+                                        ui.strong(format!("{}: {}",c.field,c.proposed_value));
+                                        ui.label(format!("Assessment: {}",c.status));
+                                        ui.label(format!("Person: {}",app.get_person(&c.person_id).map(|p|p.display_name()).unwrap_or_else(|_|"Unavailable person".into())));
+                                        ui.label(format!("Locator: {}",c.locator.as_deref().unwrap_or("Not recorded")));
+                                        ui.label(format!("Original wording: {}",c.transcription.as_deref().unwrap_or("Not transcribed")));
+                                        ui.label(format!("Reasoning: {}",c.rationale.as_deref().unwrap_or("")));
+                                        if tracked_control(ui.small_button("Review / edit assertion"),&format!("document-claim:{}",c.id)).clicked(){
+                                            self.requested_claim=Some(c.clone());
+                                        }
+                                    }
+                                });
+                            }
                         });
                     });
                 }
@@ -841,6 +894,20 @@ impl Library {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn text_preview_preserves_unicode_and_rejects_binary() {
+        let mut bytes = vec![b'a'; 65535];
+        bytes.extend_from_slice("éclair".as_bytes());
+        let preview = super::text_preview(&bytes).unwrap();
+        assert!(preview.contains("[Preview truncated"));
+        assert!(!preview.contains('\u{fffd}'));
+        assert_eq!(
+            super::text_preview(b"\xef\xbb\xbfName").as_deref(),
+            Some("\nName")
+        );
+        assert!(super::text_preview(b"abc\xff").is_none());
+        assert!(super::text_preview(b"abc\0").is_none());
+    }
+    #[test]
     fn rotation_changes_only_view_texture_coordinates() {
         let base = super::rotated_uv(0);
         assert_eq!(super::rotated_uv(4), base);
@@ -996,6 +1063,78 @@ mod tests {
         }
         assert_eq!(lib.selected, Some(needle.id.clone()));
         assert!(status.is_empty(), "{status}");
+    }
+
+    #[test]
+    fn document_preview_opens_exact_linked_claim_and_refreshes_without_changing_original() {
+        let dir = Temp(std::env::temp_dir().join(format!("kf-document-review-{}", MediaId::new())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let file = dir.0.join("record.txt");
+        std::fs::write(&file, b"Original record").unwrap();
+        let app = Application::open_in_memory().unwrap();
+        let person = app
+            .add_person(Some("Test"), None, Sex::Unknown, None)
+            .unwrap();
+        let source = app
+            .add_source("Register", None, None, None, None, None)
+            .unwrap();
+        let other = app
+            .add_source("Other register", None, None, None, None, None)
+            .unwrap();
+        let mut claim = EvidenceClaim::new(person.id.clone(), source.id.clone());
+        claim.field = "Birth".into();
+        claim.proposed_value = "1837".into();
+        let claim = app.create_claim(claim).unwrap();
+        let mut unrelated = EvidenceClaim::new(person.id.clone(), other.id);
+        unrelated.field = "Birth".into();
+        unrelated.proposed_value = "1838".into();
+        let unrelated = app.create_claim(unrelated).unwrap();
+        let ctx = egui::Context::default();
+        let mut lib = Library::default();
+        let mut status = String::new();
+        lib.scope(MediaEntityType::Source, source.id.as_str());
+        lib.new_editor(true);
+        let editor = lib.editor.as_mut().unwrap();
+        editor.draft.title = "Register image".into();
+        editor.file = file.display().to_string();
+        click(&ctx, &mut lib, &app, &mut status, "Save media");
+        assert!(lib.editor.is_none(), "{status}");
+        let id = lib.selected.clone().unwrap();
+        let original = app.database().get_original(&id).unwrap();
+        lib.preview = Some((id.clone(), None));
+        click(
+            &ctx,
+            &mut lib,
+            &app,
+            &mut status,
+            &format!("document-claim:{}", claim.id),
+        );
+        assert_eq!(lib.take_requested_claim(), Some(claim.clone()));
+        assert!(lib.take_requested_claim().is_none());
+        ACTION_RECTS.with(|r| {
+            assert!(!r
+                .borrow()
+                .contains_key(&format!("document-claim:{}", unrelated.id)))
+        });
+        let mut changed = claim.clone();
+        changed.transcription = Some("Revised transcription".into());
+        app.update_claim_checked(&claim, changed.clone()).unwrap();
+        lib.refresh_research(&app);
+        let (_, Some(Ok(preview))) = lib.preview.as_ref().unwrap() else {
+            panic!("Preview was closed")
+        };
+        assert!(preview
+            .research
+            .iter()
+            .any(|s| matches!(s,ResearchSection::Claim(c) if c==&changed)));
+        assert_eq!(
+            app.database().get_original(&id).unwrap().bytes,
+            original.bytes
+        );
+        assert_eq!(
+            app.database().get_original(&id).unwrap().sha256,
+            original.sha256
+        );
     }
 
     #[test]
