@@ -4,6 +4,7 @@ mod backup_settings;
 mod bulk_media;
 mod desktop_style;
 mod event_order;
+mod evidence_studio;
 use desktop_style::apply_desktop_style;
 mod family_tree;
 mod geographic_globe;
@@ -448,6 +449,8 @@ struct KinforgeApp {
     task_edit: Option<(Option<Task>, Task)>,
     claim_edit: Option<(Option<EvidenceClaim>, EvidenceClaim)>,
     claim_filter: String,
+    evidence_compare: bool,
+    evidence_studio: evidence_studio::Studio,
     claim_person_only: bool,
     task_person_only: bool,
 
@@ -531,6 +534,8 @@ impl KinforgeApp {
             task_edit: None,
             claim_edit: None,
             claim_filter: String::new(),
+            evidence_compare: false,
+            evidence_studio: evidence_studio::Studio::default(),
             claim_person_only: false,
             task_person_only: false,
             report_output: String::new(),
@@ -2615,6 +2620,25 @@ impl KinforgeApp {
             });
             let Some(app)=&self.app else{return};
             let claims=match app.list_claims() {Ok(v)=>v,Err(e)=>{ui.colored_label(egui::Color32::RED,e.to_string());return}};
+            ui.horizontal(|ui|{
+                ui.selectable_value(&mut self.evidence_compare,false,"All assertions");
+                tracked_control(ui.selectable_value(&mut self.evidence_compare,true,"Compare evidence"),"Compare evidence");
+            });
+            if self.evidence_compare{
+                if self.claim_person_only&&self.selected_person_id.is_none(){ui.label("Select an individual first.");return;}
+                let person=if self.claim_person_only{self.selected_person_id.as_ref()}else{None};
+                match self.evidence_studio.show(ui,&claims,&self.people,&self.sources,person,&self.claim_filter){
+                    Some(evidence_studio::Action::Review(id)) if self.claim_edit.is_none()=>{
+                        if let Some(c)=claims.iter().find(|c|c.id==id){self.claim_edit=Some((Some(c.clone()),c.clone()));}
+                    }
+                    Some(evidence_studio::Action::Source(id)) if self.source_edit.is_none()=>{
+                        if let Some(s)=self.sources.iter().find(|s|s.id==id){self.source_edit=Some(SourceEdit::new(Some(s.clone())));self.current_tab=Tab::Sources;}
+                    }
+                    Some(evidence_studio::Action::Documents(id))=>{self.media_library.scope(MediaEntityType::Source,id.as_str());self.current_tab=Tab::Media;}
+                    _=>{}
+                }
+                return;
+            }
             let query=self.claim_filter.to_lowercase();
             egui::ScrollArea::vertical().show(ui,|ui|{
                 for c in &claims {
@@ -4458,6 +4482,68 @@ mod full_window_acceptance {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn evidence_comparison_routes_exact_source_and_never_merges_assertions() {
+        let app = Application::open_in_memory().unwrap();
+        let person = app
+            .add_person(Some("Test"), Some("Individual"), Sex::Unknown, None)
+            .unwrap();
+        let a = app
+            .add_source("Test original", None, None, None, None, None)
+            .unwrap();
+        let b = app
+            .add_source("Test duplicate", None, None, None, None, None)
+            .unwrap();
+        let mut first = EvidenceClaim::new(person.id.clone(), a.id.clone());
+        first.field = "Mother".into();
+        first.proposed_value = "Reading A".into();
+        let first = app.create_claim(first).unwrap();
+        let mut second = EvidenceClaim::new(person.id.clone(), b.id.clone());
+        second.field = "Mother".into();
+        second.proposed_value = "Reading B".into();
+        let second = app.create_claim(second).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.refresh_sources();
+        ui.current_tab = Tab::Evidence;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "Compare evidence");
+        assert!(ui.evidence_compare);
+        frame(&ctx, &mut ui, size, vec![]);
+        ACTION_RECTS.with(|r| {
+            assert!(r
+                .borrow()
+                .contains_key(&format!("compare-documents:{}", first.id)));
+            assert!(r
+                .borrow()
+                .contains_key(&format!("compare-documents:{}", second.id)));
+        });
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("compare-documents:{}", second.id),
+        );
+        assert_eq!(ui.current_tab, Tab::Media);
+        assert_eq!(ui.app.as_ref().unwrap().list_claims().unwrap().len(), 2);
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_claims()
+            .unwrap()
+            .contains(&first));
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_claims()
+            .unwrap()
+            .contains(&second));
     }
 
     #[test]
