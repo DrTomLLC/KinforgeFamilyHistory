@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 15;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 16;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -112,6 +112,10 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
         ); CREATE INDEX research_cases_person ON research_cases(person_id);",
         )?;
         tx.execute("INSERT INTO schema_version (version) VALUES (15)", [])?;
+    }
+    if version < 16 {
+        tx.execute_batch("CREATE TABLE jurisdictions (id TEXT PRIMARY KEY, place_id TEXT NOT NULL REFERENCES places(id) ON DELETE RESTRICT, payload TEXT NOT NULL); CREATE INDEX jurisdictions_place ON jurisdictions(place_id);")?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (16)", [])?;
     }
     tx.commit()?;
     Ok(())
@@ -394,7 +398,7 @@ mod safety_tests {
         }
         conn.execute_batch("INSERT INTO people(id) VALUES('p1'),('p2'); INSERT INTO events(id,person_id,event_type,notes) VALUES('e1','p1','Marriage','Original record');").unwrap();
         run_migrations(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 15);
+        assert_eq!(schema_version(&conn).unwrap(), 16);
         let stored: (String, Option<String>) = conn
             .query_row(
                 "SELECT notes,partner_id FROM events WHERE id='e1'",
@@ -418,7 +422,7 @@ mod safety_tests {
             .execute("DELETE FROM people WHERE id='p2'", [])
             .is_err());
         run_migrations(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 15);
+        assert_eq!(schema_version(&conn).unwrap(), 16);
     }
 
     #[test]

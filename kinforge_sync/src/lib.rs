@@ -41,6 +41,8 @@ pub struct ManifestCounts {
     pub claims: usize,
     #[serde(default)]
     pub research_cases: usize,
+    #[serde(default)]
+    pub jurisdictions: usize,
 }
 
 /// Metadata embedded in the same immutable snapshot as the archive.
@@ -135,6 +137,7 @@ fn counts(c: &ArchiveCounts) -> ManifestCounts {
         originals: c.originals,
         claims: c.claims,
         research_cases: c.research_cases,
+        jurisdictions: c.jurisdictions,
     }
 }
 

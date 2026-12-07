@@ -836,6 +836,52 @@ impl Database {
         }
         Ok(payload)
     }
+    pub fn insert_jurisdiction(&self, record: &JurisdictionRecord) -> KinforgeResult<()> {
+        record.validate()?;
+        let payload =
+            serde_json::to_string(record).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        self.conn
+            .execute(
+                "INSERT INTO jurisdictions(id,place_id,payload) VALUES(?1,?2,?3)",
+                params![record.id.as_str(), record.place_id.as_str(), payload],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+    pub fn list_jurisdictions(&self) -> KinforgeResult<Vec<JurisdictionRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id,place_id,payload FROM jurisdictions ORDER BY id")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, place, payload) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if payload.len() > 131072 {
+                return Err(KinforgeError::Storage(
+                    "Oversized jurisdiction record".into(),
+                ));
+            }
+            let r: JurisdictionRecord = serde_json::from_str(&payload)
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if r.id.as_str() != id || r.place_id.as_str() != place {
+                return Err(KinforgeError::Storage(
+                    "Jurisdiction identity mismatch".into(),
+                ));
+            }
+            r.validate()?;
+            out.push(r);
+        }
+        Ok(out)
+    }
     pub fn insert_research_case(&self, case: &ResearchCase) -> KinforgeResult<()> {
         let payload = Self::case_payload(case)?;
         self.conn

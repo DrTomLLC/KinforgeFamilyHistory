@@ -167,3 +167,118 @@ mod tests {
         assert!(parse(&format!("{text}\n{text}")).is_err());
     }
 }
+
+/// Explicit entry into the genealogy database. Historical alternatives are
+/// append-only: correcting a reading adds a new sourced record rather than
+/// erasing an earlier assertion.
+#[derive(Default)]
+pub(super) struct Editor {
+    draft: Option<Draft>,
+    message: Option<String>,
+}
+struct Draft {
+    place: PlaceId,
+    from: String,
+    to: String,
+    category: String,
+    name: String,
+    provenance: String,
+}
+impl Draft {
+    fn record(&self) -> Result<kinforge_core::models::JurisdictionRecord, String> {
+        use kinforge_core::{calendar::CivilDate, models::*};
+        let record = JurisdictionRecord {
+            id: JurisdictionId::new(),
+            place_id: self.place.clone(),
+            from: CivilDate::parse_iso(&self.from).map_err(|e| format!("Start: {e}"))?,
+            to: CivilDate::parse_iso(&self.to).map_err(|e| format!("End: {e}"))?,
+            category: self.category.clone(),
+            name: self.name.clone(),
+            provenance: self.provenance.clone(),
+        };
+        record.validate().map_err(|e| e.to_string())?;
+        Ok(record)
+    }
+}
+impl Editor {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        app: &kinforge_app::Application,
+        place: &Place,
+        saved: &[kinforge_core::models::JurisdictionRecord],
+    ) {
+        ui.collapsing(format!("Saved jurisdiction evidence ({})",saved.len()),|ui|{
+            ui.small("These dated assertions are saved with the library and its JSON archive. Entries are preserved; corrections are additional sourced alternatives, not silent overwrites.");
+            for r in saved{
+                ui.separator();ui.strong(format!("{}: {}",r.category,r.name));
+                ui.label(format!("{} to {} (inclusive)",r.from,r.to));
+                ui.add(egui::Label::new(&r.provenance).wrap());
+                if ui.small_button("Prepare alternative from this record").clicked()&&self.draft.is_none(){
+                    self.draft=Some(Draft{place:place.id.clone(),from:r.from.iso(),to:r.to.iso(),category:r.category.clone(),name:r.name.clone(),provenance:String::new()});self.message=None;
+                }
+            }
+            if ui.add_enabled(self.draft.is_none(),egui::Button::new("Add sourced jurisdiction")).clicked(){
+                self.draft=Some(Draft{place:place.id.clone(),from:String::new(),to:String::new(),category:String::new(),name:String::new(),provenance:String::new()});self.message=None;
+            }
+            if let Some(d)=&mut self.draft{
+                if d.place!=place.id{
+                    ui.label("Draft belongs to a different place. Return to it or discard explicitly.");
+                    if ui.button("Discard draft").clicked(){self.draft=None;}
+                }else{
+                    ui.label("Inclusive start date (YYYY-MM-DD)");ui.text_edit_singleline(&mut d.from);
+                    ui.label("Inclusive end date (YYYY-MM-DD)");ui.text_edit_singleline(&mut d.to);
+                    ui.label("Jurisdiction category");ui.text_edit_singleline(&mut d.category);
+                    ui.label("Historical name");ui.text_edit_singleline(&mut d.name);
+                    ui.label("Source citation, locator and reasoning");ui.text_edit_multiline(&mut d.provenance);
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("Save new jurisdiction evidence").clicked(){
+                            let result=d.record().and_then(|r|{
+                                if saved.iter().any(|old|old.from==r.from&&old.to==r.to&&old.category==r.category&&old.name==r.name&&old.provenance==r.provenance){return Err("Identical jurisdiction evidence already exists".into());}
+                                app.database().insert_jurisdiction(&r).map_err(|e|e.to_string())
+                            });
+                            match result{Ok(())=>{self.message=Some("Saved. Earlier assertions retained.".into());},Err(e)=>self.message=Some(format!("Not saved: {e}"))}
+                        }
+                    });
+                    if self.message.as_deref()==Some("Saved. Earlier assertions retained."){self.draft=None;}
+                    else if ui.button("Discard draft").clicked(){self.draft=None;self.message=None;}
+                }
+            }
+            if let Some(message)=&self.message{ui.add(egui::Label::new(message).wrap());}
+        });
+    }
+}
+pub(super) fn show_event_candidates(
+    ui: &mut egui::Ui,
+    event: &kinforge_core::models::Event,
+    saved: &[kinforge_core::models::JurisdictionRecord],
+) {
+    use kinforge_core::models::DateMatch;
+    let rows: Vec<_> = saved
+        .iter()
+        .filter_map(|r| {
+            if event.place_id.as_ref() != Some(&r.place_id) {
+                return None;
+            }
+            let m = r.date_match(event.date.as_ref());
+            (m != DateMatch::Outside).then_some((r, m))
+        })
+        .collect();
+    ui.push_id(event.id.as_str(),|ui|{
+        ui.collapsing(format!("Event-date jurisdiction candidates ({})",rows.len()),|ui|{
+            ui.small("Recorded date bounds are not proof of a jurisdiction. Conflicting records remain separate; approximate or unknown dates do not exclude candidates.");
+            if rows.is_empty(){ui.label("No saved candidate overlaps the recorded date bounds; jurisdiction unknown.");}
+            for (r,m) in rows{
+                let label=match m{
+                    DateMatch::CoversRecordedBounds=>"Covers recorded date bounds",
+                    DateMatch::OverlapsRecordedBounds=>"Partial/open-ended overlap",
+                    DateMatch::ApproximateAnchor=>"Approximate date; no exclusion",
+                    DateMatch::UnresolvedDate=>"Date unresolved; no exclusion",
+                    DateMatch::Outside=>unreachable!(),
+                };
+                ui.separator();ui.strong(format!("{}: {}",r.category,r.name));ui.label(label);
+                ui.label(format!("{} to {}",r.from,r.to));ui.add(egui::Label::new(&r.provenance).wrap());
+            }
+        });
+    });
+}

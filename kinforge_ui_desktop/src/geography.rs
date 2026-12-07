@@ -24,6 +24,7 @@ pub(crate) struct Geography {
     historical_year: i32,
     rasters: crate::historical_raster::Rasters,
     jurisdictions: crate::historical_jurisdiction::References,
+    jurisdiction_editor: crate::historical_jurisdiction::Editor,
 }
 impl Default for Geography {
     fn default() -> Self {
@@ -50,6 +51,7 @@ impl Default for Geography {
             historical_year: 1837,
             rasters: Default::default(),
             jurisdictions: Default::default(),
+            jurisdiction_editor: Default::default(),
         }
     }
 }
@@ -811,6 +813,17 @@ impl Geography {
                 });
                 if self.selected.as_ref() == Some(&place.id) {
                     self.jurisdictions.show(ui, place, self.historical_year);
+                    let saved = match app.database().list_jurisdictions() {
+                        Ok(records) => records
+                            .into_iter()
+                            .filter(|r| r.place_id == place.id)
+                            .collect::<Vec<_>>(),
+                        Err(e) => {
+                            ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
+                            Vec::new()
+                        }
+                    };
+                    self.jurisdiction_editor.show(ui, app, place, &saved);
                     for e in events
                         .iter()
                         .filter(|e| e.place_id.as_ref() == Some(&place.id))
@@ -838,6 +851,7 @@ impl Geography {
                                 action = Some(Action::Citations(e.id.clone()));
                             }
                         });
+                        crate::historical_jurisdiction::show_event_candidates(ui, e, &saved);
                     }
                 }
             }

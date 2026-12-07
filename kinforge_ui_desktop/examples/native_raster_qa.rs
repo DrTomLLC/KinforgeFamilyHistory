@@ -3,6 +3,7 @@ use eframe::egui;
 use kinforge_core::models::*;
 #[path = "../src/geographic_globe.rs"]
 mod geographic_globe;
+#[allow(dead_code)]
 #[path = "../src/historical_jurisdiction.rs"]
 mod historical_jurisdiction;
 #[allow(dead_code)]

@@ -28,3 +28,6 @@ pub use ids::ClaimId;
 pub mod research;
 pub use ids::ResearchCaseId;
 pub use research::*;
+pub mod jurisdiction;
+pub use ids::JurisdictionId;
+pub use jurisdiction::*;
