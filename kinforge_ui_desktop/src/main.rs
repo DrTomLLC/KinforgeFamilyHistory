@@ -1854,7 +1854,7 @@ impl KinforgeApp {
             .show_inside(root, |ui| {
                 ui.heading("Sources");
                 ui.text_edit_singleline(&mut self.sources_search);
-                if ui.button("Add source").clicked() && self.source_edit.is_none() {
+                if tracked_action(ui, "Add source").clicked() && self.source_edit.is_none() {
                     self.source_edit = Some(SourceEdit::new(None));
                 }
                 let query = self.sources_search.to_lowercase();
@@ -1889,7 +1889,7 @@ impl KinforgeApp {
                     if let Some(value) = value { ui.label(format!("{label}: {value}")); }
                 }
                 if let Some(year) = source.year { ui.label(format!("Year: {year}")); }
-                if ui.button("Edit source").clicked() && self.source_edit.is_none() {
+                if tracked_action(ui, "Edit source").clicked() && self.source_edit.is_none() {
                     self.source_edit = Some(SourceEdit::new(Some(source.clone())));
                 }
                 ui.separator();
@@ -2080,7 +2080,7 @@ impl KinforgeApp {
             ui.horizontal(|ui|{
                 ui.label("Filter by field or proposed value");
                 ui.text_edit_singleline(&mut self.claim_filter);
-                if ui.button("New claim").clicked() && self.claim_edit.is_none() {
+                if tracked_action(ui, "New claim").clicked() && self.claim_edit.is_none() {
                     match (self.people.first(),self.sources.first()) {
                         (Some(p),Some(s))=>{
                             let person=self.selected_person_id.clone().unwrap_or_else(||p.id.clone());
@@ -2109,7 +2109,7 @@ impl KinforgeApp {
                             && other.field.trim().eq_ignore_ascii_case(c.field.trim())
                             && !other.proposed_value.trim().eq_ignore_ascii_case(c.proposed_value.trim()));
                         if conflict {ui.colored_label(egui::Color32::YELLOW,"Competing recorded value — compare sources");}
-                        if ui.button("Review / edit claim").clicked() && self.claim_edit.is_none() {
+                        if tracked_action(ui, "Review / edit claim").clicked() && self.claim_edit.is_none() {
                             self.claim_edit=Some((Some(c.clone()),c.clone()));
                         }
                     });
@@ -2134,8 +2134,8 @@ impl KinforgeApp {
                             for s in &self.sources {ui.selectable_value(&mut draft.source_id,s.id.clone(),&s.title);}
                         });
                     });
-                    ui.label("Field (e.g. Mother, Birth date)");ui.text_edit_singleline(&mut draft.field);
-                    ui.label("Proposed value");ui.text_edit_singleline(&mut draft.proposed_value);
+                    ui.label("Field (e.g. Mother, Birth date)");tracked_control(ui.text_edit_singleline(&mut draft.field), "claim:field");
+                    ui.label("Proposed value");tracked_control(ui.text_edit_singleline(&mut draft.proposed_value), "claim:value");
                     edit_optional(ui,"Page / entry / image locator",&mut draft.locator,false);
                     edit_optional(ui,"Diplomatic transcription",&mut draft.transcription,true);
                     macro_rules! chooser {($id:literal,$label:literal,$field:ident,$($v:expr),+) => {{
@@ -2151,7 +2151,7 @@ impl KinforgeApp {
                     edit_optional(ui,"Reasoning / comparison of evidence",&mut draft.rationale,true);
                 });
                 // Keep commit and cancel controls outside the scrolling form.
-                ui.horizontal(|ui|{save=tracked_action(ui,"Save claim").clicked();cancel=ui.button("Cancel").clicked();});
+                ui.horizontal(|ui|{save=tracked_action(ui,"Save claim").clicked();cancel=tracked_control(ui.button("Cancel"),"claim:cancel").clicked();});
             });
             if save {
                 let result = self.app.as_ref().map(|a| match &original {
@@ -2175,7 +2175,7 @@ impl KinforgeApp {
     fn tab_tasks(&mut self, root: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Research tasks");
-            if ui.button("Add research task").clicked() && self.task_edit.is_none() {
+            if tracked_action(ui, "Add research task").clicked() && self.task_edit.is_none() {
                 let mut task = Task::new("");
                 task.person_id = self.selected_person_id.clone();
                 self.task_edit = Some((None, task));
@@ -2198,7 +2198,8 @@ impl KinforgeApp {
                                     if let Some(notes) = &task.notes {
                                         ui.label(notes);
                                     }
-                                    if ui.button("Edit task").clicked() && self.task_edit.is_none()
+                                    if tracked_action(ui, "Edit task").clicked()
+                                        && self.task_edit.is_none()
                                     {
                                         self.task_edit = Some((Some(task.clone()), task));
                                     }
@@ -2223,11 +2224,14 @@ impl KinforgeApp {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label("Title");
-                    ui.text_edit_singleline(&mut edit.draft.title);
+                    tracked_control(
+                        ui.text_edit_singleline(&mut edit.draft.title),
+                        "source:title",
+                    );
                     edit_optional(ui, "Author", &mut edit.draft.author, false);
                     edit_optional(ui, "Publication", &mut edit.draft.publication, false);
                     ui.label("Year (optional)");
-                    ui.text_edit_singleline(&mut edit.year_text);
+                    tracked_control(ui.text_edit_singleline(&mut edit.year_text), "source:year");
                     edit_optional(ui, "Repository", &mut edit.draft.repository, false);
                     edit_optional(
                         ui,
@@ -2237,7 +2241,7 @@ impl KinforgeApp {
                     );
                     ui.horizontal(|ui| {
                         save = tracked_action(ui, "Save source").clicked();
-                        cancel = ui.button("Cancel").clicked();
+                        cancel = tracked_control(ui.button("Cancel"), "source:cancel").clicked();
                     });
                 });
             if save {
@@ -2531,7 +2535,10 @@ impl KinforgeApp {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label("Description");
-                    ui.text_edit_singleline(&mut draft.description);
+                    tracked_control(
+                        ui.text_edit_singleline(&mut draft.description),
+                        "task:description",
+                    );
                     let person_label = draft
                         .person_id
                         .as_ref()
@@ -2580,7 +2587,7 @@ impl KinforgeApp {
                     edit_optional(ui, "Research notes", &mut draft.notes, true);
                     ui.horizontal(|ui| {
                         save = tracked_action(ui, "Save task").clicked();
-                        cancel = ui.button("Cancel").clicked();
+                        cancel = tracked_control(ui.button("Cancel"), "task:cancel").clicked();
                     });
                 });
             if save {
@@ -3994,5 +4001,170 @@ mod full_window_acceptance {
             restored_app.list_events_for_person(&person.id).unwrap(),
             events
         );
+    }
+
+    #[test]
+    fn full_window_source_task_and_competing_claim_workflows() {
+        let dir = std::env::temp_dir().join(format!("kf-ui-evidence-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let cfg = Config {
+            database_path: dir.join("synthetic.db"),
+            backup_on_open: false,
+            backup_on_close: false,
+            automatic_backup_minutes: 0,
+            ..Default::default()
+        };
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_desktop(cfg.clone()).unwrap();
+        let person = app
+            .add_person(Some("Synthetic"), Some("Subject"), Sex::Unknown, None)
+            .unwrap();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.refresh_sources();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200., 800.);
+        fn enter(
+            ctx: &egui::Context,
+            ui: &mut KinforgeApp,
+            size: egui::Vec2,
+            key: &str,
+            value: &str,
+        ) {
+            click(ctx, ui, size, key);
+            frame(ctx, ui, size, vec![egui::Event::Text(value.into())]);
+        }
+
+        click(&ctx, &mut ui, size, &format!("person:{}", person.id));
+        assert_eq!(ui.selected_person_id, Some(person.id.clone()));
+        click(&ctx, &mut ui, size, "tab:Sources");
+        click(&ctx, &mut ui, size, "Add source");
+        enter(&ctx, &mut ui, size, "source:title", "Invalid year draft");
+        enter(&ctx, &mut ui, size, "source:year", "183x");
+        click(&ctx, &mut ui, size, "Save source");
+        assert!(ui.source_edit.is_some());
+        assert!(ui.app.as_ref().unwrap().list_sources().unwrap().is_empty());
+        assert_eq!(ui.source_edit.as_ref().unwrap().year_text, "183x");
+        click(&ctx, &mut ui, size, "source:cancel");
+        assert!(ui.source_edit.is_none());
+        click(&ctx, &mut ui, size, "Add source");
+        enter(
+            &ctx,
+            &mut ui,
+            size,
+            "source:title",
+            "Synthetic original register",
+        );
+        enter(&ctx, &mut ui, size, "source:year", "1837");
+        click(&ctx, &mut ui, size, "Save source");
+        assert!(ui.source_edit.is_none(), "{}", ui.status_msg);
+        let first = ui.app.as_ref().unwrap().list_sources().unwrap().remove(0);
+        assert_eq!(first.title, "Synthetic original register");
+        assert_eq!(first.year, Some(1837));
+        click(&ctx, &mut ui, size, "Edit source");
+        enter(&ctx, &mut ui, size, "source:title", " discarded");
+        click(&ctx, &mut ui, size, "source:cancel");
+        assert_eq!(
+            ui.app.as_ref().unwrap().get_source(&first.id).unwrap(),
+            first
+        );
+
+        click(&ctx, &mut ui, size, "tab:Tasks");
+        click(&ctx, &mut ui, size, "Add research task");
+        enter(
+            &ctx,
+            &mut ui,
+            size,
+            "task:description",
+            "Compare both register copies",
+        );
+        click(&ctx, &mut ui, size, "Save task");
+        assert!(ui.task_edit.is_none(), "{}", ui.status_msg);
+        let task = ui.app.as_ref().unwrap().list_tasks().unwrap().remove(0);
+        assert_eq!(task.description, "Compare both register copies");
+        assert_eq!(task.person_id, Some(person.id.clone()));
+        click(&ctx, &mut ui, size, "Edit task");
+        enter(&ctx, &mut ui, size, "task:description", " discarded");
+        click(&ctx, &mut ui, size, "task:cancel");
+        assert_eq!(ui.app.as_ref().unwrap().get_task(&task.id).unwrap(), task);
+
+        click(&ctx, &mut ui, size, "tab:Evidence");
+        click(&ctx, &mut ui, size, "New claim");
+        click(&ctx, &mut ui, size, "Save claim");
+        assert!(ui.claim_edit.is_some());
+        assert!(ui.app.as_ref().unwrap().list_claims().unwrap().is_empty());
+        click(&ctx, &mut ui, size, "claim:cancel");
+        click(&ctx, &mut ui, size, "New claim");
+        enter(&ctx, &mut ui, size, "claim:field", "Mother");
+        enter(&ctx, &mut ui, size, "claim:value", "Synthetic reading A");
+        click(&ctx, &mut ui, size, "Save claim");
+        assert!(ui.claim_edit.is_none(), "{}", ui.status_msg);
+        let claim_a = ui.app.as_ref().unwrap().list_claims().unwrap().remove(0);
+        assert_eq!(claim_a.person_id, person.id);
+        assert_eq!(claim_a.source_id, first.id);
+        assert_eq!(claim_a.field, "Mother");
+        assert_eq!(claim_a.proposed_value, "Synthetic reading A");
+        click(&ctx, &mut ui, size, "Review / edit claim");
+        enter(&ctx, &mut ui, size, "claim:value", " discarded");
+        click(&ctx, &mut ui, size, "claim:cancel");
+        assert_eq!(
+            ui.app.as_ref().unwrap().list_claims().unwrap(),
+            vec![claim_a.clone()]
+        );
+
+        click(&ctx, &mut ui, size, "tab:Sources");
+        click(&ctx, &mut ui, size, "Add source");
+        enter(
+            &ctx,
+            &mut ui,
+            size,
+            "source:title",
+            "Synthetic duplicate register",
+        );
+        click(&ctx, &mut ui, size, "Save source");
+        assert!(ui.source_edit.is_none(), "{}", ui.status_msg);
+        let second = ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id != first.id)
+            .unwrap();
+        assert_eq!(ui.selected_source, Some(second.id.clone()));
+        click(&ctx, &mut ui, size, "tab:Evidence");
+        click(&ctx, &mut ui, size, "New claim");
+        enter(&ctx, &mut ui, size, "claim:field", "Mother");
+        enter(&ctx, &mut ui, size, "claim:value", "Synthetic reading B");
+        click(&ctx, &mut ui, size, "Save claim");
+        assert!(ui.claim_edit.is_none(), "{}", ui.status_msg);
+        let claims = ui.app.as_ref().unwrap().list_claims().unwrap();
+        assert_eq!(claims.len(), 2);
+        assert!(claims.contains(&claim_a));
+        let claim_b = claims.iter().find(|c| c.id != claim_a.id).unwrap();
+        assert_eq!(claim_b.source_id, second.id);
+        assert_eq!(claim_b.proposed_value, "Synthetic reading B");
+        assert_eq!(
+            ui.app.as_ref().unwrap().get_person(&person.id).unwrap(),
+            person
+        );
+        drop(ui);
+
+        let reopened = Application::open_desktop(cfg).unwrap();
+        assert_eq!(reopened.get_source(&first.id).unwrap(), first);
+        assert_eq!(reopened.get_source(&second.id).unwrap(), second);
+        assert_eq!(reopened.get_task(&task.id).unwrap(), task);
+        assert_eq!(reopened.get_person(&person.id).unwrap(), person);
+        let persisted = reopened.list_claims().unwrap();
+        assert_eq!(persisted.len(), claims.len());
+        assert!(claims.iter().all(|c| persisted.contains(c)));
     }
 }
