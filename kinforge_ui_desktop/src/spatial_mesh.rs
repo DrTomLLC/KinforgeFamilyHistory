@@ -43,7 +43,7 @@ impl Mesh {
         self.vertices.extend(c);
     }
     pub(super) fn sphere(&mut self, center: V, r: f32, color: V, detail: usize) {
-        let n = detail.clamp(6, 24);
+        let n = detail.clamp(6, 96);
         let rows = n / 2;
         let sample = |row: usize, col: usize| {
             let phi = std::f32::consts::PI * row as f32 / rows as f32;

@@ -3,6 +3,8 @@ use std::collections::HashMap;
 
 pub(crate) struct Geography {
     selected: Option<PlaceId>,
+    globe_view: bool,
+    globe: crate::geographic_globe::Globe,
     focus_only: bool,
     zoom: f32,
     center: egui::Vec2,
@@ -20,6 +22,8 @@ impl Default for Geography {
     fn default() -> Self {
         Self {
             selected: None,
+            globe_view: false,
+            globe: crate::geographic_globe::Globe::default(),
             focus_only: false,
             zoom: 1.0,
             center: egui::Vec2::ZERO,
@@ -202,6 +206,9 @@ pub(crate) enum Action {
 }
 
 impl Geography {
+    pub(crate) fn open_globe(&mut self) {
+        self.globe_view = true;
+    }
     pub(crate) fn configure_references(&mut self, path: std::path::PathBuf) {
         if self.reference_path.as_ref() == Some(&path) {
             return;
@@ -243,6 +250,7 @@ impl Geography {
         if let Some((lat, lon)) = display_coordinates(&self.references, place) {
             self.center = egui::vec2(lon as f32, lat as f32);
             self.zoom = 8.0;
+            self.globe.focus(lat, lon);
         }
     }
     pub(crate) fn show(
@@ -251,7 +259,11 @@ impl Geography {
         app: &Application,
         focal: Option<&PersonId>,
     ) -> Option<Action> {
-        ui.heading("Historical locations");
+        ui.heading("Historical geography");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.globe_view, false, "Map");
+            ui.selectable_value(&mut self.globe_view, true, "3D globe");
+        });
         ui.label("Offline geographic reference · Natural Earth modern generalized coastline. No historical borders or travel routes are inferred.");
         ui.horizontal_wrapped(|ui|{
             if ui.small_button("Reload location references").clicked(){self.reload_references();}
@@ -301,6 +313,27 @@ impl Geography {
             ui.checkbox(&mut self.location_labels, "Location labels");
         });
         if self.period_filter {
+            // Scrub through a period without replacing the original recorded dates.
+            let (min_year, max_year) = events
+                .iter()
+                .filter_map(|event| event.date.as_ref().and_then(EventDate::search_bounds))
+                .fold(
+                    (
+                        self.year_from.min(self.year_to),
+                        self.year_from.max(self.year_to),
+                    ),
+                    |(lo, hi), (a, b)| {
+                        (
+                            lo.min(a.map(|d| d.year()).unwrap_or(lo)),
+                            hi.max(b.map(|d| d.year()).unwrap_or(hi)),
+                        )
+                    },
+                );
+            if min_year < max_year {
+                ui.add(
+                    egui::Slider::new(&mut self.year_to, min_year..=max_year).text("Through year"),
+                );
+            }
             if self.year_from > self.year_to {
                 ui.colored_label(egui::Color32::RED, "Start year must not exceed end year.");
             }
@@ -336,168 +369,193 @@ impl Geography {
             plotted.len(),
             visible.len() - plotted.len()
         ));
-        if self.focus_only {
-            ui.label("Lines show straight connections between chronologically separated recorded events, not documented migration routes.");
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Slider::new(&mut self.zoom, 1.0..=1000.0)
-                    .logarithmic(true)
-                    .text("Map zoom"),
+        if self.globe_view {
+            self.globe.show(
+                ui,
+                crate::geographic_globe::Scene {
+                    locations: &plotted,
+                    counts: &counts,
+                    labels: self.location_labels,
+                    coast: coastlines(),
+                    borders: self.modern_boundaries.then(modern_boundaries),
+                },
+                &mut self.selected,
             );
-            if ui.button("World view").clicked() {
-                self.zoom = 1.0;
-                self.center = egui::Vec2::ZERO;
+        } else {
+            if self.focus_only {
+                ui.label("Lines show straight connections between chronologically separated recorded events, not documented migration routes.");
             }
-            if ui.button("Fit recorded locations").clicked() && !plotted.is_empty() {
-                let (mut min_lat, mut max_lat, mut min_lon, mut max_lon) =
-                    (90_f64, -90_f64, 180_f64, -180_f64);
-                for (_, lat, lon) in &plotted {
-                    min_lat = min_lat.min(*lat);
-                    max_lat = max_lat.max(*lat);
-                    min_lon = min_lon.min(*lon);
-                    max_lon = max_lon.max(*lon);
-                }
-                self.center = egui::vec2(
-                    ((min_lon + max_lon) / 2.) as f32,
-                    ((min_lat + max_lat) / 2.) as f32,
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut self.zoom, 1.0..=1000.0)
+                        .logarithmic(true)
+                        .text("Map zoom"),
                 );
-                self.zoom = ((340.0 / (max_lon - min_lon).max(0.1))
-                    .min(160.0 / (max_lat - min_lat).max(0.1)) as f32)
-                    .clamp(1.0, 1000.0);
-            }
-            if ui.button("Zoom to selected place").clicked() {
-                if let Some((_, lat, lon)) = plotted
-                    .iter()
-                    .find(|(p, _, _)| self.selected.as_ref() == Some(&p.id))
-                {
-                    self.center = egui::vec2(*lon as f32, *lat as f32);
-                    self.zoom = 600.0;
+                if ui.button("World view").clicked() {
+                    self.zoom = 1.0;
+                    self.center = egui::Vec2::ZERO;
                 }
+                if ui.button("Fit recorded locations").clicked() && !plotted.is_empty() {
+                    let (mut min_lat, mut max_lat, mut min_lon, mut max_lon) =
+                        (90_f64, -90_f64, 180_f64, -180_f64);
+                    for (_, lat, lon) in &plotted {
+                        min_lat = min_lat.min(*lat);
+                        max_lat = max_lat.max(*lat);
+                        min_lon = min_lon.min(*lon);
+                        max_lon = max_lon.max(*lon);
+                    }
+                    self.center = egui::vec2(
+                        ((min_lon + max_lon) / 2.) as f32,
+                        ((min_lat + max_lat) / 2.) as f32,
+                    );
+                    self.zoom = ((340.0 / (max_lon - min_lon).max(0.1))
+                        .min(160.0 / (max_lat - min_lat).max(0.1))
+                        as f32)
+                        .clamp(1.0, 1000.0);
+                }
+                if ui.button("Zoom to selected place").clicked() {
+                    if let Some((_, lat, lon)) = plotted
+                        .iter()
+                        .find(|(p, _, _)| self.selected.as_ref() == Some(&p.id))
+                    {
+                        self.center = egui::vec2(*lon as f32, *lat as f32);
+                        self.zoom = 600.0;
+                    }
+                }
+                ui.label("Drag to pan; basemap is generalized, not a street map.");
+            });
+            let width = ui.available_width().max(240.0);
+            let (rect, drag) =
+                ui.allocate_exact_size(egui::vec2(width, 320.0), egui::Sense::drag());
+            let area = rect.shrink2(egui::vec2(28.0, 22.0));
+            if drag.dragged() {
+                let delta = ui.ctx().input(|i| i.pointer.delta());
+                self.center.x = (self.center.x - delta.x / area.width() * 360.0 / self.zoom)
+                    .clamp(-180.0, 180.0);
+                self.center.y = (self.center.y + delta.y / area.height() * 180.0 / self.zoom)
+                    .clamp(-90.0, 90.0);
             }
-            ui.label("Drag to pan; basemap is generalized, not a street map.");
-        });
-        let width = ui.available_width().max(240.0);
-        let (rect, drag) = ui.allocate_exact_size(egui::vec2(width, 320.0), egui::Sense::drag());
-        let area = rect.shrink2(egui::vec2(28.0, 22.0));
-        if drag.dragged() {
-            let delta = ui.ctx().input(|i| i.pointer.delta());
-            self.center.x =
-                (self.center.x - delta.x / area.width() * 360.0 / self.zoom).clamp(-180.0, 180.0);
-            self.center.y =
-                (self.center.y + delta.y / area.height() * 180.0 / self.zoom).clamp(-90.0, 90.0);
-        }
-        let project = |lat: f64, lon: f64| {
-            egui::pos2(
-                area.center().x + (lon as f32 - self.center.x) / 360.0 * area.width() * self.zoom,
-                area.center().y - (lat as f32 - self.center.y) / 180.0 * area.height() * self.zoom,
-            )
-        };
-        let painter = ui.painter_at(area);
-        painter.rect_filled(area, 4.0, ui.visuals().faint_bg_color);
-        let coastline = egui::Stroke::new(1.0_f32, ui.visuals().text_color().gamma_multiply(0.65));
-        draw_lines(
-            &painter,
-            area,
-            if self.zoom >= 3.0 {
-                detailed_coastlines()
-            } else {
-                coastlines()
-            },
-            &project,
-            coastline,
-        );
-        if self.modern_boundaries {
+            let project = |lat: f64, lon: f64| {
+                egui::pos2(
+                    area.center().x
+                        + (lon as f32 - self.center.x) / 360.0 * area.width() * self.zoom,
+                    area.center().y
+                        - (lat as f32 - self.center.y) / 180.0 * area.height() * self.zoom,
+                )
+            };
+            let painter = ui.painter_at(area);
+            painter.rect_filled(area, 4.0, ui.visuals().faint_bg_color);
+            let coastline =
+                egui::Stroke::new(1.0_f32, ui.visuals().text_color().gamma_multiply(0.65));
             draw_lines(
                 &painter,
                 area,
-                modern_boundaries(),
+                if self.zoom >= 3.0 {
+                    detailed_coastlines()
+                } else {
+                    coastlines()
+                },
                 &project,
-                egui::Stroke::new(0.75_f32, egui::Color32::from_rgb(156, 130, 95)),
+                coastline,
             );
-        }
-        let grid = egui::Stroke::new(0.6_f32, ui.visuals().weak_text_color());
-        for lat in (-90..=90).step_by(30) {
-            let a = project(lat as f64, -180.);
-            let b = project(lat as f64, 180.);
-            painter.line_segment([a, b], grid);
-            painter.text(
-                a,
-                egui::Align2::RIGHT_CENTER,
-                format!("{lat}°"),
-                egui::FontId::proportional(10.0),
-                ui.visuals().text_color(),
-            );
-        }
-        for lon in (-180..=180).step_by(60) {
-            let a = project(-90., lon as f64);
-            let b = project(90., lon as f64);
-            painter.line_segment([a, b], grid);
-            painter.text(
-                a,
-                egui::Align2::CENTER_TOP,
-                format!("{lon}°"),
-                egui::FontId::proportional(10.0),
-                ui.visuals().text_color(),
-            );
-        }
-        let positions: HashMap<_, _> = plotted
-            .iter()
-            .map(|(p, lat, lon)| (p.id.clone(), project(*lat, *lon)))
-            .collect();
-        if self.focus_only {
-            for pair in events.windows(2) {
-                if !chronologically_separated(&pair[0], &pair[1]) {
-                    continue;
-                }
-                let a = pair[0].place_id.as_ref().and_then(|id| positions.get(id));
-                let b = pair[1].place_id.as_ref().and_then(|id| positions.get(id));
-                if let (Some(a), Some(b)) = (a, b) {
-                    if (a.x - b.x).abs() < area.width() / 2.0 {
-                        painter.line_segment(
-                            [*a, *b],
-                            egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 155, 210)),
-                        );
+            if self.modern_boundaries {
+                draw_lines(
+                    &painter,
+                    area,
+                    modern_boundaries(),
+                    &project,
+                    egui::Stroke::new(0.75_f32, egui::Color32::from_rgb(156, 130, 95)),
+                );
+            }
+            let grid = egui::Stroke::new(0.6_f32, ui.visuals().weak_text_color());
+            for lat in (-90..=90).step_by(30) {
+                let a = project(lat as f64, -180.);
+                let b = project(lat as f64, 180.);
+                painter.line_segment([a, b], grid);
+                painter.text(
+                    a,
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{lat}°"),
+                    egui::FontId::proportional(10.0),
+                    ui.visuals().text_color(),
+                );
+            }
+            for lon in (-180..=180).step_by(60) {
+                let a = project(-90., lon as f64);
+                let b = project(90., lon as f64);
+                painter.line_segment([a, b], grid);
+                painter.text(
+                    a,
+                    egui::Align2::CENTER_TOP,
+                    format!("{lon}°"),
+                    egui::FontId::proportional(10.0),
+                    ui.visuals().text_color(),
+                );
+            }
+            let positions: HashMap<_, _> = plotted
+                .iter()
+                .map(|(p, lat, lon)| (p.id.clone(), project(*lat, *lon)))
+                .collect();
+            if self.focus_only {
+                for pair in events.windows(2) {
+                    if !chronologically_separated(&pair[0], &pair[1]) {
+                        continue;
+                    }
+                    let a = pair[0].place_id.as_ref().and_then(|id| positions.get(id));
+                    let b = pair[1].place_id.as_ref().and_then(|id| positions.get(id));
+                    if let (Some(a), Some(b)) = (a, b) {
+                        if (a.x - b.x).abs() < area.width() / 2.0 {
+                            painter.line_segment(
+                                [*a, *b],
+                                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 155, 210)),
+                            );
+                        }
                     }
                 }
             }
-        }
-        let mut label_rects: Vec<egui::Rect> = Vec::new();
-        for (place, _, _) in &plotted {
-            let at = positions[&place.id];
-            if !area.contains(at) {
-                continue;
-            }
-            let hit = egui::Rect::from_center_size(at, egui::vec2(20.0, 20.0));
-            let response = ui.interact(hit, ui.id().with(place.id.as_str()), egui::Sense::click());
-            if response.clicked() {
-                self.selected = Some(place.id.clone());
-            }
-            let color = if self.selected.as_ref() == Some(&place.id) {
-                egui::Color32::GOLD
-            } else {
-                egui::Color32::from_rgb(76, 143, 205)
-            };
-            painter.circle_filled(at, 5.0, color);
-            if self.location_labels {
-                let galley = painter.layout_no_wrap(
-                    place.name.clone(),
-                    egui::FontId::proportional(11.0),
-                    ui.visuals().text_color(),
-                );
-                let pos = at + egui::vec2(8.0, -galley.size().y / 2.0);
-                let label = egui::Rect::from_min_size(pos, galley.size()).expand(2.0);
-                if area.contains_rect(label) && !label_rects.iter().any(|r| r.intersects(label)) {
-                    painter.rect_filled(label, 2.0, ui.visuals().panel_fill.gamma_multiply(0.9));
-                    painter.galley(pos, galley, ui.visuals().text_color());
-                    label_rects.push(label);
+            let mut label_rects: Vec<egui::Rect> = Vec::new();
+            for (place, _, _) in &plotted {
+                let at = positions[&place.id];
+                if !area.contains(at) {
+                    continue;
                 }
+                let hit = egui::Rect::from_center_size(at, egui::vec2(20.0, 20.0));
+                let response =
+                    ui.interact(hit, ui.id().with(place.id.as_str()), egui::Sense::click());
+                if response.clicked() {
+                    self.selected = Some(place.id.clone());
+                }
+                let color = if self.selected.as_ref() == Some(&place.id) {
+                    egui::Color32::GOLD
+                } else {
+                    egui::Color32::from_rgb(76, 143, 205)
+                };
+                painter.circle_filled(at, 5.0, color);
+                if self.location_labels {
+                    let galley = painter.layout_no_wrap(
+                        place.name.clone(),
+                        egui::FontId::proportional(11.0),
+                        ui.visuals().text_color(),
+                    );
+                    let pos = at + egui::vec2(8.0, -galley.size().y / 2.0);
+                    let label = egui::Rect::from_min_size(pos, galley.size()).expand(2.0);
+                    if area.contains_rect(label) && !label_rects.iter().any(|r| r.intersects(label))
+                    {
+                        painter.rect_filled(
+                            label,
+                            2.0,
+                            ui.visuals().panel_fill.gamma_multiply(0.9),
+                        );
+                        painter.galley(pos, galley, ui.visuals().text_color());
+                        label_rects.push(label);
+                    }
+                }
+                response.on_hover_text(format!(
+                    "{} — {} event(s)",
+                    place.name,
+                    counts.get(&place.id).copied().unwrap_or(0)
+                ));
             }
-            response.on_hover_text(format!(
-                "{} — {} event(s)",
-                place.name,
-                counts.get(&place.id).copied().unwrap_or(0)
-            ));
         }
         let mut action = None;
         if let Some(place) = self

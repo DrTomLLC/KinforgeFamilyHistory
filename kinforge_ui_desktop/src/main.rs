@@ -6,6 +6,7 @@ mod desktop_style;
 mod event_order;
 use desktop_style::apply_desktop_style;
 mod family_tree;
+mod geographic_globe;
 mod geography;
 mod media_library;
 mod note_preview;
@@ -83,6 +84,7 @@ struct Startup {
     tab: Tab,
     source: Option<SourceId>,
     spatial: bool,
+    globe: bool,
 }
 
 /// Explicit database/view links do not create databases on misspelled paths.
@@ -93,6 +95,7 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
         tab: Tab::People,
         source: None,
         spatial: false,
+        globe: false,
     };
     let mut tab_seen = false;
     let mut args = args.into_iter();
@@ -121,6 +124,10 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
                     }
                     "research" => Tab::Research,
                     "map" => Tab::Geography,
+                    "globe" => {
+                        startup.globe = true;
+                        Tab::Geography
+                    }
                     "sources" => Tab::Sources,
                     "media" => Tab::Media,
                     "places" => Tab::Places,
@@ -571,6 +578,9 @@ impl KinforgeApp {
             self.open_db();
             if let Some(app) = &self.app {
                 self.current_tab = startup.tab;
+                if startup.globe {
+                    self.geography.open_globe();
+                }
                 if startup.spatial {
                     self.family_tree.open_spatial();
                 }
