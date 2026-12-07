@@ -72,6 +72,52 @@ fn groups<'a>(
     });
     result
 }
+/// Counts describe recorded assertions, never independent witnesses or votes.
+struct Alternative<'a> {
+    value: &'a str,
+    sources: BTreeSet<String>,
+    supported: usize,
+    rejected: usize,
+    unresolved: usize,
+}
+fn alternatives<'a>(claims: &[&'a EvidenceClaim]) -> Vec<Alternative<'a>> {
+    let mut variants = BTreeMap::new();
+    for &c in claims {
+        let a = variants
+            .entry(key(&c.proposed_value))
+            .or_insert_with(|| Alternative {
+                value: &c.proposed_value,
+                sources: BTreeSet::new(),
+                supported: 0,
+                rejected: 0,
+                unresolved: 0,
+            });
+        a.sources.insert(c.source_id.to_string());
+        match c.status {
+            ClaimStatus::Supported => a.supported += 1,
+            ClaimStatus::Rejected => a.rejected += 1,
+            ClaimStatus::Unresolved => a.unresolved += 1,
+        }
+    }
+    variants.into_values().collect()
+}
+fn alternative_matrix(ui: &mut egui::Ui, claims: &[&EvidenceClaim]) {
+    egui::CollapsingHeader::new("Recorded alternatives")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.small("Counts are recorded review statuses and distinct source records, not confidence scores or independent witnesses. A source may appear under multiple alternatives.");
+            for a in alternatives(claims) {
+                ui.separator();
+                ui.add(egui::Label::new(egui::RichText::new(a.value).strong()).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{} source record(s)", a.sources.len()));
+                    ui.colored_label(egui::Color32::from_rgb(136, 216, 186), format!("{} supported", a.supported));
+                    ui.colored_label(egui::Color32::from_rgb(236, 155, 144), format!("{} rejected", a.rejected));
+                    ui.colored_label(egui::Color32::from_rgb(242, 195, 115), format!("{} unresolved", a.unresolved));
+                });
+            }
+        });
+}
 #[derive(Default)]
 pub(crate) struct Studio {
     group: Option<GroupKey>,
@@ -316,6 +362,8 @@ impl Studio {
         egui::ScrollArea::vertical()
             .id_salt("compare_evidence")
             .show(ui, |ui| {
+                alternative_matrix(ui, &g.claims);
+                ui.separator();
                 if let Some(i) = selected_right {
                     if ui.available_width() >= 1000. {
                         ui.columns(2, |cols| {
@@ -359,5 +407,38 @@ mod tests {
         assert_eq!(results[0].values, 2);
         assert_eq!(results[0].sources, 1);
         assert_eq!(groups(&all, None, "").len(), 2);
+    }
+
+    #[test]
+    fn alternatives_keep_review_statuses_and_deduplicate_sources_within_each_value() {
+        let p = PersonId::new();
+        let s = SourceId::new();
+        let mut a = EvidenceClaim::new(p.clone(), s.clone());
+        a.proposed_value = "Reading A".into();
+        a.status = ClaimStatus::Supported;
+        let mut b = EvidenceClaim::new(p.clone(), s.clone());
+        b.proposed_value = " reading   a ".into();
+        b.status = ClaimStatus::Rejected;
+        let mut c = EvidenceClaim::new(p.clone(), SourceId::new());
+        c.proposed_value = "Reading A".into();
+        c.status = ClaimStatus::Unresolved;
+        let mut d = EvidenceClaim::new(p, s);
+        d.proposed_value = "Reading B".into();
+        d.status = ClaimStatus::Unresolved;
+        let variants = alternatives(&[&a, &b, &c, &d]);
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0].sources.len(), 2);
+        assert_eq!(
+            (
+                variants[0].supported,
+                variants[0].rejected,
+                variants[0].unresolved
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(variants[1].sources.len(), 1);
+        assert_eq!(variants[1].unresolved, 1);
+        assert_eq!(a.proposed_value, "Reading A");
+        assert_eq!(b.proposed_value, " reading   a ");
     }
 }
