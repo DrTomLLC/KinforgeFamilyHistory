@@ -221,12 +221,7 @@ impl Scan {
         }
         Ok(selected)
     }
-    pub fn import_entry(
-        &self,
-        app: &Application,
-        index: usize,
-        link: Option<(MediaEntityType, String)>,
-    ) -> KinforgeResult<Option<Media>> {
+    fn checked_path(&self, index: usize) -> KinforgeResult<PathBuf> {
         let e = self
             .entries
             .get(index)
@@ -254,6 +249,27 @@ impl Scan {
         if !meta.is_file() || meta.len() != e.size || !supported(&checked) {
             return Err(invalid("Reviewed file size or type changed; scan again"));
         }
+        Ok(checked)
+    }
+
+    /// Read a reviewed document for inspection without writing to the library.
+    pub fn preview_entry(&self, index: usize) -> KinforgeResult<Vec<u8>> {
+        let path = self.checked_path(index)?;
+        let original = ManagedOriginal::read_file(MediaId::new(), &path)?;
+        if original.sha256 != self.entries[index].hash {
+            return Err(invalid("Reviewed bytes changed; scan again"));
+        }
+        Ok(original.bytes)
+    }
+
+    pub fn import_entry(
+        &self,
+        app: &Application,
+        index: usize,
+        link: Option<(MediaEntityType, String)>,
+    ) -> KinforgeResult<Option<Media>> {
+        let checked = self.checked_path(index)?;
+        let e = &self.entries[index];
         let title = e
             .path
             .file_name()

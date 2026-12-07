@@ -2,9 +2,57 @@ use super::*;
 use kinforge_app::archive_review::{scan_folder, Scan, MAX_BATCH_BYTES, MAX_BATCH_FILES};
 use std::{path::PathBuf, thread::JoinHandle};
 
+enum ReviewPreview {
+    Image(egui::TextureHandle),
+    Text(String),
+}
+fn matching_entries(scan: &Scan, query: &str, available_only: bool) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    scan.entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            (!available_only || entry.result.is_empty())
+                && (query.is_empty()
+                    || entry
+                        .path
+                        .strip_prefix(&scan.root)
+                        .unwrap_or(&entry.path)
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+fn local_catalogs(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut result: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .take(512)
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_file() && !kind.is_symlink())
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".kf-review.json")
+        })
+        .map(|entry| entry.path())
+        .collect();
+    result.sort();
+    result
+}
 #[derive(Default)]
 pub(super) struct Bulk {
     folder: String,
+    pub(super) review_directory: Option<PathBuf>,
+    catalogs: Vec<PathBuf>,
+    query: String,
+    available_only: bool,
+    preview: Option<(PathBuf, Result<ReviewPreview, String>)>,
     manifest: String,
     open: bool,
     target: Option<(MediaEntityType, String)>,
@@ -23,6 +71,13 @@ impl Bulk {
             self.target = target;
             self.scan = None;
             self.error.clear();
+            self.preview = None;
+            self.query.clear();
+            self.catalogs = self
+                .review_directory
+                .as_deref()
+                .map(local_catalogs)
+                .unwrap_or_default();
         }
         self.open = true;
     }
@@ -72,15 +127,31 @@ impl Bulk {
             return;
         }
         let mut open = true;
+        let mut request_preview = None;
         egui::Window::new("Reviewed folder import").open(&mut open).default_width(850.0).default_height(620.0).resizable(true).show(ctx,|ui|{
             ui.label("Scan without changing the database. Review files before preserving them. Existing byte-identical originals are not imported again.");
             ui.label(if let Some(target)=&self.target{format!("Explicit association: {}",super::media_library::label(app,target))}else{"No source association; originals will be unlinked until reviewed.".into()});
             let busy=self.worker.is_some()||!self.queue.is_empty();
             ui.add_enabled_ui(!busy,|ui|{
+                if !self.catalogs.is_empty(){
+                    ui.horizontal_wrapped(|ui|{
+                        ui.strong("Saved archival catalogs");
+                        for path in &self.catalogs{
+                            if ui.button(path.file_stem().unwrap_or_default().to_string_lossy()).clicked(){
+                                match Scan::load(path){
+                                    Ok(review)=>{self.folder=review.root.display().to_string();self.manifest=path.display().to_string();self.scan=Some(review);self.error.clear();self.preview=None;}
+                                    Err(e)=>self.error=e.to_string(),
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            ui.add_enabled_ui(!busy,|ui|{
                 ui.horizontal(|ui|{
                     ui.add(egui::TextEdit::singleline(&mut self.folder).hint_text("Full folder path").desired_width(500.0));
                     if ui.button("Scan folder").clicked(){
-                        self.scan=None;self.error.clear();
+                        self.scan=None;self.preview=None;self.error.clear();
                         let path=PathBuf::from(self.folder.trim());
                         if !path.is_absolute(){self.error="Choose an absolute folder path.".into();}
                         else{match app.list_original_info(){
@@ -96,7 +167,7 @@ impl Bulk {
                     if ui.button("Load review").clicked(){
                         let path=PathBuf::from(self.manifest.trim());
                         match Scan::load(&path){
-                            Ok(review)=>{self.folder=review.root.display().to_string();self.scan=Some(review);self.error.clear();}
+                            Ok(review)=>{self.folder=review.root.display().to_string();self.scan=Some(review);self.preview=None;self.error.clear();}
                             Err(e)=>self.error=e.to_string(),
                         }
                     }
@@ -123,12 +194,19 @@ impl Bulk {
                 ui.label(format!("{} reviewed files | {} unsupported, oversized or linked entries skipped | {} read errors",scan.entries.len(),scan.skipped,scan.warnings.len()));
                 if scan.limited{ui.label("Scan limit reached (10,000 entries or 2 GiB). Choose a smaller folder to review the rest.");}
                 ui.collapsing("Scan errors",|ui|{for warning in &scan.warnings{ui.label(warning);}});
+                ui.horizontal_wrapped(|ui|{
+                    ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search filenames and archival folders").desired_width(320.0));
+                    ui.checkbox(&mut self.available_only,"Import candidates only");
+                });
+                let matching=matching_entries(scan,&self.query,self.available_only);
+                ui.label(format!("{} matching documents",matching.len()));
                 ui.add_enabled_ui(!busy,|ui|{
                     ui.horizontal(|ui|{
                         if ui.button("Select next bounded batch").clicked(){
                             let mut count=0;let mut size=0;
-                            for e in &mut scan.entries{
-                                e.selected=false;
+                                                        for e in &mut scan.entries{e.selected=false;}
+                            for &i in &matching{
+                                let e=&mut scan.entries[i];
                                 if e.result.is_empty()&&count<MAX_BATCH_FILES&&size+e.size<=MAX_BATCH_BYTES{e.selected=true;count+=1;size+=e.size;}
                             }
                         }
@@ -142,17 +220,68 @@ impl Bulk {
                         self.queue=scan.entries.iter().enumerate().filter(|(_,e)|e.selected&&e.result.is_empty()).map(|(i,_)|i).rev().collect();
                     }
                 });
-                egui::ScrollArea::vertical().max_height(360.0).show_rows(ui,34.0,scan.entries.len(),|ui,range|{
-                    for i in range{let e=&mut scan.entries[i];ui.horizontal(|ui|{
-                        ui.add_enabled(!busy&&e.result.is_empty(),egui::Checkbox::without_text(&mut e.selected));
-                        ui.label(e.path.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(e.path.display().to_string());
-                        ui.label(format!("{:.1} KiB",e.size as f64/1024.0));
-                        ui.label(&e.result).on_hover_text(&e.hash);
-                    });}
+                egui::ScrollArea::vertical().max_height(320.0).show_rows(ui,34.0,matching.len(),|ui,range|{
+                    for row in range{
+                        let i=matching[row];let e=&mut scan.entries[i];
+                        ui.horizontal(|ui|{
+                            ui.add_enabled(!busy&&e.result.is_empty(),egui::Checkbox::without_text(&mut e.selected));
+                            if ui.small_button("Inspect").clicked(){request_preview=Some(i);}
+                            ui.label(format!("{:.1} KiB",e.size as f64/1024.0));
+                            if !e.result.is_empty(){ui.label(&e.result).on_hover_text(&e.hash);}
+                            ui.add(egui::Label::new(e.path.strip_prefix(&scan.root).unwrap_or(&e.path).to_string_lossy()).truncate()).on_hover_text(e.path.display().to_string());
+                        });
+                    }
                 });
             }
         });
+        if let Some(index) = request_preview {
+            if let Some(scan) = &self.scan {
+                let path = scan.entries[index].path.clone();
+                let result=scan.preview_entry(index).map_err(|e|e.to_string()).and_then(|bytes|{
+                    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"\xff\xd8\xff"){
+                        let decoded=super::media_library::decode_managed_image(&bytes)?;
+                        Ok(ReviewPreview::Image(ctx.load_texture("archive-review-original",decoded,egui::TextureOptions::LINEAR)))
+                    }else if let Some(text)=super::media_library::text_preview(&bytes){
+                        Ok(ReviewPreview::Text(text))
+                    }else{
+                        Ok(ReviewPreview::Text(format!("Verified original ({} bytes). This format requires preservation and the managed document viewer or external extraction for rendering.",bytes.len())))
+                    }
+                });
+                self.preview = Some((path, result));
+            }
+        }
+        if let Some((path, result)) = &self.preview {
+            let mut visible = true;
+            egui::Window::new("Archival original - read only")
+                .open(&mut visible)
+                .default_width(700.0)
+                .default_height(600.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.label(path.display().to_string());
+                    egui::ScrollArea::both().show(ui, |ui| match result {
+                        Ok(ReviewPreview::Image(texture)) => {
+                            ui.add(
+                                egui::Image::new(texture)
+                                    .max_width(ui.available_width().max(100.0)),
+                            );
+                        }
+                        Ok(ReviewPreview::Text(text)) => {
+                            ui.label(text);
+                        }
+                        Err(error) => {
+                            ui.colored_label(egui::Color32::RED, error);
+                        }
+                    });
+                });
+            if !visible {
+                self.preview = None;
+            }
+        }
         self.open = open || !self.queue.is_empty();
+        if !self.open {
+            self.preview = None;
+        }
     }
 }
 #[cfg(test)]
@@ -186,6 +315,16 @@ mod tests {
         let source = app
             .add_source("Register", None, None, None, None, None)
             .unwrap();
+        assert_eq!(matching_entries(&scan, "nested", false).len(), 1);
+        assert_eq!(matching_entries(&scan, " B.TXT ", false).len(), 1);
+        assert_eq!(matching_entries(&scan, "", true).len(), 2);
+        let b_index = scan
+            .entries
+            .iter()
+            .position(|e| e.path.ends_with("b.txt"))
+            .unwrap();
+        assert_eq!(scan.preview_entry(b_index).unwrap(), b"original B");
+        assert!(app.list_original_info().unwrap().is_empty());
         let a = scan
             .entries
             .iter()
@@ -221,6 +360,7 @@ mod tests {
             )
             .is_err());
         std::fs::write(&b.path, b"changed B").unwrap();
+        assert!(scan.preview_entry(b_index).is_err());
         assert!(app
             .preserve_reviewed_media(
                 Media::new("Changed", MediaType::Document),

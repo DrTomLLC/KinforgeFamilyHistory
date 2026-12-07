@@ -834,9 +834,14 @@ impl KinforgeApp {
             Tab::Research => self.tab_research_dashboard(root),
             Tab::Geography => self.tab_geography(root),
             Tab::Sources => self.tab_sources(root),
-            Tab::Media => self
-                .media_library
-                .show(root, self.app.as_ref(), &mut self.status_msg),
+            Tab::Media => {
+                if let Some(parent) = std::path::Path::new(&self.db_path_str).parent() {
+                    self.media_library
+                        .review_directory(parent.join("archive-review"));
+                }
+                self.media_library
+                    .show(root, self.app.as_ref(), &mut self.status_msg);
+            }
             Tab::Places => self.tab_places(root),
             Tab::Tasks => self.tab_tasks(root),
             Tab::Evidence => self.tab_evidence(root),

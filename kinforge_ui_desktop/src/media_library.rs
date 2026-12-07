@@ -120,7 +120,7 @@ enum ResearchSection {
     Claim(EvidenceClaim),
 }
 
-fn text_preview(bytes: &[u8]) -> Option<String> {
+pub(super) fn text_preview(bytes: &[u8]) -> Option<String> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let n = bytes.len().min(65536);
     let text = match std::str::from_utf8(&bytes[..n]) {
@@ -303,6 +303,9 @@ impl Library {
                 ))]
             });
         }
+    }
+    pub(super) fn review_directory(&mut self, directory: PathBuf) {
+        self.bulk.review_directory = Some(directory);
     }
     pub(super) fn scope(&mut self, kind: MediaEntityType, id: String) {
         self.filter = Some((kind, id));

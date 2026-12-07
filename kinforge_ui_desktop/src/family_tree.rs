@@ -514,10 +514,17 @@ impl Tree {
                         } else {
                             relationship_color(&r.rel_type)
                         };
-                        painter.line_segment(
-                            [a.center(), b.center()],
-                            egui::Stroke::new(1.5_f32, color),
-                        );
+                        painter.add(egui::Shape::line(
+                            connector_points(*a, *b),
+                            egui::Stroke::new(
+                                if highlight.contains(&r.id) {
+                                    2.8_f32
+                                } else {
+                                    1.6_f32
+                                },
+                                color,
+                            ),
+                        ));
                     }
                 }
                 for row in &g.levels {
@@ -528,7 +535,9 @@ impl Tree {
                             ui.put(
                                 rect,
                                 egui::Button::new(
-                                    egui::RichText::new(name(id)).size(14.0 * self.zoom),
+                                    egui::RichText::new(name(id))
+                                        .size(14.0 * self.zoom)
+                                        .strong(),
                                 )
                                 .selected(focused)
                                 .wrap(),
@@ -565,6 +574,30 @@ impl Tree {
             });
         action
     }
+}
+
+/// Attach connectors to card edges rather than drawing through the labels.
+/// Route between rows with a shared horizontal segment; same-row connections
+/// use the nearest side edges. This changes presentation, not relationship data.
+fn connector_points(a: egui::Rect, b: egui::Rect) -> Vec<egui::Pos2> {
+    if (a.center().y - b.center().y).abs() < 1.0 {
+        if a.center().x <= b.center().x {
+            return vec![a.right_center(), b.left_center()];
+        }
+        return vec![a.left_center(), b.right_center()];
+    }
+    let (start, end) = if a.center().y < b.center().y {
+        (a.center_bottom(), b.center_top())
+    } else {
+        (a.center_top(), b.center_bottom())
+    };
+    let middle = (start.y + end.y) / 2.0;
+    vec![
+        start,
+        egui::pos2(start.x, middle),
+        egui::pos2(end.x, middle),
+        end,
+    ]
 }
 
 fn print_tiles(width: usize, height: usize) -> Vec<(usize, usize, usize, usize)> {
@@ -715,6 +748,24 @@ mod tests {
     use super::*;
     fn rel(kind: RelationshipType, a: &Person, b: &Person) -> Relationship {
         Relationship::new(kind, a.id.clone(), b.id.clone())
+    }
+    #[test]
+    fn chart_connectors_attach_to_edges_and_avoid_card_interiors() {
+        let a = egui::Rect::from_min_size(egui::pos2(10., 10.), egui::vec2(200., 64.));
+        let b = egui::Rect::from_min_size(egui::pos2(250., 120.), egui::vec2(200., 64.));
+        let route = connector_points(a, b);
+        assert_eq!(route[0], a.center_bottom());
+        assert_eq!(*route.last().unwrap(), b.center_top());
+        assert_eq!(route[1].y, route[2].y);
+        let c = b.translate(egui::vec2(0., -110.));
+        assert_eq!(
+            connector_points(a, c),
+            vec![a.right_center(), c.left_center()]
+        );
+        assert_eq!(
+            connector_points(c, a),
+            vec![c.left_center(), a.right_center()]
+        );
     }
     #[test]
     fn print_tiles_cover_the_full_chart_and_keep_every_card_whole_on_a_sheet() {
