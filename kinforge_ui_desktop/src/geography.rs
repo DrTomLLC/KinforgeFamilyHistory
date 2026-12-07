@@ -314,7 +314,7 @@ impl Geography {
             });
             ui.label("Period filtering uses recorded date bounds, not fabricated exact dates.");
         }
-        profile::sort_events(&mut events);
+        crate::event_order::sort_events(&mut events);
         let mut counts = HashMap::<PlaceId, usize>::new();
         for event in &events {
             if let Some(id) = &event.place_id {

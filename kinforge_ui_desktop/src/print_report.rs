@@ -85,7 +85,7 @@ pub(crate) fn family(
             table(&mut out,&["Name","Type"],&rows);
             out.push_str("<h3>Life timeline and citations</h3>");
             let mut events=db.list_events_for_person(&p.id)?;
-            profile::sort_events(&mut events);
+            crate::event_order::sort_events(&mut events);
             let mut rows=Vec::new();
             for e in events{
                 let mut citations=Vec::new();

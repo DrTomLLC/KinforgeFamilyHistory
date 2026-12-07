@@ -424,6 +424,10 @@ pub(crate) enum Action {
     Profile(PersonId),
 }
 impl Tree {
+    pub(crate) fn open_spatial(&mut self) {
+        self.show_spatial = true;
+        self.show_pedigree = false;
+    }
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -454,9 +458,11 @@ impl Tree {
             if self.direction != Direction::Family {
                 ui.add(egui::Slider::new(&mut self.depth, 1..=8).text("Generations"));
             }
-            ui.add(egui::Slider::new(&mut self.zoom, 0.6..=1.6).text("Zoom"));
-            if ui.button("Reset zoom").clicked() {
-                self.zoom = 1.0;
+            if !self.show_spatial {
+                ui.add(egui::Slider::new(&mut self.zoom, 0.6..=1.6).text("Zoom"));
+                if ui.button("Reset zoom").clicked() {
+                    self.zoom = 1.0;
+                }
             }
             if ui.button("Recenter").clicked() {
                 center_chart = true;
@@ -482,7 +488,7 @@ impl Tree {
                 self.direction = Direction::Ancestors;
             }
             if ui
-                .selectable_label(self.show_spatial, "3D spatial graph")
+                .selectable_label(self.show_spatial, "3D family space")
                 .clicked()
             {
                 self.show_spatial = true;

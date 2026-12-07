@@ -2,6 +2,9 @@
 
 mod backup_settings;
 mod bulk_media;
+mod desktop_style;
+mod event_order;
+use desktop_style::apply_desktop_style;
 mod family_tree;
 mod geography;
 mod media_library;
@@ -55,39 +58,6 @@ fn main() -> eframe::Result {
     )
 }
 
-fn apply_desktop_style(ctx: &egui::Context) {
-    let mut style = (*ctx.global_style()).clone();
-    style.visuals = egui::Visuals::dark();
-    let v = &mut style.visuals;
-    v.panel_fill = egui::Color32::from_rgb(23, 29, 37);
-    v.window_fill = egui::Color32::from_rgb(30, 38, 48);
-    v.extreme_bg_color = egui::Color32::from_rgb(15, 20, 27);
-    v.faint_bg_color = egui::Color32::from_rgb(35, 44, 55);
-    v.widgets.inactive.bg_fill = egui::Color32::from_rgb(39, 49, 61);
-    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 65, 81);
-    v.widgets.active.bg_fill = egui::Color32::from_rgb(53, 94, 108);
-    v.selection.bg_fill = egui::Color32::from_rgb(34, 94, 112);
-    v.selection.stroke.color = egui::Color32::WHITE;
-    v.hyperlink_color = egui::Color32::from_rgb(113, 198, 220);
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(11.0, 6.0);
-    v.widgets.inactive.corner_radius = egui::CornerRadius::same(5);
-    v.widgets.hovered.corner_radius = egui::CornerRadius::same(5);
-    v.widgets.active.corner_radius = egui::CornerRadius::same(5);
-    style.spacing.interact_size.y = 24.0;
-    for (kind, size) in [
-        (egui::TextStyle::Heading, 24.0),
-        (egui::TextStyle::Body, 14.0),
-        (egui::TextStyle::Button, 14.0),
-        (egui::TextStyle::Small, 12.0),
-    ] {
-        style
-            .text_styles
-            .insert(kind, egui::FontId::proportional(size));
-    }
-    ctx.set_global_style(style);
-}
-
 // ── Tabs ───────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -112,6 +82,7 @@ struct Startup {
     config: Option<PathBuf>,
     tab: Tab,
     source: Option<SourceId>,
+    spatial: bool,
 }
 
 /// Explicit database/view links do not create databases on misspelled paths.
@@ -121,6 +92,7 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
         config: None,
         tab: Tab::People,
         source: None,
+        spatial: false,
     };
     let mut tab_seen = false;
     let mut args = args.into_iter();
@@ -143,6 +115,10 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
                 startup.tab = match name.as_str() {
                     "people" => Tab::People,
                     "tree" => Tab::FamilyTree,
+                    "spatial" => {
+                        startup.spatial = true;
+                        Tab::FamilyTree
+                    }
                     "research" => Tab::Research,
                     "map" => Tab::Geography,
                     "sources" => Tab::Sources,
@@ -595,6 +571,9 @@ impl KinforgeApp {
             self.open_db();
             if let Some(app) = &self.app {
                 self.current_tab = startup.tab;
+                if startup.spatial {
+                    self.family_tree.open_spatial();
+                }
                 if let Some(id) = startup.source {
                     match app.get_source(&id) {
                         Ok(_) => self.selected_source = Some(id),
@@ -675,7 +654,7 @@ impl KinforgeApp {
             self.person_relationships.clear();
             match app.list_events_for_person(pid) {
                 Ok(mut records) => {
-                    profile::sort_events(&mut records);
+                    crate::event_order::sort_events(&mut records);
                     self.person_events = records;
                 }
                 Err(e) => self.status_msg = format!("Cannot read events: {e}"),

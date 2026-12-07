@@ -22,7 +22,7 @@ impl Default for Spatial {
             pitch: -0.23,
             pan: egui::Vec2::ZERO,
             zoom: 1.0,
-            solid_mesh: false,
+            solid_mesh: true,
             mesh_status: Arc::new(AtomicU8::new(0)),
         }
     }
@@ -118,6 +118,35 @@ fn project(
     )
 }
 
+/// Intersect the same camera-space sphere used by the native mesh renderer.
+/// The ray is parameterized by positive camera depth, not normalized length.
+fn sphere_hit(
+    pointer: egui::Pos2,
+    area: egui::Rect,
+    scale: f32,
+    camera: f32,
+    pan: egui::Vec2,
+    center: [f32; 3],
+    radius: f32,
+) -> Option<f32> {
+    if !area.contains(pointer) || scale <= 0. || camera <= 0. || radius <= 0. {
+        return None;
+    }
+    let delta = pointer - area.center() - pan;
+    let d = [delta.x / (scale * camera), -delta.y / (scale * camera), -1.];
+    let o = [-center[0], -center[1], camera - center[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    let a = dot(d, d);
+    let b = dot(o, d);
+    let c = dot(o, o) - radius * radius;
+    let discriminant = b * b - a * c;
+    if discriminant < 0. {
+        return None;
+    }
+    let t = (-b - discriminant.sqrt()) / a;
+    (t.is_finite() && t >= camera * 0.15 && t <= camera * 2.5).then_some(t)
+}
+
 impl Spatial {
     pub(super) fn reset(&mut self) {
         self.yaw = 0.35;
@@ -160,7 +189,7 @@ impl Spatial {
             if ui
                 .add_enabled(
                     available,
-                    egui::Checkbox::new(&mut self.solid_mesh, "Native solid 3D (preview)"),
+                    egui::Checkbox::new(&mut self.solid_mesh, "Solid 3D (preview)"),
                 )
                 .changed()
             {
@@ -205,14 +234,35 @@ impl Spatial {
             .values()
             .map(|p| (p.x * p.x + p.y * p.y + p.z * p.z).sqrt())
             .fold(1.0_f32, f32::max);
-        let scale = area.width().min(area.height()) * 0.36 / extent * self.zoom;
         let camera = extent * 2.8;
+        // Fit the actual perspective-space bounds in both dimensions instead
+        // of treating a wide family as if it were a square graph.
+        let mut min_x = 0.0_f32;
+        let mut max_x = 0.0_f32;
+        let mut min_y = 0.0_f32;
+        let mut max_y = 0.0_f32;
+        for p in points.values() {
+            let r = rotate(*p, self.yaw, self.pitch);
+            let m = camera / (camera - r.z).max(camera * 0.25);
+            min_x = min_x.min(r.x * m);
+            max_x = max_x.max(r.x * m);
+            min_y = min_y.min(r.y * m);
+            max_y = max_y.max(r.y * m);
+        }
+        let half_x = ((max_x - min_x) * 0.5).max(0.65);
+        let half_y = ((max_y - min_y) * 0.5).max(0.65);
+        let scale = (area.width() * 0.40 / half_x)
+            .min(area.height() * 0.32 / half_y)
+            .min(area.width().min(area.height()) * 0.25)
+            * self.zoom;
+        let pan = self.pan - egui::vec2((min_x + max_x) * 0.5, -(min_y + max_y) * 0.5) * scale;
+        let base_radius = (area.width().min(area.height()) * 0.024).clamp(10., 19.);
         let mut rotated = HashMap::new();
         let mut projected = HashMap::new();
         let mut order = Vec::new();
         for (id, p) in points {
             let p = rotate(p, self.yaw, self.pitch);
-            let (position, magnification) = project(p, area, scale, camera, self.pan);
+            let (position, magnification) = project(p, area, scale, camera, pan);
             rotated.insert(id.clone(), [p.x, p.y, p.z]);
             projected.insert(id.clone(), (position, magnification));
             order.push((id, p.z));
@@ -223,6 +273,43 @@ impl Spatial {
         });
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 8.0, egui::Color32::from_rgb(18, 31, 43));
+        // A subtle camera-aligned spatial reference grid is drawn behind meshes.
+        // It is a coordinate aid, not historical geography or additional family data.
+        let grid_color = egui::Color32::from_rgb(29, 45, 59);
+        for index in -6..=6 {
+            let k = index as f32 * extent / 6.;
+            let points = [
+                (
+                    Point {
+                        x: k,
+                        y: -extent * 0.65,
+                        z: -extent,
+                    },
+                    Point {
+                        x: k,
+                        y: -extent * 0.65,
+                        z: extent,
+                    },
+                ),
+                (
+                    Point {
+                        x: -extent,
+                        y: -extent * 0.65,
+                        z: k,
+                    },
+                    Point {
+                        x: extent,
+                        y: -extent * 0.65,
+                        z: k,
+                    },
+                ),
+            ];
+            for (a, b) in points {
+                let a = project(rotate(a, self.yaw, self.pitch), area, scale, camera, pan).0;
+                let b = project(rotate(b, self.yaw, self.pitch), area, scale, camera, pan).0;
+                painter.line_segment([a, b], egui::Stroke::new(1_f32, grid_color));
+            }
+        }
         let mut mesh = spatial_mesh::Mesh::default();
         let rgb = |c: egui::Color32| {
             [
@@ -277,7 +364,7 @@ impl Spatial {
             };
             for (id, _) in &order {
                 let (_, m) = projected[id];
-                let radius = (10. * m * self.zoom.sqrt()).clamp(5., 24.);
+                let radius = (base_radius * m * self.zoom.sqrt()).clamp(7., 30.);
                 let color = if id == focal {
                     [0.95, 0.68, 0.27]
                 } else {
@@ -290,7 +377,7 @@ impl Spatial {
                 spatial_mesh::Camera {
                     scale,
                     distance: camera,
-                    pan: self.pan,
+                    pan,
                     size: area.size(),
                 },
                 area,
@@ -307,7 +394,7 @@ impl Spatial {
             .iter()
             .map(|(id, _)| {
                 let (at, m) = projected[id];
-                let radius = (10. * m * self.zoom.sqrt()).clamp(5., 24.);
+                let radius = (base_radius * m * self.zoom.sqrt()).clamp(7., 30.);
                 (
                     id.clone(),
                     egui::Rect::from_center_size(at, egui::Vec2::splat(2. * radius)),
@@ -339,6 +426,22 @@ impl Spatial {
             }
         }
         let hit_sphere = |p: egui::Pos2| {
+            if solid {
+                return order
+                    .iter()
+                    .filter_map(|(id, _)| {
+                        let (_, m) = projected[id];
+                        let radius = (base_radius * m * self.zoom.sqrt()).clamp(7., 30.)
+                            / (scale * m).max(0.001);
+                        sphere_hit(p, area, scale, camera, pan, rotated[id], radius)
+                            .map(|distance| (id, distance))
+                    })
+                    .min_by(|a, b| {
+                        a.1.total_cmp(&b.1)
+                            .then_with(|| a.0.as_str().cmp(&b.0.as_str()))
+                    })
+                    .map(|(id, _)| id.clone());
+            }
             sphere_rects
                 .iter()
                 .rev()
@@ -367,14 +470,27 @@ impl Spatial {
                 .unwrap_or("Missing record");
             let text = painter.layout(
                 name.to_owned(),
-                egui::FontId::proportional((13. * m).clamp(11., 16.)),
+                egui::FontId::proportional((15. * m).clamp(12., 18.)),
                 egui::Color32::WHITE,
                 178.,
             );
-            let size = text.size() + egui::vec2(12., 8.);
+            let size = text.size() + egui::vec2(14., 10.);
             let Some(label) = place_label(*rect, size, area, &labels, &sphere_rects) else {
                 continue;
             };
+            let anchor = label.center();
+            let toward = anchor - rect.center();
+            if toward.length() > 0.01 {
+                let start = rect.center() + toward.normalized() * rect.width() * 0.5;
+                let end = egui::pos2(
+                    start.x.clamp(label.left(), label.right()),
+                    start.y.clamp(label.top(), label.bottom()),
+                );
+                painter.line_segment(
+                    [start, end],
+                    egui::Stroke::new(1_f32, egui::Color32::from_rgb(105, 140, 159)),
+                );
+            }
             labels.push(label);
             label_hits.push((id.clone(), label));
             let focused = id == focal;
@@ -491,6 +607,33 @@ fn order_visible(g: &Graph, m: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_ray_picks_actual_front_surface_and_respects_pan() {
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
+        let pan = egui::vec2(35., -20.);
+        let pointer = area.center() + pan;
+        let near = sphere_hit(pointer, area, 100., 8., pan, [0., 0., 2.], 0.6).unwrap();
+        let far = sphere_hit(pointer, area, 100., 8., pan, [0., 0., 0.], 0.8).unwrap();
+        assert!((near - 5.4).abs() < 0.0001);
+        assert!(near < far);
+        assert!(sphere_hit(
+            pointer + egui::vec2(130., 0.),
+            area,
+            100.,
+            8.,
+            pan,
+            [0., 0., 2.],
+            0.6
+        )
+        .is_none());
+        let off = Point {
+            x: 1.5,
+            y: -0.8,
+            z: 1.,
+        };
+        let projected = project(off, area, 100., 8., pan).0;
+        assert!(sphere_hit(projected, area, 100., 8., pan, [off.x, off.y, off.z], 0.35).is_some());
+    }
     #[test]
     fn label_placement_avoids_nodes_and_existing_labels() {
         let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 300.));

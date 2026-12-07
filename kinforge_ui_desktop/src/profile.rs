@@ -1,15 +1,7 @@
 use super::*;
 
-pub(crate) fn sort_events(events: &mut [Event]) {
-    events.sort_by_cached_key(|e| {
-        let anchor = e
-            .date
-            .as_ref()
-            .and_then(EventDate::search_bounds)
-            .and_then(|(a, b)| a.or(b));
-        (anchor.is_none(), anchor, e.id.as_str())
-    });
-}
+#[cfg(test)]
+use crate::event_order::sort_events;
 
 #[derive(Default)]
 pub(crate) struct Portrait {
