@@ -1,9 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup_settings;
+mod family_tree;
+mod geography;
 mod media_library;
 mod note_preview;
+mod pdf_preview;
 mod person_merge;
+mod print_report;
+mod profile;
+mod research_dashboard;
 
 use eframe::egui;
 use kinforge_app::{Application, BackupReceipt, BackupRequest, NotesMatch};
@@ -33,7 +39,8 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Kinforge Family History",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            apply_desktop_style(&cc.egui_ctx);
             let mut app = KinforgeApp::new();
             app.apply_startup(startup);
             Ok(Box::new(app))
@@ -41,11 +48,26 @@ fn main() -> eframe::Result {
     )
 }
 
+fn apply_desktop_style(ctx: &egui::Context) {
+    let mut style = (*ctx.global_style()).clone();
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.0);
+    style.visuals.selection.bg_fill = egui::Color32::from_rgb(37, 105, 119);
+    style.visuals.selection.stroke.color = egui::Color32::WHITE;
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(21.0));
+    ctx.set_global_style(style);
+}
+
 // ── Tabs ───────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Tab {
     People,
+    FamilyTree,
+    Research,
+    Geography,
     Sources,
     Media,
     Places,
@@ -92,6 +114,9 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
                 let name = args.next().ok_or("--tab requires a view name")?;
                 startup.tab = match name.as_str() {
                     "people" => Tab::People,
+                    "tree" => Tab::FamilyTree,
+                    "research" => Tab::Research,
+                    "map" => Tab::Geography,
                     "sources" => Tab::Sources,
                     "media" => Tab::Media,
                     "places" => Tab::Places,
@@ -369,6 +394,11 @@ struct KinforgeApp {
     // People
     people: Vec<Person>,
     people_search: String,
+    family_tree: family_tree::Tree,
+    tree_search: String,
+    portrait: profile::Portrait,
+    dashboard: research_dashboard::Dashboard,
+    geography: geography::Geography,
     selected_person_id: Option<PersonId>,
     confirm_delete_person: Option<PersonId>,
     merge_dialog: Option<person_merge::Dialog>,
@@ -409,6 +439,8 @@ struct KinforgeApp {
 
     // Reports
     report_output: String,
+    report_print_path: String,
+    report_print_status: String,
     report_person_id_str: String,
     report_generations_str: String,
 
@@ -444,6 +476,11 @@ impl KinforgeApp {
             current_tab: Tab::People,
             people: Vec::new(),
             people_search: String::new(),
+            family_tree: family_tree::Tree::default(),
+            tree_search: String::new(),
+            portrait: profile::Portrait::default(),
+            dashboard: research_dashboard::Dashboard::default(),
+            geography: geography::Geography::default(),
             selected_person_id: None,
             confirm_delete_person: None,
             merge_dialog: None,
@@ -480,6 +517,8 @@ impl KinforgeApp {
             claim_edit: None,
             claim_filter: String::new(),
             report_output: String::new(),
+            report_print_path: String::new(),
+            report_print_status: String::new(),
             report_person_id_str: String::new(),
             report_generations_str: "4".to_string(),
             notes_search_query: String::new(),
@@ -600,7 +639,10 @@ impl KinforgeApp {
             self.person_events.clear();
             self.person_relationships.clear();
             match app.list_events_for_person(pid) {
-                Ok(records) => self.person_events = records,
+                Ok(mut records) => {
+                    profile::sort_events(&mut records);
+                    self.person_events = records;
+                }
                 Err(e) => self.status_msg = format!("Cannot read events: {e}"),
             }
             match app.list_relationships_for_person(pid) {
@@ -677,17 +719,20 @@ impl KinforgeApp {
 
         // Tab bar
         egui::Panel::top("tabs").show_inside(root, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (tab, label) in [
-                    (Tab::People, "👥  People"),
-                    (Tab::Sources, "📚  Sources"),
+                    (Tab::People, "People"),
+                    (Tab::FamilyTree, "Family tree"),
+                    (Tab::Research, "Research overview"),
+                    (Tab::Geography, "Map"),
+                    (Tab::Sources, "Sources"),
                     (Tab::Media, "Media"),
                     (Tab::Places, "Places"),
                     (Tab::Tasks, "Research tasks"),
                     (Tab::Evidence, "Evidence"),
-                    (Tab::Reports, "📊  Reports"),
-                    (Tab::ImportExport, "📂  Import / Export"),
-                    (Tab::Settings, "⚙  Settings"),
+                    (Tab::Reports, "Reports"),
+                    (Tab::ImportExport, "Import / Export"),
+                    (Tab::Settings, "Settings"),
                 ] {
                     let response = ui.selectable_value(&mut self.current_tab, tab, label);
                     #[cfg(test)]
@@ -711,8 +756,17 @@ impl KinforgeApp {
             });
         });
 
+        if self.current_tab != Tab::Research {
+            self.dashboard.invalidate();
+        }
+        if self.current_tab != Tab::People {
+            self.portrait.invalidate();
+        }
         match self.current_tab {
             Tab::People => self.tab_people(root),
+            Tab::FamilyTree => self.tab_family_tree(root),
+            Tab::Research => self.tab_research_dashboard(root),
+            Tab::Geography => self.tab_geography(root),
             Tab::Sources => self.tab_sources(root),
             Tab::Media => self
                 .media_library
@@ -1245,6 +1299,127 @@ impl KinforgeApp {
         }
     }
 
+    fn tab_research_dashboard(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root, |ui| {
+            let Some(app) = self.app.as_ref() else {
+                return;
+            };
+            match self.dashboard.show(ui, app) {
+                Some(research_dashboard::Action::Person(id)) => {
+                    self.selected_person_id = Some(id);
+                    self.confirm_delete_person = None;
+                    self.refresh_selected_person();
+                    self.current_tab = Tab::People;
+                }
+                Some(research_dashboard::Action::Claim(c)) => {
+                    if self.claim_edit.is_none() {
+                        self.claim_edit = Some((Some(c.clone()), c));
+                        self.current_tab = Tab::Evidence;
+                    }
+                }
+                Some(research_dashboard::Action::Task(t)) if self.task_edit.is_none() => {
+                    self.task_edit = Some((Some(t.clone()), t));
+                    self.current_tab = Tab::Tasks;
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn tab_geography(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().show_inside(root, |ui| {
+            let Some(app) = self.app.as_ref() else {
+                return;
+            };
+            if let Some(place) = self
+                .geography
+                .show(ui, app, self.selected_person_id.as_ref())
+            {
+                if self.place_edit.is_none() {
+                    self.place_edit = Some(PlaceEdit::new(Some(place)));
+                    self.current_tab = Tab::Places;
+                }
+            }
+        });
+    }
+
+    fn tab_family_tree(&mut self, root: &mut egui::Ui) {
+        let mut chosen = self
+            .selected_person_id
+            .clone()
+            .filter(|id| self.people.iter().any(|p| p.id == *id));
+        if chosen.is_none() {
+            chosen = self.people.first().map(|p| p.id.clone());
+        }
+        egui::CentralPanel::default().show_inside(root, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Focus individual");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.tree_search)
+                        .hint_text("Search names")
+                        .desired_width(180.0),
+                );
+                let filter = self.tree_search.to_lowercase();
+                let title = chosen
+                    .as_ref()
+                    .and_then(|id| self.people.iter().find(|p| p.id == *id))
+                    .map(Person::display_name)
+                    .unwrap_or_else(|| "No individuals".into());
+                egui::ComboBox::from_id_salt("tree_focal")
+                    .selected_text(title)
+                    .show_ui(ui, |ui| {
+                        for p in &self.people {
+                            if filter.is_empty()
+                                || p.names
+                                    .iter()
+                                    .any(|n| n.full_name().to_lowercase().contains(&filter))
+                                || p.display_name().to_lowercase().contains(&filter)
+                            {
+                                ui.selectable_value(
+                                    &mut chosen,
+                                    Some(p.id.clone()),
+                                    p.display_name(),
+                                );
+                            }
+                        }
+                    });
+            });
+            let Some(id) = chosen.clone() else {
+                ui.label("Add people and relationships to begin your family tree.");
+                return;
+            };
+            let Some(app) = self.app.as_ref() else {
+                return;
+            };
+            match app.database().list_all_relationships() {
+                Ok(relationships) => {
+                    if let Some(action) =
+                        self.family_tree.show(ui, &self.people, &relationships, &id)
+                    {
+                        match action {
+                            family_tree::Action::Focus(id) => chosen = Some(id),
+                            family_tree::Action::Profile(id) => {
+                                chosen = Some(id);
+                                self.current_tab = Tab::People;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(
+                        egui::Color32::RED,
+                        format!("Cannot read relationships: {e}"),
+                    );
+                }
+            }
+        });
+        if self.selected_person_id != chosen {
+            self.selected_person_id = chosen;
+            self.confirm_delete_person = None;
+            self.refresh_selected_person();
+        }
+    }
+
     fn tab_people(&mut self, root: &mut egui::Ui) {
         let context = root.ctx().clone();
         let ctx = &context;
@@ -1335,6 +1510,7 @@ impl KinforgeApp {
                 if let Some(person) = person_opt {
                     ui.horizontal(|ui| {
                         ui.heading(person.display_name());
+                        if ui.button("Family tree").clicked() { self.current_tab=Tab::FamilyTree; }
                         if tracked_action(ui, "Edit person").clicked() && self.edit_person.is_none() {
                             self.edit_person = Some((person.clone(), person.clone()));
                         }
@@ -1346,11 +1522,13 @@ impl KinforgeApp {
                                 .strong(),
                         );
                     });
-                    ui.label(
-                        egui::RichText::new(format!("ID: {}", person.id))
-                            .small()
-                            .color(egui::Color32::GRAY),
-                    );
+                    if let Some(app)=self.app.as_ref(){
+                        if self.portrait.show(ui, app, &person, &self.person_events, &self.person_relationships){
+                            self.media_library.scope(MediaEntityType::Person,person.id.as_str());
+                            self.current_tab=Tab::Media;
+                        }
+                    }
+                    ui.collapsing("Record identifier", |ui| { ui.monospace(person.id.as_str()); });
 
                     if let Some(n) = &person.notes {
                         if !n.is_empty() {
@@ -1378,7 +1556,7 @@ impl KinforgeApp {
 
                     // Events
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("Events ({})", self.person_events.len())).strong());
+                        ui.label(egui::RichText::new(format!("Life timeline ({})", self.person_events.len())).strong());
                         if tracked_control(ui.small_button("➕ Add"), "event:add").clicked()
                             && !self.show_add_event {
                                 self.event_owner = Some(pid.clone());
@@ -2622,8 +2800,29 @@ impl KinforgeApp {
                 ui.heading("Reports");
                 ui.add_space(4.0);
 
-                ui.label(egui::RichText::new("Person ID (for person reports):").small());
-                ui.text_edit_singleline(&mut self.report_person_id_str);
+                ui.label(egui::RichText::new("Person for reports").small());
+                if self.report_person_id_str.is_empty() {
+                    if let Some(id) = &self.selected_person_id {
+                        self.report_person_id_str = id.as_str();
+                    }
+                }
+                let selected = self
+                    .people
+                    .iter()
+                    .find(|p| p.id.as_str() == self.report_person_id_str)
+                    .map(Person::display_name)
+                    .unwrap_or_else(|| "Choose a person".into());
+                egui::ComboBox::from_id_salt("report_person")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        for person in &self.people {
+                            ui.selectable_value(
+                                &mut self.report_person_id_str,
+                                person.id.as_str(),
+                                person.display_name(),
+                            );
+                        }
+                    });
                 ui.label(egui::RichText::new("Generations:").small());
                 ui.text_edit_singleline(&mut self.report_generations_str);
                 ui.add_space(8.0);
@@ -2693,11 +2892,23 @@ impl KinforgeApp {
 
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Output");
+                ui.heading("Report preview");
                 if !self.report_output.is_empty() && ui.button("📋  Copy").clicked() {
                     ui.ctx().copy_text(self.report_output.clone());
                     self.status_msg = "Report copied to clipboard.".to_string();
                 }
+            });
+            ui.collapsing("Printable family histories",|ui|{
+                ui.label("Private genealogy export. Choose a new local HTML file; open it in your browser to print or save as PDF.");
+                ui.add(egui::TextEdit::singleline(&mut self.report_print_path).hint_text("Full path to new family-history.html").desired_width(f32::INFINITY));
+                ui.horizontal_wrapped(|ui|{
+                    let id=PersonId::from_str(&self.report_person_id_str).ok();
+                    if ui.add_enabled(id.is_some(),egui::Button::new("Export selected person")).clicked(){
+                        self.export_print_report(id);
+                    }
+                    if ui.button("Export all people").clicked(){self.export_print_report(None);}
+                });
+                if !self.report_print_status.is_empty(){ui.label(&self.report_print_status);}
             });
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
@@ -2710,6 +2921,16 @@ impl KinforgeApp {
                     );
                 });
         });
+    }
+
+    fn export_print_report(&mut self, selected: Option<PersonId>) {
+        if let Some(app) = &self.app {
+            let path = std::path::Path::new(self.report_print_path.trim());
+            self.report_print_status = match print_report::family(app, selected.as_ref(), path) {
+                Ok(()) => "Printable report saved to the selected file.".into(),
+                Err(e) => format!("Export refused: {e}"),
+            };
+        }
     }
 
     fn run_report(&mut self, f: impl Fn(&Application) -> kinforge_core::KinforgeResult<String>) {
@@ -3861,6 +4082,7 @@ mod full_window_acceptance {
             ui.refresh_people();
             ui.refresh_sources();
             let ctx = egui::Context::default();
+            apply_desktop_style(&ctx);
             for tab in [
                 Tab::Sources,
                 Tab::Media,
@@ -3870,6 +4092,9 @@ mod full_window_acceptance {
                 Tab::Reports,
                 Tab::ImportExport,
                 Tab::Settings,
+                Tab::FamilyTree,
+                Tab::Research,
+                Tab::Geography,
                 Tab::People,
             ] {
                 click(&ctx, &mut ui, size, &format!("tab:{tab:?}"));
@@ -3877,6 +4102,41 @@ mod full_window_acceptance {
                 assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
             }
         }
+    }
+
+    #[test]
+    fn tree_card_selection_opens_the_correct_person_profile_without_mutation() {
+        let app = Application::open_in_memory().unwrap();
+        let parent = app
+            .add_person(Some("Ancestor"), Some("Müller"), Sex::Female, None)
+            .unwrap();
+        let child = app
+            .add_person(Some("Descendant"), Some("Müller"), Sex::Male, None)
+            .unwrap();
+        app.database()
+            .insert_relationship(&Relationship::new(
+                RelationshipType::ParentChild,
+                parent.id.clone(),
+                child.id.clone(),
+            ))
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.selected_person_id = Some(child.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        let size = egui::vec2(1200.0, 800.0);
+        click(&ctx, &mut ui, size, "tab:FamilyTree");
+        assert_eq!(ui.current_tab, Tab::FamilyTree);
+        click(&ctx, &mut ui, size, &format!("tree:{}", parent.id));
+        assert_eq!(ui.selected_person_id, Some(parent.id.clone()));
+        click(&ctx, &mut ui, size, "Open profile");
+        assert_eq!(ui.current_tab, Tab::People);
+        assert_eq!(ui.selected_person_id, Some(parent.id.clone()));
+        let db = ui.app.as_ref().unwrap().database();
+        assert_eq!(db.list_people().unwrap().len(), 2);
+        assert_eq!(db.list_all_relationships().unwrap().len(), 1);
     }
 
     #[test]

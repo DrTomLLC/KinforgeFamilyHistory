@@ -1,0 +1,541 @@
+use eframe::egui;
+use kinforge_core::models::*;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Family,
+    Ancestors,
+    Descendants,
+}
+
+pub(crate) struct Tree {
+    pub direction: Direction,
+    pub depth: usize,
+    pub zoom: f32,
+    export_path: String,
+    export_status: String,
+    last_focal: Option<PersonId>,
+    biological_only: bool,
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        Self {
+            direction: Direction::Family,
+            depth: 4,
+            zoom: 1.0,
+            export_path: String::new(),
+            export_status: String::new(),
+            last_focal: None,
+            biological_only: false,
+        }
+    }
+}
+
+const MAX_NODES: usize = 300;
+
+#[derive(Debug)]
+struct Graph {
+    levels: Vec<Vec<PersonId>>,
+    edges: Vec<Relationship>,
+    truncated: bool,
+}
+
+fn parental(kind: &RelationshipType) -> bool {
+    matches!(
+        kind,
+        RelationshipType::ParentChild
+            | RelationshipType::AdoptiveParent
+            | RelationshipType::StepParent
+            | RelationshipType::Foster
+    )
+}
+
+fn graph(
+    root: &PersonId,
+    relationships: &[Relationship],
+    people: &[Person],
+    direction: Direction,
+    depth: usize,
+) -> Graph {
+    let names: HashMap<_, _> = people
+        .iter()
+        .map(|p| (p.id.clone(), p.display_name()))
+        .collect();
+    let mut adjacency: HashMap<PersonId, Vec<&Relationship>> = HashMap::new();
+    for r in relationships {
+        adjacency.entry(r.person1_id.clone()).or_default().push(r);
+        adjacency.entry(r.person2_id.clone()).or_default().push(r);
+    }
+    let depth = depth.clamp(1, 8);
+    let mut levels = vec![vec![root.clone()]];
+    let mut seen = HashSet::from([root.clone()]);
+    let mut queue = VecDeque::from([(root.clone(), 0usize)]);
+    let mut used = HashSet::new();
+    let mut edges = Vec::new();
+    let mut truncated = false;
+    while let Some((id, level)) = queue.pop_front() {
+        if level
+            >= if direction == Direction::Family {
+                1
+            } else {
+                depth
+            }
+        {
+            continue;
+        }
+        let mut neighbors: Vec<_> = adjacency
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let forward = r.person1_id == id;
+                let other = if forward {
+                    &r.person2_id
+                } else {
+                    &r.person1_id
+                };
+                let include = match direction {
+                    Direction::Family => true,
+                    Direction::Ancestors => parental(&r.rel_type) && !forward,
+                    Direction::Descendants => parental(&r.rel_type) && forward,
+                };
+                (include && names.contains_key(other)).then_some((other, *r))
+            })
+            .collect();
+        neighbors.sort_by_cached_key(|(other, r)| {
+            (
+                names
+                    .get(*other)
+                    .cloned()
+                    .unwrap_or_default()
+                    .to_lowercase(),
+                other.as_str(),
+                r.id.as_str(),
+            )
+        });
+        for (other, r) in neighbors {
+            if !seen.contains(other) {
+                if seen.len() >= MAX_NODES {
+                    truncated = true;
+                    continue;
+                }
+                seen.insert(other.clone());
+                if levels.len() <= level + 1 {
+                    levels.push(Vec::new());
+                }
+                levels[level + 1].push(other.clone());
+                queue.push_back((other.clone(), level + 1));
+            }
+            if used.insert(r.id.clone()) {
+                edges.push(r.clone());
+            }
+        }
+    }
+    Graph {
+        levels,
+        edges,
+        truncated,
+    }
+}
+
+pub(crate) fn relation_label(r: &Relationship, focal: &PersonId) -> &'static str {
+    let forward = &r.person1_id == focal;
+    match r.rel_type {
+        RelationshipType::ParentChild => {
+            if forward {
+                "Biological child"
+            } else {
+                "Biological parent"
+            }
+        }
+        RelationshipType::AdoptiveParent => {
+            if forward {
+                "Adopted child"
+            } else {
+                "Adoptive parent"
+            }
+        }
+        RelationshipType::StepParent => {
+            if forward {
+                "Stepchild"
+            } else {
+                "Stepparent"
+            }
+        }
+        RelationshipType::Foster => {
+            if forward {
+                "Foster child"
+            } else {
+                "Foster parent"
+            }
+        }
+        RelationshipType::Godparent => {
+            if forward {
+                "Godchild"
+            } else {
+                "Godparent"
+            }
+        }
+        RelationshipType::Spouse => "Spouse / partner",
+        RelationshipType::Sibling => "Sibling",
+        RelationshipType::HalfSibling => "Half sibling",
+    }
+}
+
+pub(crate) enum Action {
+    Focus(PersonId),
+    Profile(PersonId),
+}
+impl Tree {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        people: &[Person],
+        relationships: &[Relationship],
+        focal: &PersonId,
+    ) -> Option<Action> {
+        let names: HashMap<_, _> = people
+            .iter()
+            .map(|p| (p.id.clone(), p.display_name()))
+            .collect();
+        let name = |id: &PersonId| {
+            names
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or("Missing record")
+        };
+        let mut action = None;
+        let mut center_chart = self.last_focal.as_ref() != Some(focal);
+        self.last_focal = Some(focal.clone());
+        ui.heading(format!("Family of {}", name(focal)));
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.direction, Direction::Family, "Immediate family");
+            ui.selectable_value(&mut self.direction, Direction::Ancestors, "Ancestors");
+            ui.selectable_value(&mut self.direction, Direction::Descendants, "Descendants");
+            if self.direction != Direction::Family {
+                ui.add(egui::Slider::new(&mut self.depth, 1..=8).text("Generations"));
+            }
+            ui.add(egui::Slider::new(&mut self.zoom, 0.6..=1.6).text("Zoom"));
+            if ui.button("Reset zoom").clicked() {
+                self.zoom = 1.0;
+            }
+            if ui.button("Recenter").clicked() {
+                center_chart = true;
+            }
+            if super::tracked_action(ui, "Open profile").clicked() {
+                action = Some(Action::Profile(focal.clone()));
+            }
+        });
+        ui.label("Select a card to explore that person. Open profile to edit. Scroll to pan.");
+        if self.direction != Direction::Family {
+            ui.checkbox(&mut self.biological_only, "Biological lineage only");
+        }
+        let filtered;
+        let records = if self.biological_only && self.direction != Direction::Family {
+            filtered = relationships
+                .iter()
+                .filter(|r| r.rel_type == RelationshipType::ParentChild)
+                .cloned()
+                .collect::<Vec<_>>();
+            filtered.as_slice()
+        } else {
+            relationships
+        };
+        let g = graph(focal, records, people, self.direction, self.depth);
+        if g.truncated {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "Chart capped at 300 individuals. Select a branch or reduce generations.",
+            );
+        }
+        ui.collapsing("Print / export this chart", |ui| {
+            ui.label("Local HTML includes private family information. Choose a new file.");
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.export_path)
+                        .hint_text("Full path to new chart.html"),
+                );
+                if ui.button("Export chart").clicked() {
+                    let title = format!("{} — {:?}", name(focal), self.direction);
+                    self.export_status = match export_chart(
+                        std::path::Path::new(self.export_path.trim()),
+                        &title,
+                        &g,
+                        &names,
+                        self.direction,
+                    ) {
+                        Ok(()) => "Chart saved. Open the local HTML file to print.".into(),
+                        Err(e) => format!("Export refused: {e}"),
+                    };
+                }
+            });
+            if !self.export_status.is_empty() {
+                ui.label(&self.export_status);
+            }
+        });
+        let card = egui::vec2(200.0, 64.0) * self.zoom;
+        let step = egui::vec2(222.0, 110.0) * self.zoom;
+        let cols = g.levels.iter().map(Vec::len).max().unwrap_or(1);
+        let count: usize = g.levels.iter().map(Vec::len).sum();
+        ui.label(format!(
+            "{count} individuals / {} recorded connections",
+            g.edges.len()
+        ));
+        ui.label("Neutral lines: biological parentage. Blue lines: other recorded relationships. Hover a card for relationship types.");
+        if count == 1 {
+            ui.label("No recorded connections in this view. Unknown relatives are not inferred.");
+        }
+        egui::ScrollArea::both()
+            .id_salt("family_chart")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let w = (cols as f32 * step.x + 24.0).max(ui.available_width());
+                let h = (g.levels.len() as f32 * step.y + 24.0).max(220.0);
+                let (area, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+                let mut rects = HashMap::new();
+                for (i, row) in g.levels.iter().enumerate() {
+                    let y = if self.direction == Direction::Ancestors {
+                        g.levels.len() - 1 - i
+                    } else {
+                        i
+                    };
+                    let start =
+                        area.center().x - (row.len() as f32 * step.x - step.x + card.x) / 2.0;
+                    for (j, id) in row.iter().enumerate() {
+                        let pos = egui::pos2(
+                            start + j as f32 * step.x,
+                            area.top() + 12.0 + y as f32 * step.y,
+                        );
+                        rects.insert(id.clone(), egui::Rect::from_min_size(pos, card));
+                    }
+                }
+                if center_chart {
+                    if let Some(rect) = rects.get(focal) {
+                        ui.scroll_to_rect(*rect, Some(egui::Align::Center));
+                    }
+                }
+                let painter = ui.painter_at(area);
+                for r in &g.edges {
+                    if let (Some(a), Some(b)) = (rects.get(&r.person1_id), rects.get(&r.person2_id))
+                    {
+                        let color = if r.rel_type == RelationshipType::ParentChild {
+                            ui.visuals().text_color()
+                        } else {
+                            egui::Color32::from_rgb(100, 155, 205)
+                        };
+                        painter.line_segment(
+                            [a.center(), b.center()],
+                            egui::Stroke::new(1.5_f32, color),
+                        );
+                    }
+                }
+                for row in &g.levels {
+                    for id in row {
+                        let rect = rects[id];
+                        let focused = id == focal;
+                        let response = super::tracked_control(
+                            ui.put(
+                                rect,
+                                egui::Button::new(
+                                    egui::RichText::new(name(id)).size(14.0 * self.zoom),
+                                )
+                                .selected(focused)
+                                .wrap(),
+                            ),
+                            &format!("tree:{}", id),
+                        );
+                        if response.clicked() {
+                            action = Some(Action::Focus(id.clone()));
+                        }
+                        let roles = g
+                            .edges
+                            .iter()
+                            .filter(|r| &r.person1_id == id || &r.person2_id == id)
+                            .map(|r| {
+                                format!(
+                                    "{}: {}",
+                                    relation_label(r, id),
+                                    name(if &r.person1_id == id {
+                                        &r.person2_id
+                                    } else {
+                                        &r.person1_id
+                                    })
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        response.on_hover_text(if roles.is_empty() {
+                            name(id).into()
+                        } else {
+                            roles
+                        });
+                    }
+                }
+            });
+        action
+    }
+}
+
+fn export_chart(
+    path: &std::path::Path,
+    title: &str,
+    g: &Graph,
+    names: &HashMap<PersonId, String>,
+    direction: Direction,
+) -> kinforge_core::KinforgeResult<()> {
+    use super::print_report::{escape, publish, table};
+    use std::fmt::Write as _;
+    let name = |id: &PersonId| {
+        names
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or("Missing record")
+    };
+    let cols = g.levels.iter().map(Vec::len).max().unwrap_or(1);
+    let width = cols * 200 + 40;
+    let height = g.levels.len() * 110 + 40;
+    let mut positions = HashMap::new();
+    for (i, row) in g.levels.iter().enumerate() {
+        let y = if direction == Direction::Ancestors {
+            g.levels.len() - 1 - i
+        } else {
+            i
+        };
+        let start = (width - row.len() * 200) / 2;
+        for (j, id) in row.iter().enumerate() {
+            positions.insert(id.clone(), (start + j * 200 + 10, 20 + y * 110));
+        }
+    }
+    let mut body=String::from("<p>Recorded relationships only. Neutral lines show biological parentage; blue lines show other relationship types. The detailed tables preserve full names and explicit relationship types.</p>");
+    if g.truncated {
+        body.push_str("<p class=\"notice\">This view is limited to 300 individuals. Select a smaller branch or generation depth for additional charts.</p>");
+    }
+    let _=write!(body,"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" role=\"img\" aria-label=\"Family relationship chart\">");
+    for r in &g.edges {
+        if let (Some(a), Some(b)) = (positions.get(&r.person1_id), positions.get(&r.person2_id)) {
+            let stroke = if r.rel_type == RelationshipType::ParentChild {
+                "#52636c"
+            } else {
+                "#317da6"
+            };
+            let _=write!(body,"<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{stroke}\" stroke-width=\"2\"/>",a.0+90,a.1+32,b.0+90,b.1+32);
+        }
+    }
+    for row in &g.levels {
+        for id in row {
+            let (x, y) = positions[id];
+            let n = name(id);
+            let mut label: String = n.chars().take(23).collect();
+            if n.chars().count() > 23 {
+                label.push('…');
+            }
+            let _=write!(body,"<g><title>{}</title><rect x=\"{x}\" y=\"{y}\" width=\"180\" height=\"64\" rx=\"8\" fill=\"#e6eff1\" stroke=\"#277b85\"/><text x=\"{}\" y=\"{}\" font-size=\"12\" font-family=\"sans-serif\" text-anchor=\"middle\" fill=\"#182a3a\">{}</text></g>",escape(n),x+90,y+36,escape(&label));
+        }
+    }
+    body.push_str("</svg><h2>People by generation</h2>");
+    for (i, row) in g.levels.iter().enumerate() {
+        let _ = write!(
+            body,
+            "<h3>{}</h3>",
+            if i == 0 {
+                "Focal individual".into()
+            } else {
+                format!("Distance {i} from focus")
+            }
+        );
+        let rows = row
+            .iter()
+            .map(|id| vec![name(id).into(), id.as_str()])
+            .collect::<Vec<_>>();
+        table(&mut body, &["Individual", "Record ID"], &rows);
+    }
+    body.push_str("<h2>Recorded connections</h2>");
+    let rows = g
+        .edges
+        .iter()
+        .map(|r| {
+            vec![
+                name(&r.person1_id).into(),
+                relation_label(r, &r.person1_id).into(),
+                name(&r.person2_id).into(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    table(
+        &mut body,
+        &[
+            "Person",
+            "Relationship of next person to first",
+            "Connected person",
+        ],
+        &rows,
+    );
+    publish(path, title, &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn rel(kind: RelationshipType, a: &Person, b: &Person) -> Relationship {
+        Relationship::new(kind, a.id.clone(), b.id.clone())
+    }
+    #[test]
+    fn pedigree_collapse_preserves_both_paths_without_duplicating_identity() {
+        let people: Vec<_> = (0..4).map(|_| Person::new(Sex::Unknown)).collect();
+        let (a, b, c, d) = (&people[0], &people[1], &people[2], &people[3]);
+        let rs = vec![
+            rel(RelationshipType::ParentChild, a, b),
+            rel(RelationshipType::ParentChild, a, c),
+            rel(RelationshipType::ParentChild, b, d),
+            rel(RelationshipType::ParentChild, c, d),
+        ];
+        let g = graph(&d.id, &rs, &people, Direction::Ancestors, 4);
+        assert_eq!(
+            g.levels.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![1, 2, 1]
+        );
+        assert_eq!(g.edges.len(), 4);
+        let g = graph(&a.id, &rs, &people, Direction::Descendants, 4);
+        assert_eq!(
+            g.levels.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![1, 2, 1]
+        );
+        assert_eq!(g.edges.len(), 4);
+    }
+
+    #[test]
+    fn spouse_and_godparent_are_not_biological_ancestors() {
+        let people: Vec<_> = (0..4).map(|_| Person::new(Sex::Unknown)).collect();
+        let (a, b, c, d) = (&people[0], &people[1], &people[2], &people[3]);
+        let rs = vec![
+            rel(RelationshipType::Spouse, a, b),
+            rel(RelationshipType::Godparent, c, b),
+            rel(RelationshipType::AdoptiveParent, d, b),
+        ];
+        assert_eq!(
+            graph(&b.id, &rs, &people, Direction::Family, 4).edges.len(),
+            3
+        );
+        let g = graph(&b.id, &rs, &people, Direction::Ancestors, 4);
+        assert_eq!(g.levels[1], vec![d.id.clone()]);
+        assert_eq!(g.edges[0].rel_type, RelationshipType::AdoptiveParent);
+        assert_eq!(relation_label(&g.edges[0], &b.id), "Adoptive parent");
+    }
+
+    #[test]
+    fn large_families_are_bounded_and_edges_never_reference_hidden_nodes() {
+        let people: Vec<_> = (0..350).map(|_| Person::new(Sex::Unknown)).collect();
+        let root = &people[0];
+        let rs: Vec<_> = people
+            .iter()
+            .skip(1)
+            .map(|p| rel(RelationshipType::ParentChild, root, p))
+            .collect();
+        let g = graph(&root.id, &rs, &people, Direction::Descendants, 8);
+        assert!(g.truncated);
+        assert_eq!(g.levels.iter().map(Vec::len).sum::<usize>(), MAX_NODES);
+        assert_eq!(g.edges.len(), MAX_NODES - 1);
+    }
+}

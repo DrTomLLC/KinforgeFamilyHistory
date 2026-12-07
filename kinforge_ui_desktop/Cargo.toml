@@ -15,9 +15,13 @@ kinforge_core = { workspace = true }
 kinforge_config = { workspace = true }
 kinforge_reports = { workspace = true }
 kinforge_import_export = { workspace = true }
+kinforge_storage = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11", "wayland"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Data_Pdf", "Storage_Streams", "Graphics_Imaging", "Win32_System_WinRT"] }

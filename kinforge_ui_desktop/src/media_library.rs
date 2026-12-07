@@ -1,6 +1,7 @@
 //! Desktop media workspace. Originals are never launched automatically.
 use super::*;
 use std::path::Path;
+use std::sync::Arc;
 
 type Target = (MediaEntityType, String);
 #[derive(Default)]
@@ -15,6 +16,7 @@ pub(super) struct Library {
     preserve: Option<(Media, String)>,
     extract: Option<(MediaId, String)>,
     preview: Option<(MediaId, Option<Result<Preview, String>>)>,
+    pdf_job: Option<PdfJob>,
     #[cfg(test)]
     rendered_rows: usize,
     #[cfg(test)]
@@ -23,11 +25,37 @@ pub(super) struct Library {
 struct Preview {
     text: String,
     image: Option<egui::TextureHandle>,
+    research: Vec<String>,
+    zoom: f32,
+    pdf: Option<PdfState>,
 }
-fn decode_png(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+type PdfJob = (
+    MediaId,
+    u32,
+    std::thread::JoinHandle<Result<pdf_preview::Page, String>>,
+);
+struct PdfState {
+    bytes: Arc<Vec<u8>>,
+    index: u32,
+    count: Option<u32>,
+    requested: Option<u32>,
+    error: Option<String>,
+}
+pub(super) fn decode_png(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    decode_image(bytes, image::ImageFormat::Png)
+}
+pub(super) fn decode_managed_image(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        decode_png(bytes)
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        decode_image(bytes, image::ImageFormat::Jpeg)
+    } else {
+        Err("Unsupported image format; extract verified original".into())
+    }
+}
+fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorImage, String> {
     // Explicit dimension and allocation limits before decoding untrusted scans.
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
@@ -45,6 +73,63 @@ fn decode_png(bytes: &[u8]) -> Result<egui::ColorImage, String> {
         size,
         decoded.as_raw(),
     ))
+}
+
+fn linked_research(app: &Application, id: &MediaId) -> kinforge_core::KinforgeResult<Vec<String>> {
+    use std::collections::HashSet;
+    let db = app.database();
+    db.atomic(|| {
+        let links = app.list_media_links_for_media(id)?;
+        let mut sources = HashSet::new();
+        for link in links {
+            match link.entity_type {
+                MediaEntityType::Source => {
+                    if let Ok(s) = SourceId::from_str(&link.entity_id) {
+                        sources.insert(s);
+                    }
+                }
+                MediaEntityType::Event => {
+                    if let Ok(event) = EventId::from_str(&link.entity_id) {
+                        for c in app.list_citations_for_event(&event)? {
+                            sources.insert(c.source_id);
+                        }
+                    }
+                }
+                MediaEntityType::Person => {}
+            }
+        }
+        let claims = app.list_claims()?;
+        let mut sections = Vec::new();
+        let mut sources: Vec<_> = sources.into_iter().collect();
+        sources.sort_by_cached_key(SourceId::as_str);
+        for id in sources {
+            let s = app.get_source(&id)?;
+            sections.push(format!(
+                "Source: {}\n{}",
+                s.title,
+                s.notes.as_deref().unwrap_or("")
+            ));
+            for c in app.list_citations_for_source(&id)? {
+                sections.push(format!(
+                    "Citation: {}\nConfidence: {}\n{}",
+                    c.page.as_deref().unwrap_or("No locator"),
+                    c.confidence,
+                    c.notes.as_deref().unwrap_or("")
+                ));
+            }
+            for c in claims.iter().filter(|c| c.source_id == id) {
+                sections.push(format!(
+                    "{}: {}\nAssessment: {}\nOriginal wording: {}\nReasoning: {}",
+                    c.field,
+                    c.proposed_value,
+                    c.status,
+                    c.transcription.as_deref().unwrap_or("Not transcribed"),
+                    c.rationale.as_deref().unwrap_or("")
+                ));
+            }
+        }
+        Ok(sections)
+    })
 }
 
 struct Editor {
@@ -343,46 +428,118 @@ impl Library {
         let Some(app) = app else {
             return;
         };
+        let finished = if self
+            .pdf_job
+            .as_ref()
+            .is_some_and(|(_, _, job)| job.is_finished())
+        {
+            self.pdf_job.take().map(|(id, index, job)| {
+                (
+                    id,
+                    index,
+                    job.join()
+                        .unwrap_or_else(|_| Err("PDF preview worker failed".into())),
+                )
+            })
+        } else {
+            None
+        };
         if let Some((id, mut result)) = self.preview.take() {
             let mut open = true;
             let contents=result.get_or_insert_with(||{
                 let original=app.database().get_original(&id).map_err(|e|e.to_string())?;
-                // Bounded text-only inspection, no executable rendering.
                 let header=format!("{}\n{} bytes\nSHA-256: {}\n",original.filename,original.bytes.len(),original.sha256);
-                if original.bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
-                    return match decode_png(&original.bytes){
-                        Ok(image)=>Ok(Preview{text:header,image:Some(ctx.load_texture("managed_original",image,egui::TextureOptions::LINEAR))}),
-                        Err(e)=>Ok(Preview{text:format!("{header}\nPreview unavailable: {e}. Verified original is intact; extract to inspect."),image:None}),
-                    };
-                }
-                let n=original.bytes.len().min(65536);
-                let text=match std::str::from_utf8(&original.bytes[..n]){
-                    Ok(t) if !t.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))=>{
-                        format!("{header}\n{t}{}",if n<original.bytes.len(){"\n[Preview truncated; extract full original.]"}else{""})
+                let research=linked_research(app,&id).unwrap_or_else(|e|vec![format!("Cannot read linked research: {e}")]);
+                let mut preview=Preview{text:header,image:None,research,zoom:1.0,pdf:None};
+                if original.bytes.starts_with(b"%PDF-"){
+                    preview.pdf=Some(PdfState{bytes:Arc::new(original.bytes),index:0,count:None,requested:Some(0),error:None});
+                }else if original.bytes.starts_with(b"\x89PNG\r\n\x1a\n")||original.bytes.starts_with(b"\xff\xd8\xff"){
+                    match decode_managed_image(&original.bytes){
+                        Ok(image)=>preview.image=Some(ctx.load_texture("managed_original",image,egui::TextureOptions::LINEAR)),
+                        Err(e)=>preview.text.push_str(&format!("\nPreview unavailable: {e}. Verified original is intact; extract to inspect.")),
                     }
-                    _=>format!("{header}\nBinary original verified. Extract to a new file to inspect with your preferred viewer."),
-                };
-                Ok(Preview{text,image:None})
+                }else{
+                    let n=original.bytes.len().min(65536);
+                    let text=match std::str::from_utf8(&original.bytes[..n]){
+                        Ok(t) if !t.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))=>format!("\n{t}{}",if n<original.bytes.len(){"\n[Preview truncated; extract full original.]"}else{""}),
+                        _=>"\nBinary original verified. Extract to a new file to inspect with your preferred viewer.".into(),
+                    };
+                    preview.text.push_str(&text);
+                }
+                Ok(preview)
             });
-            egui::Window::new("Original inspection")
-                .open(&mut open)
-                .default_width(550.0)
-                .show(ctx, |ui| match contents {
-                    Ok(preview) => {
-                        egui::ScrollArea::both().max_height(460.0).show(ui, |ui| {
+            if let Ok(preview) = contents {
+                if let Some(pdf) = preview.pdf.as_mut() {
+                    if let Some((finished_id, index, outcome)) = finished {
+                        if finished_id == id {
+                            match outcome {
+                                Ok(page) => {
+                                    pdf.index = index;
+                                    pdf.count = Some(page.count);
+                                    pdf.error = None;
+                                    preview.image = Some(ctx.load_texture(
+                                        "managed_pdf_page",
+                                        page.image,
+                                        egui::TextureOptions::LINEAR,
+                                    ));
+                                }
+                                Err(e) => pdf.error = Some(e),
+                            }
+                        }
+                    }
+                    if self.pdf_job.is_none() {
+                        if let Some(index) = pdf.requested.take() {
+                            let bytes = pdf.bytes.clone();
+                            match std::thread::Builder::new()
+                                .name("kinforge-pdf-preview".into())
+                                .spawn(move || pdf_preview::render(&bytes, index))
+                            {
+                                Ok(job) => self.pdf_job = Some((id.clone(), index, job)),
+                                Err(e) => pdf.error = Some(e.to_string()),
+                            }
+                        }
+                    }
+                }
+            }
+            egui::Window::new("Document research").open(&mut open).resizable(true).default_width(850.0).default_height(580.0).show(ctx,|ui|match contents{
+                Ok(preview)=>{
+                    ui.horizontal_wrapped(|ui|{
+                        ui.label("Zoom");
+                        ui.add(egui::Slider::new(&mut preview.zoom,0.3..=2.5));
+                        if let Some(pdf)=preview.pdf.as_mut(){
+                            let busy=self.pdf_job.is_some()||pdf.requested.is_some();
+                            if ui.add_enabled(!busy&&pdf.index>0,egui::Button::new("Previous page")).clicked(){pdf.requested=Some(pdf.index-1);}
+                            ui.label(format!("Page {} / {}",pdf.index+1,pdf.count.map(|n|n.to_string()).unwrap_or_else(||"?".into())));
+                            if ui.add_enabled(!busy&&pdf.count.is_some_and(|n|pdf.index+1<n),egui::Button::new("Next page")).clicked(){pdf.requested=Some(pdf.index+1);}
+                            if busy{ui.spinner();ui.label("Rendering verified document...");}
+                            if let Some(error)=&pdf.error{ui.colored_label(egui::Color32::RED,error);}
+                        }
+                    });
+                    ui.separator();
+                    ui.columns(2,|columns|{
+                        egui::ScrollArea::both().id_salt("document_preview").max_height(500.0).show(&mut columns[0],|ui|{
                             ui.label(&preview.text);
-                            if let Some(texture) = &preview.image {
-                                ui.add(
-                                    egui::Image::new(texture).max_width(520.0).max_height(420.0),
-                                );
+                            if let Some(texture)=&preview.image{
+                                let size=texture.size_vec2()*preview.zoom;
+                                ui.add(egui::Image::new(texture).fit_to_exact_size(size));
                             }
                         });
-                    }
-                    Err(e) => error(ui, e.as_str()),
-                });
+                        egui::ScrollArea::vertical().id_salt("document_research").max_height(500.0).show(&mut columns[1],|ui|{
+                            ui.heading("Linked source context");
+                            ui.label("Assertions below belong to linked sources; they are not automatically findings about this particular image.");
+                            if preview.research.is_empty(){ui.label("No linked source citations or assertions.");}
+                            for section in &preview.research{ui.group(|ui|{ui.label(section);});}
+                        });
+                    });
+                }
+                Err(e)=>error(ui,e.as_str()),
+            });
             if open {
                 self.preview = Some((id, result));
             }
+        }
+        if self.pdf_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if let Some(mut e) = self.editor.take() {
             let (mut open, mut save, mut cancel) = (true, false, false);
