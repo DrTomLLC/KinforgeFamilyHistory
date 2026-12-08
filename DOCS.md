@@ -820,3 +820,5 @@ Family studio: relationship path, print/export, relationship legend and detailed
 The 3D immediate-family Adaptive layout option packs sibling groups larger than five into two spatial rows when canvas dimensions are at least 900 x 450 logical pixels. Both rows represent the same recorded generation. Compact windows retain classic rows; uncheck Adaptive layout to use classic rows at every size. Scene styling includes radial shading, larger nodes in spacious views, and stronger differentiated spouse and highlighted-path links.
 
 Globe Reset, Center selected, Local detail, profile location focus and modern aerial focus use eased camera flights. Distant transfers pull back before rotation and approach the target with logarithmic zoom. Wrapped longitude avoids unnecessary full revolutions. Drag, wheel, zoom slider or Stop flight cancel animation. Camera flights do not represent historical journeys.
+
+Globe location-specific camera actions are disabled unless a mapped location is selected. The visible-location and imagery provenance caption uses a high-contrast backing and wraps within the canvas.

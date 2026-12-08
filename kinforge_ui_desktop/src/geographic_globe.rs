@@ -309,15 +309,21 @@ impl Globe {
             historical_year,
             connections,
         } = scene;
+        let target = locations
+            .iter()
+            .find(|(p, _, _)| selected.as_ref() == Some(&p.id));
         ui.horizontal_wrapped(|ui| {
             if ui.button("Reset globe").clicked() {
                 self.fly_to(35., -35., 1.);
             }
-            if ui.button("Center selected").clicked() {
-                if let Some((_, lat, lon)) = locations
-                    .iter()
-                    .find(|(p, _, _)| selected.as_ref() == Some(&p.id))
-                {
+            if ui
+                .add_enabled(target.is_some(), egui::Button::new("Center selected"))
+                .on_disabled_hover_text(
+                    "Select a location with recorded or referenced coordinates first",
+                )
+                .clicked()
+            {
+                if let Some((_, lat, lon)) = target {
                     self.fly_to(*lat, *lon, self.zoom);
                 }
             }
@@ -331,11 +337,14 @@ impl Globe {
             {
                 self.cancel_flight();
             }
-            if ui.button("Local detail").clicked() {
-                if let Some((_, lat, lon)) = locations
-                    .iter()
-                    .find(|(p, _, _)| selected.as_ref() == Some(&p.id))
-                {
+            if ui
+                .add_enabled(target.is_some(), egui::Button::new("Local detail"))
+                .on_disabled_hover_text(
+                    "Select a mapped location first; detail depends on imagery coverage",
+                )
+                .clicked()
+            {
+                if let Some((_, lat, lon)) = target {
                     self.fly_to(*lat, *lon, 32768.);
                 }
             }
@@ -613,17 +622,29 @@ impl Globe {
         } else {
             "NASA GSFC Blue Marble, April 2004"
         };
-        painter.text(
-            area.left_bottom() + egui::vec2(12., -10.),
-            egui::Align2::LEFT_BOTTOM,
+        let caption = painter.layout(
             format!(
-                "{} of {} coordinate locations visible | {source}",
+                "{} of {} mapped locations visible | {source}",
                 markers.len(),
                 locations.len()
             ),
             egui::FontId::proportional(11.),
-            egui::Color32::from_rgb(185, 207, 222),
+            egui::Color32::from_rgb(224, 237, 245),
+            (area.width() - 32.).max(1.),
         );
+        let at = area.left_bottom() + egui::vec2(12., -12. - caption.size().y);
+        let backing = egui::Rect::from_min_size(
+            at - egui::vec2(6., 4.),
+            caption.size() + egui::vec2(12., 8.),
+        );
+        if area.contains_rect(backing) {
+            painter.rect_filled(
+                backing,
+                5.,
+                egui::Color32::from_rgba_unmultiplied(12, 24, 34, 232),
+            );
+            painter.galley(at, caption, egui::Color32::WHITE);
+        }
     }
 }
 #[cfg(test)]
