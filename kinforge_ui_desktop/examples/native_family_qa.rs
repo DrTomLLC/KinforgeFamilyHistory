@@ -26,6 +26,7 @@ fn tracked_action(ui: &mut egui::Ui, label: &str) -> egui::Response {
 }
 
 struct Qa {
+    app: Application,
     output: PathBuf,
     people: Vec<Person>,
     relationships: Vec<Relationship>,
@@ -68,6 +69,7 @@ impl eframe::App for Qa {
                 &self.relationships,
                 &self.events,
                 &self.focal,
+                Some(&self.app),
             ) {
                 Some(family_tree::Action::Focus(id) | family_tree::Action::Profile(id)) => {
                     self.focal = id
@@ -165,6 +167,7 @@ fn main() -> eframe::Result {
         .clone();
     std::fs::create_dir(&output).expect("fresh output");
     let mut tree = family_tree::Tree::default();
+    tree.invalidate_portraits();
     tree.open_spatial();
     eframe::run_native(
         "Kinforge private family scene QA",
@@ -186,6 +189,7 @@ fn main() -> eframe::Result {
             assert!(spatial_mesh::native_available(&cc.egui_ctx));
             desktop_style::apply_desktop_style(&cc.egui_ctx);
             Ok(Box::new(Qa {
+                app,
                 output,
                 people,
                 relationships,

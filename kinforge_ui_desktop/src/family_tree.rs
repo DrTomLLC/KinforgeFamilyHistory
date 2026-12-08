@@ -424,6 +424,9 @@ pub(crate) enum Action {
     Profile(PersonId),
 }
 impl Tree {
+    pub(crate) fn invalidate_portraits(&mut self) {
+        self.spatial.invalidate_portraits();
+    }
     pub(crate) fn open_chart(&mut self) {
         self.show_spatial = false;
         self.show_pedigree = false;
@@ -439,6 +442,7 @@ impl Tree {
         relationships: &[Relationship],
         events: &[Event],
         focal: &PersonId,
+        app: Option<&kinforge_app::Application>,
     ) -> Option<Action> {
         let names: HashMap<_, _> = people
             .iter()
@@ -620,6 +624,7 @@ impl Tree {
                 focal,
                 self.direction,
                 &highlight,
+                app,
             ) {
                 action = Some(Action::Focus(id));
             }

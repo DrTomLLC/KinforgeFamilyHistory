@@ -40,7 +40,76 @@ impl CameraFlight {
         )
     }
 }
+struct NodePhoto {
+    title: String,
+    texture: egui::TextureHandle,
+}
+const MAX_PHOTO_CACHE: usize = 64;
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+fn photo_thumbnail(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        image::ImageFormat::Png
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        image::ImageFormat::Jpeg
+    } else {
+        return Err("Not a supported photograph".into());
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|e| e.to_string())?;
+    // Preserve the full image, including group photographs: fit, not crop.
+    let fit = decoded.thumbnail(128, 128).to_rgba8();
+    let mut thumb = image::RgbaImage::from_pixel(128, 128, image::Rgba([26, 40, 51, 255]));
+    let x = i64::from((128 - fit.width()) / 2);
+    let y = i64::from((128 - fit.height()) / 2);
+    image::imageops::overlay(&mut thumb, &fit, x, y);
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [128, 128],
+        thumb.as_raw(),
+    ))
+}
+fn linked_photo(
+    app: &kinforge_app::Application,
+    id: &PersonId,
+    ctx: &egui::Context,
+) -> Option<NodePhoto> {
+    let mut media = app.list_media_for_person(id).ok()?;
+    media.retain(|m| m.media_type == MediaType::Photo);
+    media.sort_by(|a, b| {
+        a.title
+            .cmp(&b.title)
+            .then_with(|| a.id.as_str().cmp(&b.id.as_str()))
+    });
+    for photo in media.into_iter().take(8) {
+        let Ok(original) = app.database().get_original(&photo.id) else {
+            continue;
+        };
+        let Ok(thumb) = photo_thumbnail(&original.bytes) else {
+            continue;
+        };
+        return Some(NodePhoto {
+            title: photo.title,
+            texture: ctx.load_texture(
+                format!("tree-photo-{}", photo.id),
+                thumb,
+                egui::TextureOptions::LINEAR,
+            ),
+        });
+    }
+    None
+}
 pub(super) struct Spatial {
+    photos: HashMap<PersonId, Option<NodePhoto>>,
     flight: Option<CameraFlight>,
     yaw: f32,
     pitch: f32,
@@ -54,6 +123,7 @@ impl Default for Spatial {
     fn default() -> Self {
         Self {
             flight: None,
+            photos: HashMap::new(),
             yaw: 0.35,
             pitch: -0.23,
             pan: egui::Vec2::ZERO,
@@ -184,6 +254,27 @@ fn sphere_hit(
 }
 
 impl Spatial {
+    pub(super) fn invalidate_portraits(&mut self) {
+        self.photos.clear();
+    }
+    fn load_visible_photo(
+        &mut self,
+        g: &Graph,
+        focal: &PersonId,
+        app: &kinforge_app::Application,
+        ctx: &egui::Context,
+    ) {
+        let wanted: Vec<_> = std::iter::once(focal)
+            .chain(g.levels.iter().flatten().filter(|id| *id != focal))
+            .take(MAX_PHOTO_CACHE)
+            .collect();
+        self.photos.retain(|id, _| wanted.contains(&id));
+        if let Some(id) = wanted.into_iter().find(|id| !self.photos.contains_key(*id)) {
+            let photo = linked_photo(app, id, ctx);
+            self.photos.insert(id.clone(), photo);
+            ctx.request_repaint();
+        }
+    }
     fn pose(&self) -> CameraPose {
         CameraPose {
             yaw: self.yaw,
@@ -234,7 +325,13 @@ impl Spatial {
         focal: &PersonId,
         direction: Direction,
         highlight: &HashSet<RelationshipId>,
+        app: Option<&kinforge_app::Application>,
     ) -> Option<PersonId> {
+        if let Some(app) = app {
+            self.load_visible_photo(g, focal, app, ui.ctx());
+        } else {
+            self.photos.clear();
+        }
         if let Some(flight) = self.flight {
             let (pose, done) = flight.sample(ui.input(|i| i.time));
             self.apply_pose(pose);
@@ -547,6 +644,45 @@ impl Spatial {
                 );
             }
         }
+        // Screen-aligned identity medallions sit on the front of the native
+        // depth-tested nodes. Never paint a rear identity across a nearer node.
+        for (i, (id, rect)) in sphere_rects.iter().enumerate() {
+            let radius = rect.width() * 0.5;
+            if radius < 10.
+                || !area.contains(rect.center())
+                || sphere_rects[i + 1..]
+                    .iter()
+                    .any(|(_, front)| front.intersects(*rect))
+            {
+                continue;
+            }
+            let at = rect.center();
+            let ring = if id == focal {
+                egui::Color32::from_rgb(239, 196, 109)
+            } else {
+                egui::Color32::from_rgb(132, 201, 220)
+            };
+            painter.circle_stroke(at, radius * 0.86, egui::Stroke::new(1.5_f32, ring));
+            painter.circle_filled(at, radius * 0.75, egui::Color32::from_rgb(24, 40, 52));
+            if let Some(photo) = self.photos.get(id).and_then(Option::as_ref) {
+                // Square inset retains the entire linked photograph.
+                let inset = egui::Rect::from_center_size(at, egui::Vec2::splat(radius * 1.05));
+                painter.image(
+                    photo.texture.id(),
+                    inset,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                    egui::Color32::WHITE,
+                );
+            } else {
+                painter.text(
+                    at,
+                    egui::Align2::CENTER_CENTER,
+                    initials(names.get(id).map(String::as_str).unwrap_or("?")),
+                    egui::FontId::proportional((radius * 0.78).clamp(9., 23.)),
+                    egui::Color32::from_rgb(224, 237, 245),
+                );
+            }
+        }
         let hit_sphere = |p: egui::Pos2| {
             if solid {
                 return order
@@ -718,12 +854,18 @@ impl Spatial {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            let photo_note = self
+                .photos
+                .get(&id)
+                .and_then(Option::as_ref)
+                .map(|p| format!("Linked photograph: {}", p.title))
+                .unwrap_or_else(|| "No preserved linked photograph displayed".into());
             let dates = vitals
                 .get(&id)
                 .map(String::as_str)
                 .unwrap_or("No recorded vital dates");
             response.on_hover_text(format!(
-                "{}\n{dates}\n{}",
+                "{}\n{dates}\n{photo_note}\n{}",
                 names
                     .get(&id)
                     .map(String::as_str)
@@ -765,6 +907,61 @@ fn order_visible(g: &Graph, m: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_thumbnail_retains_aspect_and_rejects_non_images() {
+        use image::ImageEncoder;
+        let data = vec![255u8; 32 * 16 * 3];
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&data, 32, 16, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let thumb = photo_thumbnail(&bytes).unwrap();
+        assert_eq!(thumb.size, [128, 128]);
+        assert_eq!(thumb.pixels[0], egui::Color32::from_rgb(26, 40, 51));
+        assert_eq!(thumb.pixels[64 * 128 + 64], egui::Color32::WHITE);
+        assert!(photo_thumbnail(b"document").is_err());
+        assert_eq!(initials("Charlotte Newport"), "CN");
+    }
+    #[test]
+    fn node_photographs_require_explicit_person_link_and_photo_type() {
+        use image::ImageEncoder;
+        let app = kinforge_app::Application::open_in_memory().unwrap();
+        let person = app
+            .add_person(Some("Example"), None, Sex::Unknown, None)
+            .unwrap();
+        let other = app
+            .add_person(Some("Other"), None, Sex::Unknown, None)
+            .unwrap();
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&[200, 80, 30], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let attach = |title: &str, kind: MediaType, owner: &PersonId| {
+            let media = app.add_media(title, kind, None, None, None, None).unwrap();
+            let original = kinforge_storage::originals::ManagedOriginal::new(
+                media.id.clone(),
+                "fixture.png".into(),
+                bytes.clone(),
+            )
+            .unwrap();
+            app.database().insert_original(&original).unwrap();
+            app.database()
+                .insert_media_link(&MediaLink::new(
+                    media.id,
+                    MediaEntityType::Person,
+                    owner.as_str(),
+                ))
+                .unwrap();
+        };
+        attach("Unrelated photograph", MediaType::Photo, &other.id);
+        attach("Document scan", MediaType::Document, &person.id);
+        let ctx = egui::Context::default();
+        assert!(linked_photo(&app, &person.id, &ctx).is_none());
+        attach("Explicitly linked photograph", MediaType::Photo, &person.id);
+        let photo = linked_photo(&app, &person.id, &ctx).unwrap();
+        assert_eq!(photo.title, "Explicitly linked photograph");
+        assert_eq!(photo.texture.size(), [128, 128]);
+    }
     #[test]
     fn flight_uses_shortest_orbit_and_exact_endpoints() {
         let from = CameraPose {

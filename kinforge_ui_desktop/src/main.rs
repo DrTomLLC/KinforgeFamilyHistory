@@ -651,6 +651,7 @@ impl KinforgeApp {
                 self.merge_dialog = None;
                 self.backup_settings = None;
                 self.settings_saving = false;
+                self.family_tree.invalidate_portraits();
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -924,6 +925,9 @@ impl KinforgeApp {
         }
         if self.current_tab != Tab::Research {
             self.dashboard.invalidate();
+        }
+        if self.current_tab != Tab::FamilyTree {
+            self.family_tree.invalidate_portraits();
         }
         if self.current_tab != Tab::People {
             self.portrait.invalidate();
@@ -1690,10 +1694,14 @@ impl KinforgeApp {
             let db = app.database();
             match db.atomic(|| Ok((db.list_all_relationships()?, db.list_all_events()?))) {
                 Ok((relationships, events)) => {
-                    if let Some(action) =
-                        self.family_tree
-                            .show(ui, &self.people, &relationships, &events, &id)
-                    {
+                    if let Some(action) = self.family_tree.show(
+                        ui,
+                        &self.people,
+                        &relationships,
+                        &events,
+                        &id,
+                        Some(app),
+                    ) {
                         match action {
                             family_tree::Action::Focus(id) => chosen = Some(id),
                             family_tree::Action::Profile(id) => {
