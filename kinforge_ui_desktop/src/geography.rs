@@ -326,6 +326,17 @@ impl Geography {
         self.controls_open = controls;
         self.locations_open = locations;
     }
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)]
+    pub(crate) fn qa_flight(&mut self) {
+        self.qa_local(true, 48.5, 7.8, 100.);
+        self.globe.fly_to(40.8098, -74.1869, 32768.);
+    }
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)]
+    pub(crate) fn qa_flight_arrived(&self) -> bool {
+        self.globe.qa_arrived(40.8098, -74.1869, 32768.)
+    }
     pub(crate) fn open_globe(&mut self) {
         self.globe_view = true;
     }
@@ -417,7 +428,7 @@ impl Geography {
         if let Some((lat, lon)) = display_coordinates(&self.references, place) {
             self.center = [lon, lat];
             self.zoom = 8.0;
-            self.globe.focus(lat, lon);
+            self.globe.fly_to(lat, lon, 1.);
         }
     }
     pub(crate) fn show(
@@ -538,8 +549,7 @@ impl Geography {
                 .controls(ui, &mut modern_year, self.globe_view)
         {
             self.center = [center.x as f64, center.y as f64];
-            self.globe.focus(center.y as f64, center.x as f64);
-            self.globe.magnify(zoom * 0.4);
+            self.globe.fly_to(center.y as f64,center.x as f64,zoom*0.4);
             self.zoom = zoom;
         }
         ui.collapsing("Historical layers and jurisdiction references", |ui| {

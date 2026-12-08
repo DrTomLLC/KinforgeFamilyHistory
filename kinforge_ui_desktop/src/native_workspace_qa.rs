@@ -16,6 +16,7 @@ const VIEWS: &[(&str, Tab)] = &[
     ("geo-evidence", Tab::Geography),
     ("map", Tab::Geography),
     ("globe-local", Tab::Geography),
+    ("globe-flight", Tab::Geography),
     ("map-local", Tab::Geography),
     ("map-deep", Tab::Geography),
     ("places", Tab::Places),
@@ -62,6 +63,7 @@ impl Capture {
             }
             "map" => self.app.geography.open_map(),
             "globe-local" => self.app.geography.qa_local(true, 40.8098, -74.1869, 32768.),
+            "globe-flight" => self.app.geography.qa_flight(),
             "map-local" => self
                 .app
                 .geography
@@ -94,7 +96,8 @@ impl eframe::App for Capture {
         }
         self.app.render(root);
         self.frames += 1;
-        if self.frames >= 8 && !self.pending {
+        let ready = VIEWS[self.index].0 != "globe-flight" || self.app.geography.qa_flight_arrived();
+        if ready && self.frames >= 8 && !self.pending {
             self.pending = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }

@@ -114,7 +114,81 @@ fn cluster_label(
                 && !centers.iter().any(|p| rect.expand(14.).contains(*p))
         })
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GlobePose {
+    lat: f64,
+    lon: f64,
+    zoom: f32,
+}
+fn wrap_lon(lon: f64) -> f64 {
+    (lon + 180.).rem_euclid(360.) - 180.
+}
+fn eased(t: f64) -> f64 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+#[derive(Clone, Copy, Debug)]
+struct GlobeFlight {
+    from: GlobePose,
+    to: GlobePose,
+    start: f64,
+    duration: f64,
+}
+impl GlobeFlight {
+    fn new(from: GlobePose, to: GlobePose, start: f64) -> Self {
+        let angular = (to.lat - from.lat)
+            .abs()
+            .max(wrap_lon(to.lon - from.lon).abs());
+        Self {
+            from,
+            to,
+            start,
+            duration: (0.55
+                + angular / 180. * 0.65
+                + ((to.zoom / from.zoom).ln().abs() as f64) * 0.06)
+                .clamp(0.55, 1.8),
+        }
+    }
+    fn sample(self, now: f64) -> (GlobePose, bool) {
+        let t = ((now - self.start) / self.duration).clamp(0., 1.);
+        if t >= 1. {
+            return (self.to, true);
+        }
+        if t <= 0. {
+            return (self.from, false);
+        }
+        let delta = wrap_lon(self.to.lon - self.from.lon);
+        let angular = delta.abs().max((self.to.lat - self.from.lat).abs());
+        // Pull back before a distant transfer at high magnification, then
+        // approach the target. A camera path is not a historical journey.
+        let overview = (45. / angular.max(0.001)).clamp(0.8, MAX_GLOBE_ZOOM as f64) as f32;
+        let transit = self.from.zoom.min(self.to.zoom).min(overview);
+        let log_lerp =
+            |a: f32, b: f32, x: f64| (a.ln() + (b.ln() - a.ln()) * eased(x) as f32).exp();
+        let (u, zoom) = if angular > 0.00001 && transit < self.from.zoom.max(self.to.zoom) * 0.8 {
+            if t < 0.25 {
+                (0., log_lerp(self.from.zoom, transit, t / 0.25))
+            } else if t < 0.75 {
+                (eased((t - 0.25) / 0.5), transit)
+            } else {
+                (1., log_lerp(transit, self.to.zoom, (t - 0.75) / 0.25))
+            }
+        } else {
+            (eased(t), log_lerp(self.from.zoom, self.to.zoom, t))
+        };
+        (
+            GlobePose {
+                lat: self.from.lat + (self.to.lat - self.from.lat) * u,
+                lon: wrap_lon(self.from.lon + delta * u),
+                zoom: zoom.clamp(0.8, MAX_GLOBE_ZOOM),
+            },
+            false,
+        )
+    }
+}
 pub(super) struct Globe {
+    flight: Option<GlobeFlight>,
+    pending: Option<GlobePose>,
     cluster_members: Vec<PlaceId>,
     lat: f64,
     lon: f64,
@@ -124,6 +198,8 @@ pub(super) struct Globe {
 impl Default for Globe {
     fn default() -> Self {
         Self {
+            flight: None,
+            pending: None,
             cluster_members: Vec::new(),
             lat: 35.,
             lon: -35.,
@@ -145,12 +221,65 @@ pub(super) struct Scene<'a> {
     pub connections: &'a [Connection],
 }
 impl Globe {
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)]
+    pub(super) fn qa_arrived(&self, lat: f64, lon: f64, zoom: f32) -> bool {
+        self.flight.is_none()
+            && self.pending.is_none()
+            && self.pose()
+                == GlobePose {
+                    lat,
+                    lon: wrap_lon(lon),
+                    zoom,
+                }
+    }
+    fn pose(&self) -> GlobePose {
+        GlobePose {
+            lat: self.lat,
+            lon: self.lon,
+            zoom: self.zoom,
+        }
+    }
+    fn cancel_flight(&mut self) {
+        self.flight = None;
+        self.pending = None;
+    }
+    fn advance_flight(&mut self, now: f64) -> bool {
+        if let Some(target) = self.pending.take() {
+            self.flight = Some(GlobeFlight::new(self.pose(), target, now));
+        }
+        if let Some(flight) = self.flight {
+            let (p, done) = flight.sample(now);
+            self.lat = p.lat;
+            self.lon = p.lon;
+            self.zoom = p.zoom;
+            if done {
+                self.flight = None;
+            }
+        }
+        self.flight.is_some()
+    }
+    pub(super) fn fly_to(&mut self, lat: f64, lon: f64, zoom: f32) {
+        if !lat.is_finite() || !lon.is_finite() || !zoom.is_finite() {
+            return;
+        }
+        self.pending = Some(GlobePose {
+            lat: lat.clamp(-90., 90.),
+            lon: wrap_lon(lon),
+            zoom: zoom.clamp(0.8, MAX_GLOBE_ZOOM),
+        });
+        self.cluster_members.clear();
+    }
+    #[allow(dead_code)] // Immediate positioning is used by isolated native QA.
     pub(super) fn focus(&mut self, lat: f64, lon: f64) {
+        self.cancel_flight();
         self.lat = lat;
         self.lon = lon;
         self.zoom = 1.;
     }
+    #[allow(dead_code)] // Immediate positioning is used by isolated native QA.
     pub(super) fn magnify(&mut self, zoom: f32) {
+        self.cancel_flight();
         self.zoom = zoom.clamp(0.8, MAX_GLOBE_ZOOM);
     }
 
@@ -160,6 +289,9 @@ impl Globe {
         scene: Scene<'_>,
         selected: &mut Option<PlaceId>,
     ) {
+        if self.advance_flight(ui.input(|i| i.time)) {
+            ui.ctx().request_repaint();
+        }
         ui.label(match self.mesh_status.load(Ordering::Acquire) {
             1 => "Native illuminated 3D world globe",
             2 => "3D renderer unavailable; projected reference fallback",
@@ -179,34 +311,43 @@ impl Globe {
         } = scene;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Reset globe").clicked() {
-                self.cluster_members.clear();
-                self.lat = 35.;
-                self.lon = -35.;
-                self.zoom = 1.;
+                self.fly_to(35., -35., 1.);
             }
             if ui.button("Center selected").clicked() {
                 if let Some((_, lat, lon)) = locations
                     .iter()
                     .find(|(p, _, _)| selected.as_ref() == Some(&p.id))
                 {
-                    let zoom = self.zoom;
-                    self.focus(*lat, *lon);
-                    self.magnify(zoom);
+                    self.fly_to(*lat, *lon, self.zoom);
                 }
             }
-            ui.add(
-                egui::Slider::new(&mut self.zoom, 0.8..=MAX_GLOBE_ZOOM)
-                    .logarithmic(true)
-                    .text("Magnification"),
-            );
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.zoom, 0.8..=MAX_GLOBE_ZOOM)
+                        .logarithmic(true)
+                        .text("Magnification"),
+                )
+                .changed()
+            {
+                self.cancel_flight();
+            }
             if ui.button("Local detail").clicked() {
                 if let Some((_, lat, lon)) = locations
                     .iter()
                     .find(|(p, _, _)| selected.as_ref() == Some(&p.id))
                 {
-                    self.focus(*lat, *lon);
-                    self.magnify(32768.);
+                    self.fly_to(*lat, *lon, 32768.);
                 }
+            }
+            let flying = self.flight.is_some() || self.pending.is_some();
+            if ui
+                .add_enabled(flying, egui::Button::new("Stop flight"))
+                .clicked()
+            {
+                self.cancel_flight();
+            }
+            if flying {
+                ui.ctx().request_repaint();
             }
             ui.label("Drag to rotate").on_hover_text(
                 "Drag to rotate, scroll to magnify, select a marker for location evidence.",
@@ -218,6 +359,7 @@ impl Globe {
             egui::Sense::click_and_drag(),
         );
         if response.dragged() {
+            self.cancel_flight();
             let delta = ui.input(|i| i.pointer.delta());
             let degrees_per_point = 150. / area.size().min_elem().max(1.) / self.zoom.max(0.8);
             self.lon =
@@ -226,7 +368,10 @@ impl Globe {
         }
         if response.hovered() {
             let d = ui.input(|i| i.smooth_scroll_delta.y);
-            self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, MAX_GLOBE_ZOOM);
+            if d != 0. {
+                self.cancel_flight();
+                self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, MAX_GLOBE_ZOOM);
+            }
         }
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 8., egui::Color32::from_rgb(13, 24, 36));
@@ -512,6 +657,52 @@ mod tests {
             .iter()
             .all(|p| (p.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 1e-5));
         assert!(arc(a, [0., 0., -1.]).is_empty());
+    }
+    #[test]
+    fn globe_flight_wraps_dateline_and_finishes_at_exact_target() {
+        let a = GlobePose {
+            lat: 20.,
+            lon: 179.,
+            zoom: 1.,
+        };
+        let b = GlobePose {
+            lat: 30.,
+            lon: -179.,
+            zoom: 1.,
+        };
+        let f = GlobeFlight::new(a, b, 5.);
+        assert_eq!(f.sample(5.).0, a);
+        let mid = f.sample(5. + f.duration * 0.5).0;
+        assert!(mid.lon.abs() > 179.9 && (mid.lat - 25.).abs() < 1e-9);
+        assert_eq!(f.sample(8.), (b, true));
+    }
+    #[test]
+    fn distant_deep_zoom_flight_pulls_back_and_is_cancellable() {
+        let mut g = Globe::default();
+        g.focus(40., -74.);
+        g.magnify(32768.);
+        let from = g.pose();
+        g.fly_to(48., 8., 32768.);
+        assert!(g.advance_flight(1.));
+        let f = g.flight.unwrap();
+        assert!(g.advance_flight(1. + f.duration * 0.5));
+        assert!(g.zoom < 2.);
+        g.cancel_flight();
+        let stopped = g.pose();
+        assert!(!g.advance_flight(10.));
+        assert_eq!(g.pose(), stopped);
+        assert_ne!(from, stopped);
+        g.fly_to(48., 8., 32768.);
+        g.advance_flight(11.);
+        assert!(!g.advance_flight(14.));
+        assert_eq!(
+            g.pose(),
+            GlobePose {
+                lat: 48.,
+                lon: 8.,
+                zoom: 32768.
+            }
+        );
     }
     #[test]
     fn globe_orientation_and_horizon() {
