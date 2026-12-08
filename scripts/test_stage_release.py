@@ -1,0 +1,178 @@
+"""Synthetic-only release staging tests. No network or real genealogy data."""
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import stage_release as s
+
+COMMIT = 'a' * 40
+
+
+class StageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.source = self.base / 'source'
+        self.root = self.base / 'stage'
+        self.source.mkdir()
+        self.root.mkdir()
+        (self.source / 'VERSION.txt').write_text(COMMIT + '\n')
+        for name in ('kinforge.exe', 'kinforge-desktop.exe'):
+            (self.source / name).write_bytes(('synthetic ' + name).encode())
+        self.bind_binaries()
+        self.archive()
+        self.pending = self.root / 'aaaaaaa-windows-x64.pending'
+        self.final = self.root / 'aaaaaaa-windows-x64'
+
+    def bind_binaries(self):
+        (self.source / 'SHA256SUMS.txt').write_text(''.join(
+            f'{s.hash_file(self.source / n)}  {n}\n'
+            for n in ('kinforge.exe', 'kinforge-desktop.exe')))
+
+    def archive(self, member='900/result.txt', bad_hash=False, duplicate=False):
+        data = b'SYNTHETIC QA ONLY\n'
+        h = hashlib.sha256(data).hexdigest() if not bad_hash else '0' * 64
+        file = self.source / 'private-qualification.zip'
+        with zipfile.ZipFile(file, 'w') as z:
+            z.writestr(member, data)
+            if duplicate:
+                z.writestr(member.upper(), data)
+            z.writestr('SHA256SUMS.txt', f'{h}  {member}\n')
+        (self.source / 'QUALIFICATION.txt').write_text('Synthetic qualification receipt\nArchive SHA256 ' + s.hash_file(file))
+
+    def run_stage(self, **kwargs):
+        return s.stage(self.source, self.root, reserve=0, **kwargs)
+
+    def start_pending(self):
+        _, hashes = s.package_info(self.source, s.GIB)
+        self.pending.mkdir()
+        (self.pending / s.INVENTORY).write_bytes(s.inventory(hashes))
+        return hashes
+
+    def test_stage_then_idempotent_verify(self):
+        self.assertEqual(self.run_stage(), ('staged and verified', self.final))
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.run_stage(), ('already verified', self.final))
+        self.assertEqual(len(list(self.final.iterdir())), 7)
+
+    def test_resume_verified_partial(self):
+        self.start_pending()
+        dest = self.pending / 'kinforge.exe'
+        dest.write_bytes((self.source / dest.name).read_bytes())
+        previous = dest.stat().st_mtime_ns
+        self.run_stage()
+        self.assertEqual((self.final / dest.name).stat().st_mtime_ns, previous)
+
+    def test_corrupt_source(self):
+        (self.source / 'kinforge.exe').write_bytes(b'wrong')
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_corrupt_evidence_even_if_receipt_rebound(self):
+        self.archive(bad_hash=True)
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertFalse(self.final.exists())
+
+    def test_traversal_member_rejected(self):
+        self.archive('../outside.txt')
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertFalse(self.final.exists())
+
+    def test_duplicate_archive_member_rejected(self):
+        self.archive(duplicate=True)
+        with self.assertRaises(s.StageError): self.run_stage()
+
+    def test_existing_release_never_overwritten(self):
+        self.run_stage()
+        before = (self.final / 'kinforge.exe').read_bytes()
+        (self.source / 'kinforge.exe').write_bytes(b'another executable')
+        self.bind_binaries()
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertEqual((self.final / 'kinforge.exe').read_bytes(), before)
+
+    def test_corrupt_pending_preserved(self):
+        self.start_pending()
+        dest = self.pending / 'kinforge.exe'
+        dest.write_bytes(b'corrupt')
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertEqual(dest.read_bytes(), b'corrupt')
+        self.assertFalse(self.final.exists())
+
+    def test_interrupted_part_preserved(self):
+        self.start_pending()
+        part = self.pending / 'kinforge.exe.part'
+        part.write_bytes(b'incomplete')
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertEqual(part.read_bytes(), b'incomplete')
+
+    def test_matching_partial_resumes(self):
+        self.start_pending()
+        original = (self.source / 'kinforge.exe').read_bytes()
+        part = self.pending / 'kinforge.exe.part'
+        part.write_bytes(original[:5])
+        self.run_stage()
+        self.assertEqual((self.final / 'kinforge.exe').read_bytes(), original)
+        self.assertFalse((self.final / part.name).exists())
+
+    def test_complete_part_promotes(self):
+        self.start_pending()
+        data = (self.source / 'kinforge.exe').read_bytes()
+        (self.pending / 'kinforge.exe.part').write_bytes(data)
+        self.run_stage()
+        self.assertEqual((self.final / 'kinforge.exe').read_bytes(), data)
+
+    def test_copy_failure_never_promotes_pending(self):
+        original_hash = s.hash_file
+        def disconnect(path):
+            if path.name == 'VERSION.txt.part':
+                raise OSError('simulated disconnect before promotion')
+            return original_hash(path)
+        with patch.object(s, 'hash_file', side_effect=disconnect):
+            with self.assertRaises(OSError): self.run_stage()
+        self.assertFalse(self.final.exists())
+        self.assertTrue(self.pending.exists())
+        self.assertTrue((self.pending / 'VERSION.txt.part').exists())
+        self.assertEqual(self.run_stage()[0], 'staged and verified')
+
+    def test_wrong_receipt(self):
+        (self.source / 'QUALIFICATION.txt').write_text('unbound')
+        with self.assertRaises(s.StageError): self.run_stage()
+
+    def test_unknown_source_file_rejected(self):
+        (self.source / 'private.db').write_bytes(b'synthetic')
+        with self.assertRaises(s.StageError): self.run_stage()
+
+    def test_budget_refusal(self):
+        with self.assertRaises(s.StageError): self.run_stage(byte_budget=1)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_reserve_refusal(self):
+        with self.assertRaises(s.StageError): s.stage(self.source, self.root, reserve=2**60)
+        self.assertFalse(self.final.exists())
+        self.assertFalse(self.pending.exists())
+
+    def test_exclusive_lease(self):
+        with s.lease(self.root / 'aaaaaaa-windows-x64.stage-lock'):
+            with self.assertRaises(OSError): self.run_stage()
+        self.assertEqual(self.run_stage()[0], 'staged and verified')
+
+    def test_symlink_rejected(self):
+        file = self.source / 'kinforge.exe'
+        target = self.base / 'other'
+        file.rename(target)
+        try: file.symlink_to(target)
+        except OSError: self.skipTest('Symlink creation unavailable')
+        with self.assertRaises(s.StageError): self.run_stage()
+
+    def test_missing_final_entry_refused(self):
+        self.run_stage()
+        (self.final / 'kinforge.exe').unlink()
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertFalse((self.final / 'kinforge.exe').exists())
+
+
+if __name__ == '__main__': unittest.main()
