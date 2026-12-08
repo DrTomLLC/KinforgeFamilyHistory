@@ -6,7 +6,7 @@ mod desktop_style;
 mod event_order;
 mod evidence_studio;
 mod proof_workspace;
-use desktop_style::apply_desktop_style;
+use desktop_style::{apply_appearance, apply_desktop_style, Appearance};
 mod family_tree;
 mod geographic_globe;
 mod geography;
@@ -64,6 +64,17 @@ fn main() -> eframe::Result {
             cc.egui_ctx
                 .data_mut(|d| d.insert_temp(egui::Id::new("kinforge-native-gl"), cc.gl.is_some()));
             let mut app = KinforgeApp::new();
+            app.appearance_path =
+                Config::default_config_path().map(|p| p.with_file_name("desktop-appearance"));
+            if let Some(path) = &app.appearance_path {
+                match Appearance::load(path) {
+                    Ok(appearance) => app.appearance = appearance,
+                    Err(error) => {
+                        app.appearance_status = format!("Could not load saved appearance: {error}")
+                    }
+                }
+            }
+            apply_appearance(&cc.egui_ctx, app.appearance);
             app.apply_startup(startup);
             Ok(Box::new(app))
         }),
@@ -491,6 +502,9 @@ struct KinforgeApp {
 
     current_tab: Tab,
     immersive_workspace: bool,
+    appearance: Appearance,
+    appearance_path: Option<PathBuf>,
+    appearance_status: String,
 
     // People
     people: Vec<Person>,
@@ -584,6 +598,9 @@ impl KinforgeApp {
             db_path_str: "kinforge.db".to_string(),
             current_tab: Tab::People,
             immersive_workspace: false,
+            appearance: Appearance::default(),
+            appearance_path: None,
+            appearance_status: String::new(),
             people: Vec::new(),
             people_search: String::new(),
             family_tree: family_tree::Tree::default(),
@@ -812,7 +829,7 @@ impl KinforgeApp {
                     ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new("Local-first genealogy software")
-                            .color(egui::Color32::GRAY),
+                            .color(desktop_style::tone(ui, [160, 171, 184], [73, 91, 108])),
                     );
                     ui.add_space(24.0);
                     ui.label("Database file:");
@@ -971,7 +988,7 @@ impl KinforgeApp {
                     ui.label(
                         egui::RichText::new(library)
                             .strong()
-                            .color(egui::Color32::from_rgb(113, 198, 220)),
+                            .color(desktop_style::tone(ui, [113, 198, 220], [24, 103, 128])),
                     )
                     .on_hover_text(&self.db_path_str);
                     ui.separator();
@@ -982,12 +999,9 @@ impl KinforgeApp {
                             let mut symbol = 0;
                             for &(group, tabs) in WORKSPACE_GROUPS {
                                 ui.add_space(3.0);
-                                ui.label(
-                                    egui::RichText::new(group)
-                                        .size(10.0)
-                                        .strong()
-                                        .color(egui::Color32::from_rgb(151, 166, 185)),
-                                );
+                                ui.label(egui::RichText::new(group).size(10.0).strong().color(
+                                    desktop_style::tone(ui, [151, 166, 185], [70, 88, 108]),
+                                ));
                                 for &(tab, label) in tabs {
                                     let active = self.current_tab == tab;
                                     let (rect, response) = ui.allocate_exact_size(
@@ -1000,9 +1014,17 @@ impl KinforgeApp {
                                             rect,
                                             5.0,
                                             if active {
-                                                egui::Color32::from_rgb(32, 81, 96)
+                                                desktop_style::tone(
+                                                    ui,
+                                                    [32, 81, 96],
+                                                    [193, 225, 235],
+                                                )
                                             } else {
-                                                egui::Color32::from_rgb(39, 49, 61)
+                                                desktop_style::tone(
+                                                    ui,
+                                                    [39, 49, 61],
+                                                    [224, 234, 242],
+                                                )
                                             },
                                         );
                                     }
@@ -1013,7 +1035,11 @@ impl KinforgeApp {
                                                 egui::vec2(3., rect.height() - 8.),
                                             ),
                                             2.0,
-                                            egui::Color32::from_rgb(113, 198, 220),
+                                            desktop_style::tone(
+                                                ui,
+                                                [113, 198, 220],
+                                                [24, 103, 128],
+                                            ),
                                         );
                                     }
                                     desktop_style::navigation_symbol(
@@ -1021,9 +1047,9 @@ impl KinforgeApp {
                                         rect.left_center() + egui::vec2(16., 0.),
                                         symbol,
                                         if active {
-                                            egui::Color32::from_rgb(154, 229, 243)
+                                            desktop_style::tone(ui, [154, 229, 243], [20, 95, 120])
                                         } else {
-                                            egui::Color32::from_rgb(152, 175, 196)
+                                            desktop_style::tone(ui, [152, 175, 196], [62, 91, 113])
                                         },
                                     );
                                     symbol += 1;
@@ -1033,9 +1059,9 @@ impl KinforgeApp {
                                         label,
                                         egui::FontId::proportional(13.0),
                                         if active {
-                                            egui::Color32::WHITE
+                                            desktop_style::tone(ui, [255, 255, 255], [15, 49, 66])
                                         } else {
-                                            egui::Color32::from_rgb(200, 214, 226)
+                                            desktop_style::tone(ui, [200, 214, 226], [33, 53, 70])
                                         },
                                     );
                                     response.widget_info(|| {
@@ -1928,7 +1954,7 @@ impl KinforgeApp {
                 ui.label(
                     egui::RichText::new(format!("{} / {} people", filtered.len(), total))
                         .small()
-                        .color(egui::Color32::GRAY),
+                        .color(desktop_style::tone(ui, [160, 171, 184], [73, 91, 108])),
                 );
                 ui.add_space(2.0);
 
@@ -1940,9 +1966,9 @@ impl KinforgeApp {
                             let selected = self.selected_person_id.as_ref() == Some(&person.id);
                             let sex_col = sex_color(&person.sex);
                             let label = egui::RichText::new(&name).color(if selected {
-                                egui::Color32::WHITE
+                                desktop_style::tone(ui, [255, 255, 255], [15, 49, 66])
                             } else {
-                                egui::Color32::LIGHT_GRAY
+                                desktop_style::tone(ui, [211, 211, 211], [29, 48, 64])
                             });
                             let resp = ui.add_sized(
                                 [ui.available_width(), 28.0],
@@ -1982,7 +2008,7 @@ impl KinforgeApp {
             if let Some(pid) = &selected_id {
                 let person_opt = self.people.iter().find(|p| &p.id == pid).cloned();
                 if let Some(person) = person_opt {
-                    let header=ui.label(egui::RichText::new("INDIVIDUAL PROFILE").size(11.0).color(egui::Color32::from_rgb(144,171,186)).strong());
+                    let header=ui.label(egui::RichText::new("INDIVIDUAL PROFILE").size(11.0).color(desktop_style::tone(ui, [144,171,186], [61,89,108])).strong());
                     if jump==Some("overview"){header.scroll_to_me_animation(Some(egui::Align::TOP),egui::style::ScrollAnimation::none());}
                     ui.label(egui::RichText::new(person.display_name()).size(31.0).strong());
                     ui.horizontal_wrapped(|ui| {
@@ -2063,7 +2089,7 @@ impl KinforgeApp {
                                 for role in roles{
                                     let rows=&groups[role];
                                     ui.add_space(5.);
-                                    ui.label(egui::RichText::new(format!("{role} ({})",rows.len())).strong().size(12.).color(egui::Color32::from_rgb(151,203,222)));
+                                    ui.label(egui::RichText::new(format!("{role} ({})",rows.len())).strong().size(12.).color(desktop_style::tone(ui, [151,203,222], [22,94,120])));
                                     for (id,name) in rows{
                                         ui.push_id(id.as_str(),|ui|{
                                             if tracked_control(ui.add_sized([ui.available_width(),28.],egui::Button::new(*name).wrap()),&format!("profile:relative:{id}")).clicked(){
@@ -2265,7 +2291,7 @@ impl KinforgeApp {
                 ui.vertical_centered(|ui| {
                     ui.label(
                         egui::RichText::new("Select a person from the list, or add a new one.")
-                            .color(egui::Color32::GRAY),
+                            .color(desktop_style::tone(ui,[160,171,184],[73,91,108])),
                     );
                 });
             }
@@ -2313,7 +2339,7 @@ impl KinforgeApp {
                     ui.label(
                         egui::RichText::new("Sex: Male / Female / Unknown")
                             .small()
-                            .color(egui::Color32::GRAY),
+                            .color(desktop_style::tone(ui, [160, 171, 184], [73, 91, 108])),
                     );
                     ui.add_space(4.0);
                     if tracked_control(ui.button("Save"), "person:save").clicked() {
@@ -2425,7 +2451,11 @@ impl KinforgeApp {
                                  Date: YYYY, YYYY-MM, YYYY-MM-DD, or original date wording",
                             )
                             .small()
-                            .color(egui::Color32::GRAY),
+                            .color(desktop_style::tone(
+                                ui,
+                                [160, 171, 184],
+                                [73, 91, 108],
+                            )),
                         );
                         ui.add_space(4.0);
                         if tracked_control(ui.button("Save"), "event:save").clicked() {
@@ -2539,7 +2569,7 @@ impl KinforgeApp {
                         ui.label(
                             egui::RichText::new("Type: ParentChild / Spouse / Sibling")
                                 .small()
-                                .color(egui::Color32::GRAY),
+                                .color(desktop_style::tone(ui, [160, 171, 184], [73, 91, 108])),
                         );
                         ui.add_space(4.0);
                         if ui.button("Save").clicked() {
@@ -2640,7 +2670,7 @@ impl KinforgeApp {
                 let source = match app.get_source(&id) {
                     Ok(s) => s, Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); return }
                 };
-                ui.small(egui::RichText::new("SOURCE RECORD").strong().color(egui::Color32::from_rgb(151,175,196)));
+                ui.small(egui::RichText::new("SOURCE RECORD").strong().color(desktop_style::tone(ui, [151,175,196], [58,83,104])));
                 ui.heading(&source.title);
                 egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.).inner_margin(12.).show(ui,|ui|{
                     ui.set_min_width(ui.available_width());
@@ -2924,7 +2954,7 @@ impl KinforgeApp {
                         let conflict=claims.iter().any(|other|other.id!=c.id && other.person_id==c.person_id
                             && other.field.trim().eq_ignore_ascii_case(c.field.trim())
                             && !other.proposed_value.trim().eq_ignore_ascii_case(c.proposed_value.trim()));
-                        if conflict {ui.colored_label(egui::Color32::YELLOW,"Competing recorded value — compare sources");}
+                        if conflict {ui.colored_label(crate::desktop_style::tone(ui,[250,216,110],[125,67,8]),"Competing recorded value — compare sources");}
                         if tracked_action(ui, "Review / edit claim").clicked() && self.claim_edit.is_none() {
                             self.claim_edit=Some((Some(c.clone()),c.clone()));
                         }
@@ -3537,7 +3567,11 @@ impl KinforgeApp {
                             self.notes_search_results.len()
                         ))
                         .small()
-                        .color(egui::Color32::GRAY),
+                        .color(desktop_style::tone(
+                            ui,
+                            [160, 171, 184],
+                            [73, 91, 108],
+                        )),
                     );
                     egui::ScrollArea::vertical()
                         .id_salt("notes_scroll")
@@ -3744,6 +3778,30 @@ impl KinforgeApp {
         egui::CentralPanel::default().show_inside(root, |ui| {
             egui::ScrollArea::vertical().id_salt("settings_workspace").show(ui,|ui|{
             ui.heading("Settings");
+            ui.add_space(8.);
+            ui.heading("Appearance");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Theme");
+                let mut appearance=self.appearance;
+                for option in [Appearance::Dark,Appearance::Light] {
+                    ui.selectable_value(&mut appearance,option,option.name());
+                }
+                if appearance!=self.appearance {
+                    let saved=self.appearance_path.as_ref().map(|p| appearance.save(p)).transpose();
+                    match saved {
+                        Ok(_) => {
+                            self.appearance=appearance;
+                            apply_appearance(ui.ctx(),appearance);
+                            self.appearance_status=if self.appearance_path.is_some() {"Appearance saved.".into()} else {"Appearance applied for this session.".into()};
+                            ui.ctx().request_repaint();
+                        }
+                        Err(error)=>self.appearance_status=format!("Appearance not changed: {error}"),
+                    }
+                }
+            });
+            if !self.appearance_status.is_empty() {ui.label(&self.appearance_status);}
+            ui.small("Family-space and archival visualization canvases retain their specialized palettes.");
+            ui.separator();
             ui.add_space(8.0);
 
             if let Some(app) = &self.app {
@@ -3826,7 +3884,7 @@ impl KinforgeApp {
                      The database path and unrelated configuration are not changed.",
                 )
                 .small()
-                .color(egui::Color32::GRAY),
+                .color(desktop_style::tone(ui,[160,171,184],[73,91,108])),
             );
 
             ui.add_space(8.0);

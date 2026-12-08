@@ -1,8 +1,85 @@
 use eframe::egui;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Appearance {
+    #[default]
+    Dark,
+    Light,
+}
+#[allow(dead_code)] // Standalone renderer examples do not persist user preferences.
+impl Appearance {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "Dark" => Some(Self::Dark),
+            "Light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+    pub(crate) fn load(path: &std::path::Path) -> std::io::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Unknown desktop appearance",
+                )
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+    pub(crate) fn save(self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let parent = path.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Appearance path has no parent",
+            )
+        })?;
+        std::fs::create_dir_all(parent)?;
+        let tmp = parent.join(format!("desktop-appearance-{}.pending", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        let result = (|| {
+            writeln!(file, "{}", self.name())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+}
+
+#[allow(dead_code)] // Standalone renderer examples use specialized canvas palettes.
+pub(crate) fn tone(ui: &egui::Ui, dark: [u8; 3], light: [u8; 3]) -> egui::Color32 {
+    let [r, g, b] = if ui.visuals().dark_mode { dark } else { light };
+    egui::Color32::from_rgb(r, g, b)
+}
+
 pub(crate) fn apply_desktop_style(ctx: &egui::Context) {
+    apply_appearance(ctx, Appearance::Dark);
+}
+
+pub(crate) fn apply_appearance(ctx: &egui::Context, appearance: Appearance) {
+    ctx.set_theme(match appearance {
+        Appearance::Dark => egui::ThemePreference::Dark,
+        Appearance::Light => egui::ThemePreference::Light,
+    });
     let mut style = (*ctx.global_style()).clone();
-    style.visuals = egui::Visuals::dark();
+    style.visuals = match appearance {
+        Appearance::Dark => egui::Visuals::dark(),
+        Appearance::Light => egui::Visuals::light(),
+    };
     let v = &mut style.visuals;
     v.panel_fill = egui::Color32::from_rgb(21, 28, 39);
     v.window_fill = egui::Color32::from_rgb(29, 40, 53);
@@ -26,6 +103,28 @@ pub(crate) fn apply_desktop_style(ctx: &egui::Context) {
     v.widgets.active.weak_bg_fill = egui::Color32::from_rgb(43, 104, 124);
     v.widgets.inactive.bg_stroke = egui::Stroke::new(1_f32, egui::Color32::from_rgb(57, 73, 89));
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1_f32, egui::Color32::from_rgb(104, 178, 203));
+    if appearance == Appearance::Light {
+        v.panel_fill = egui::Color32::from_rgb(244, 247, 250);
+        v.window_fill = egui::Color32::from_rgb(255, 255, 255);
+        v.window_stroke.color = egui::Color32::from_rgb(177, 193, 205);
+        v.extreme_bg_color = egui::Color32::from_rgb(255, 255, 255);
+        v.faint_bg_color = egui::Color32::from_rgb(231, 237, 243);
+        v.widgets.inactive.bg_fill = egui::Color32::from_rgb(227, 234, 241);
+        v.widgets.hovered.bg_fill = egui::Color32::from_rgb(205, 225, 234);
+        v.widgets.active.bg_fill = egui::Color32::from_rgb(187, 219, 230);
+        v.widgets.inactive.weak_bg_fill = v.widgets.inactive.bg_fill;
+        v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
+        v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
+        v.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(47, 64, 80);
+        v.widgets.inactive.fg_stroke.color = egui::Color32::from_rgb(29, 48, 64);
+        v.widgets.hovered.fg_stroke.color = egui::Color32::from_rgb(19, 52, 69);
+        v.widgets.active.fg_stroke.color = egui::Color32::from_rgb(15, 49, 66);
+        v.widgets.inactive.bg_stroke.color = egui::Color32::from_rgb(175, 191, 205);
+        v.widgets.hovered.bg_stroke.color = egui::Color32::from_rgb(40, 112, 137);
+        v.selection.bg_fill = egui::Color32::from_rgb(193, 225, 235);
+        v.selection.stroke.color = egui::Color32::from_rgb(15, 49, 66);
+        v.hyperlink_color = egui::Color32::from_rgb(20, 96, 126);
+    }
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(12);
     style.spacing.menu_margin = egui::Margin::same(8);
@@ -166,10 +265,10 @@ pub(crate) fn navigation_symbol(
 #[allow(dead_code)] // Standalone renderer examples do not use dashboard metrics.
 pub(crate) fn metric_tile(ui: &mut egui::Ui, value: usize, label: &str, accent: egui::Color32) {
     egui::Frame::new()
-        .fill(egui::Color32::from_rgb(30, 42, 56))
+        .fill(tone(ui, [30, 42, 56], [231, 239, 245]))
         .stroke(egui::Stroke::new(
             1_f32,
-            egui::Color32::from_rgb(58, 77, 95),
+            tone(ui, [58, 77, 95], [174, 193, 207]),
         ))
         .corner_radius(8.)
         .inner_margin(10.)
@@ -185,4 +284,36 @@ pub(crate) fn metric_tile(ui: &mut egui::Ui, value: usize, label: &str, accent: 
                 ui.label(egui::RichText::new(label).size(12.));
             });
         });
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    #[test]
+    fn appearance_round_trip_and_invalid_preference() {
+        let dir =
+            std::env::temp_dir().join(format!("kinforge-appearance-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("desktop-appearance");
+        assert_eq!(Appearance::load(&path).unwrap(), Appearance::Dark);
+        Appearance::Light.save(&path).unwrap();
+        assert_eq!(Appearance::load(&path).unwrap(), Appearance::Light);
+        Appearance::Dark.save(&path).unwrap();
+        assert_eq!(Appearance::load(&path).unwrap(), Appearance::Dark);
+        std::fs::write(&path, "invalid").unwrap();
+        assert!(Appearance::load(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn light_and_dark_have_distinct_high_contrast_surfaces() {
+        let ctx = egui::Context::default();
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            apply_appearance(&ctx, appearance);
+            let v = &ctx.global_style().visuals;
+            assert_eq!(v.dark_mode, appearance == Appearance::Dark);
+            let a = v.panel_fill.r() as i32;
+            let b = v.widgets.noninteractive.fg_stroke.color.r() as i32;
+            assert!((a - b).abs() > 140);
+        }
+    }
 }

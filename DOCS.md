@@ -846,3 +846,7 @@ Spatial person labels display the exact direct recorded role relative to the foc
 
 ### Solid spatial person plaques (2026-12-08)
 The native family scene now renders camera-facing, chamfered, extruded portrait and name plaques with front, back and side faces in the same depth-tested GPU mesh as relationship tubes. The convex-plane intersection used for selection matches the plaque geometry. Nameplates are positioned in a safe foreground depth layer to prevent tubes from obscuring names and roles; when there is insufficient projection headroom, nameplates retain the readable projected fallback. Names, roles and explicitly linked photo thumbnails remain screen-aligned for legibility. Plaques are not modeled human likenesses. Collision-aware labels and direct recorded roles are preserved.
+
+
+### Desktop appearance (2026-12-08)
+Settings > Appearance offers Dark and Light. The desktop preference is saved independently of the genealogy library and backup configuration, with a synchronized temporary file and replacement; invalid or unavailable preferences are reported, and the default is Dark. Custom navigation, profile, research summary tiles, person rows and evidence/backup warning colors adapt to the theme. Spatial, map and archival visualization canvases retain their specialist palettes.

@@ -107,7 +107,7 @@ impl KinforgeApp {
             ui.label(format!("Active database: {}",app.config.database_path.display()));
             ui.label("Settings apply to this session and future sessions using this configuration file.");
             if BackupPolicy::from_config(&app.config)!=e.draft&&e.expected.as_ref().is_some_and(|cfg|BackupPolicy::from_config(cfg)!=e.active){
-                ui.colored_label(egui::Color32::YELLOW,"Saved configuration differs from the active session; review the values before applying.");
+                ui.colored_label(crate::desktop_style::tone(ui,[250,216,110],[125,67,8]),"Saved configuration differs from the active session; review the values before applying.");
             }
             ui.add_enabled_ui(!self.settings_saving,|ui|{
                 let before=e.policy();
@@ -120,7 +120,7 @@ impl KinforgeApp {
                 ui.label("Use a different physical drive or NAS for independent recovery. Changing destination keeps existing copies; retention applies on future verified backups.");
                 ui.label("Protected recovery points are never pruned by ordinary retention.");
                 if before!=e.policy(){e.confirmed=false;e.error=None;}
-                if e.weakens(){ui.colored_label(egui::Color32::YELLOW,"This change reduces backup protection.");ui.checkbox(&mut e.confirmed,"I understand and approve the reduction.");}
+                if e.weakens(){ui.colored_label(crate::desktop_style::tone(ui,[250,216,110],[125,67,8]),"This change reduces backup protection.");ui.checkbox(&mut e.confirmed,"I understand and approve the reduction.");}
                 ui.horizontal(|ui|{
                     save=tracked_action(ui,"Save backup settings").clicked();
                     reload=tracked_action(ui,"Reload settings").clicked();

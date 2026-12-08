@@ -201,6 +201,10 @@ pub(super) fn run() -> eframe::Result {
         .to_string_lossy()
         .parse::<f32>()
         .unwrap();
+    let appearance = args
+        .next()
+        .map(|arg| Appearance::parse(&arg.to_string_lossy()).expect("Dark or Light"))
+        .unwrap_or_default();
     assert!(
         args.next().is_none()
             && width.is_finite()
@@ -228,6 +232,7 @@ pub(super) fn run() -> eframe::Result {
     .unwrap();
     let relations = db.database().list_all_relationships().unwrap();
     let mut app = KinforgeApp::new();
+    app.appearance = appearance;
     app.app = Some(db);
     app.db_path_str = reference
         .with_file_name("Private-QA.db")
@@ -259,7 +264,7 @@ pub(super) fn run() -> eframe::Result {
             ..Default::default()
         },
         Box::new(move |cc| {
-            apply_desktop_style(&cc.egui_ctx);
+            apply_appearance(&cc.egui_ctx, appearance);
             cc.egui_ctx
                 .data_mut(|d| d.insert_temp(egui::Id::new("kinforge-native-gl"), cc.gl.is_some()));
             assert!(cc.gl.is_some(), "native OpenGL required");

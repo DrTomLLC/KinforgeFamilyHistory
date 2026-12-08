@@ -173,27 +173,27 @@ impl Dashboard {
                 (
                     d.conflicts.len(),
                     "Competing fields",
-                    egui::Color32::from_rgb(244, 185, 111),
+                    desktop_style::tone(ui, [244, 185, 111], [128, 70, 15]),
                 ),
                 (
                     d.tasks.len(),
                     "Open tasks",
-                    egui::Color32::from_rgb(151, 218, 233),
+                    desktop_style::tone(ui, [151, 218, 233], [20, 96, 126]),
                 ),
                 (
                     d.missing.len(),
                     "Missing vital events",
-                    egui::Color32::from_rgb(190, 204, 220),
+                    desktop_style::tone(ui, [190, 204, 220], [52, 74, 95]),
                 ),
                 (
                     d.uncited.len(),
                     "Uncited events",
-                    egui::Color32::from_rgb(244, 185, 111),
+                    desktop_style::tone(ui, [244, 185, 111], [128, 70, 15]),
                 ),
                 (
                     d.duplicates.len(),
                     "Name-match groups",
-                    egui::Color32::from_rgb(190, 204, 220),
+                    desktop_style::tone(ui, [190, 204, 220], [52, 74, 95]),
                 ),
             ] {
                 desktop_style::metric_tile(ui, value, label, accent);

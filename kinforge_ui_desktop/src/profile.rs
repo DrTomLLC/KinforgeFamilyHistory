@@ -61,10 +61,14 @@ impl Portrait {
         }
         let mut media = false;
         egui::Frame::new()
-            .fill(egui::Color32::from_rgb(27, 39, 52))
+            .fill(crate::desktop_style::tone(
+                ui,
+                [27, 39, 52],
+                [231, 239, 245],
+            ))
             .stroke(egui::Stroke::new(
                 1_f32,
-                egui::Color32::from_rgb(56, 77, 94),
+                crate::desktop_style::tone(ui, [56, 77, 94], [174, 193, 207]),
             ))
             .corner_radius(12.0)
             .inner_margin(12)
@@ -140,11 +144,13 @@ impl Portrait {
                                     })
                                     .unwrap_or_default();
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(label)
-                                            .strong()
-                                            .color(egui::Color32::from_rgb(141, 200, 218)),
-                                    );
+                                    ui.label(egui::RichText::new(label).strong().color(
+                                        crate::desktop_style::tone(
+                                            ui,
+                                            [141, 200, 218],
+                                            [20, 96, 126],
+                                        ),
+                                    ));
                                     ui.label(egui::RichText::new(date).strong());
                                     if !place.is_empty() {
                                         ui.weak(place);
@@ -158,7 +164,11 @@ impl Portrait {
                                 egui::RichText::new(events.len().to_string())
                                     .size(20.)
                                     .strong()
-                                    .color(egui::Color32::from_rgb(141, 200, 218)),
+                                    .color(crate::desktop_style::tone(
+                                        ui,
+                                        [141, 200, 218],
+                                        [20, 96, 126],
+                                    )),
                             );
                             ui.label("Recorded events");
                             ui.separator();
@@ -166,7 +176,11 @@ impl Portrait {
                                 egui::RichText::new(relationships.len().to_string())
                                     .size(20.)
                                     .strong()
-                                    .color(egui::Color32::from_rgb(141, 200, 218)),
+                                    .color(crate::desktop_style::tone(
+                                        ui,
+                                        [141, 200, 218],
+                                        [20, 96, 126],
+                                    )),
                             );
                             ui.label("Recorded links");
                         });
@@ -313,7 +327,11 @@ impl Research {
             ui.columns(count, |columns| {
                 for (ui, (value, label)) in columns.iter_mut().zip(row) {
                     egui::Frame::new()
-                        .fill(egui::Color32::from_rgb(34, 44, 56))
+                        .fill(crate::desktop_style::tone(
+                            ui,
+                            [34, 44, 56],
+                            [231, 237, 243],
+                        ))
                         .corner_radius(7.0)
                         .inner_margin(10)
                         .show(ui, |ui| {
@@ -322,7 +340,11 @@ impl Research {
                                 egui::RichText::new(value.to_string())
                                     .size(26.)
                                     .strong()
-                                    .color(egui::Color32::from_rgb(113, 198, 220)),
+                                    .color(crate::desktop_style::tone(
+                                        ui,
+                                        [113, 198, 220],
+                                        [20, 96, 126],
+                                    )),
                             );
                             ui.label(egui::RichText::new(*label).size(13.));
                         });
