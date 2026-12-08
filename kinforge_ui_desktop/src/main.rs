@@ -4666,6 +4666,30 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn family_tool_panels_toggle_without_leaving_workspace() {
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_in_memory().unwrap();
+        app.add_person(Some("Example"), None, Sex::Unknown, None)
+            .unwrap();
+        ui.app = Some(app);
+        ui.refresh_people();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        click(&ctx, &mut ui, size, "tab:FamilyTree");
+        for (key, expected) in [
+            ("tree:path", (true, false, false)),
+            ("tree:export", (false, true, false)),
+            ("tree:legend", (false, false, true)),
+        ] {
+            click(&ctx, &mut ui, size, key);
+            assert_eq!(ui.family_tree.panel_visibility(), expected);
+            click(&ctx, &mut ui, size, key);
+            assert_eq!(ui.family_tree.panel_visibility(), (false, false, false));
+        }
+        assert_eq!(ui.current_tab, Tab::FamilyTree);
+    }
+    #[test]
     fn geographic_panels_toggle_without_leaving_workspace() {
         let mut ui = KinforgeApp::new();
         ui.app = Some(Application::open_in_memory().unwrap());

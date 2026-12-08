@@ -116,6 +116,7 @@ pub(super) struct Spatial {
     pan: egui::Vec2,
     zoom: f32,
     solid_mesh: bool,
+    camera_open: bool,
     mesh_status: Arc<AtomicU8>,
 }
 
@@ -129,6 +130,7 @@ impl Default for Spatial {
             pan: egui::Vec2::ZERO,
             zoom: 1.0,
             solid_mesh: true,
+            camera_open: false,
             mesh_status: Arc::new(AtomicU8::new(0)),
         }
     }
@@ -254,6 +256,11 @@ fn sphere_hit(
 }
 
 impl Spatial {
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)]
+    pub(super) fn qa_camera(&mut self, open: bool) {
+        self.camera_open = open;
+    }
     pub(super) fn invalidate_portraits(&mut self) {
         self.photos.clear();
     }
@@ -341,63 +348,75 @@ impl Spatial {
                 ui.ctx().request_repaint();
             }
         }
-        ui.collapsing("Camera controls", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(
-                        egui::Slider::new(
-                            &mut self.yaw,
-                            -std::f32::consts::PI..=std::f32::consts::PI,
-                        )
-                        .text("Orbit"),
-                    )
-                    .changed()
-                {
-                    self.flight = None;
-                }
-                if ui
-                    .add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"))
-                    .changed()
-                {
-                    self.flight = None;
-                }
-                if ui
-                    .add(
-                        egui::Slider::new(&mut self.zoom, 0.35..=12.)
-                            .logarithmic(true)
-                            .text("3D zoom"),
-                    )
-                    .changed()
-                {
-                    self.flight = None;
-                }
-                if ui.button("Front").clicked() {
-                    self.fly_to(
-                        ui.ctx(),
-                        CameraPose {
-                            yaw: 0.,
-                            pitch: 0.,
-                            pan: egui::Vec2::ZERO,
-                            zoom: self.zoom,
-                        },
-                    );
-                }
-                if ui.button("Oblique").clicked() {
-                    self.fly_to(
-                        ui.ctx(),
-                        CameraPose {
-                            yaw: 0.6,
-                            pitch: -0.35,
-                            pan: egui::Vec2::ZERO,
-                            zoom: self.zoom,
-                        },
-                    );
-                }
-                if ui.button("Reset camera").clicked() {
-                    self.fit_animated(ui.ctx());
-                }
-            });
-        });
+        if self.camera_open {
+            let mut open = self.camera_open;
+            egui::Window::new("3D camera controls")
+                .id(egui::Id::new("tree_camera_window"))
+                .default_pos(ui.cursor().min + egui::vec2(12., 44.))
+                .constrain_to(ui.available_rect_before_wrap().shrink2(egui::vec2(0., 36.)))
+                .open(&mut open)
+                .default_width(350.)
+                .max_height(300.)
+                .vscroll(true)
+                .show(ui.ctx(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add(
+                                egui::Slider::new(
+                                    &mut self.yaw,
+                                    -std::f32::consts::PI..=std::f32::consts::PI,
+                                )
+                                .text("Orbit"),
+                            )
+                            .changed()
+                        {
+                            self.flight = None;
+                        }
+                        if ui
+                            .add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"))
+                            .changed()
+                        {
+                            self.flight = None;
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.zoom, 0.35..=12.)
+                                    .logarithmic(true)
+                                    .text("3D zoom"),
+                            )
+                            .changed()
+                        {
+                            self.flight = None;
+                        }
+                        if ui.button("Front").clicked() {
+                            self.fly_to(
+                                ui.ctx(),
+                                CameraPose {
+                                    yaw: 0.,
+                                    pitch: 0.,
+                                    pan: egui::Vec2::ZERO,
+                                    zoom: self.zoom,
+                                },
+                            );
+                        }
+                        if ui.button("Oblique").clicked() {
+                            self.fly_to(
+                                ui.ctx(),
+                                CameraPose {
+                                    yaw: 0.6,
+                                    pitch: -0.35,
+                                    pan: egui::Vec2::ZERO,
+                                    zoom: self.zoom,
+                                },
+                            );
+                        }
+                        if ui.button("Reset camera").clicked() {
+                            self.fit_animated(ui.ctx());
+                        }
+                    });
+                });
+            self.camera_open = open;
+        }
         let available = spatial_mesh::native_available(ui.ctx());
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -411,10 +430,13 @@ impl Spatial {
             }
             if self.solid_mesh && available {
                 ui.label(match self.mesh_status.load(Ordering::Acquire) {
-                    1 => "Depth-tested OpenGL meshes",
+                    1 => "GPU active",
                     2 => "Native renderer unavailable; projected fallback",
                     _ => "Initializing native 3D",
                 });
+            }
+            if ui.selectable_label(self.camera_open, "Camera").clicked() {
+                self.camera_open = !self.camera_open;
             }
             if ui.button("Fit tree").clicked() {
                 self.fit_animated(ui.ctx());

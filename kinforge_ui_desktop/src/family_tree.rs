@@ -27,6 +27,9 @@ pub(crate) struct Tree {
     show_pedigree: bool,
     path_target: Option<PersonId>,
     path_search: String,
+    path_open: bool,
+    export_open: bool,
+    legend_open: bool,
 }
 
 impl Default for Tree {
@@ -44,6 +47,9 @@ impl Default for Tree {
             show_pedigree: false,
             path_target: None,
             path_search: String::new(),
+            path_open: false,
+            export_open: false,
+            legend_open: false,
         }
     }
 }
@@ -424,6 +430,18 @@ pub(crate) enum Action {
     Profile(PersonId),
 }
 impl Tree {
+    #[cfg(test)]
+    pub(crate) fn panel_visibility(&self) -> (bool, bool, bool) {
+        (self.path_open, self.export_open, self.legend_open)
+    }
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)]
+    pub(crate) fn qa_panels(&mut self, path: bool, export: bool, legend: bool, camera: bool) {
+        self.path_open = path;
+        self.export_open = export;
+        self.legend_open = legend;
+        self.spatial.qa_camera(camera);
+    }
     pub(crate) fn invalidate_portraits(&mut self) {
         self.spatial.invalidate_portraits();
     }
@@ -457,7 +475,33 @@ impl Tree {
         let mut action = None;
         let mut center_chart = self.last_focal.as_ref() != Some(focal);
         self.last_focal = Some(focal.clone());
-        ui.heading(format!("Family of {}", name(focal)));
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Family of {}", name(focal)));
+            if crate::tracked_control(
+                ui.selectable_label(self.path_open, "Relationship path"),
+                "tree:path",
+            )
+            .clicked()
+            {
+                self.path_open = !self.path_open;
+            }
+            if crate::tracked_control(
+                ui.selectable_label(self.export_open, "Print / export"),
+                "tree:export",
+            )
+            .clicked()
+            {
+                self.export_open = !self.export_open;
+            }
+            if crate::tracked_control(
+                ui.selectable_label(self.legend_open, "Legend"),
+                "tree:legend",
+            )
+            .clicked()
+            {
+                self.legend_open = !self.legend_open;
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.direction, Direction::Family, "Immediate family");
             ui.selectable_value(&mut self.direction, Direction::Extended, "Extended network");
@@ -517,8 +561,10 @@ impl Tree {
                 return action;
             }
         }
-        let mut highlight = HashSet::new();
-        ui.collapsing("Explore relationship path",|ui|{
+        let tool_bounds = ui.available_rect_before_wrap();
+        if self.path_open {
+            let mut open = self.path_open;
+            egui::Window::new("Explore relationship path").id(egui::Id::new("tree_path_window")).default_pos(tool_bounds.min + egui::vec2(12., 12.)).constrain_to(tool_bounds).open(&mut open).default_width(410.).max_height(380.).vscroll(true).show(ui.ctx(),|ui|{
             ui.label("Find the shortest chain of recorded links. This is not a genetic relatedness calculation.");
             ui.horizontal_wrapped(|ui|{
                 ui.add(egui::TextEdit::singleline(&mut self.path_search).hint_text("Search destination").desired_width(150.0));
@@ -542,7 +588,7 @@ impl Tree {
                                 ui.label(name(&current));ui.label(relation_label(edge,&current));
                                 if ui.link(name(next)).clicked(){action=Some(Action::Focus(next.clone()));}
                             });
-                            highlight.insert(edge.id.clone());current=next.clone();
+                            current=next.clone();
                         }
                         ui.label("Gold highlights indicate path links visible in the selected chart.");
                     }
@@ -550,8 +596,18 @@ impl Tree {
                 }
             }
         });
+            self.path_open = open;
+        }
+        let highlight: HashSet<_> = self
+            .path_target
+            .as_ref()
+            .and_then(|target| shortest_path(focal, target, relationships, people))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|edge| edge.id.clone())
+            .collect();
         if !self.show_spatial {
-            ui.label("Select a card to explore that person. Open profile to edit. Scroll to pan.");
+            ui.small("Select a card to explore that person. Open profile to edit. Scroll to pan.");
         }
         if self.direction != Direction::Family {
             ui.checkbox(&mut self.biological_only, "Biological lineage only");
@@ -574,44 +630,69 @@ impl Tree {
                 "Chart capped at 300 individuals. Select a branch or reduce generations.",
             );
         }
-        ui.collapsing("Print / export this chart", |ui| {
-            ui.label("Local HTML includes private family information. Choose a new file.");
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.export_path)
-                        .hint_text("Full path to new chart.html"),
-                );
-                if ui.button("Export chart").clicked() {
-                    let title = format!("{} — {:?}", name(focal), self.direction);
-                    self.export_status = match export_chart(
-                        std::path::Path::new(self.export_path.trim()),
-                        &title,
-                        &g,
-                        &names,
-                        self.direction,
-                    ) {
-                        Ok(()) => "Chart saved. Open the local HTML file to print.".into(),
-                        Err(e) => format!("Export refused: {e}"),
-                    };
-                }
-            });
-            if !self.export_status.is_empty() {
-                ui.label(&self.export_status);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (kind, label) in [
-                (RelationshipType::ParentChild, "Biological"),
-                (RelationshipType::Spouse, "Spouse"),
-                (RelationshipType::AdoptiveParent, "Adoptive"),
-                (RelationshipType::StepParent, "Step"),
-                (RelationshipType::Foster, "Foster"),
-                (RelationshipType::Sibling, "Sibling"),
-                (RelationshipType::Godparent, "Godparent"),
-            ] {
-                ui.colored_label(relationship_color(&kind), label);
-            }
-        });
+        if self.export_open {
+            let mut open = self.export_open;
+            egui::Window::new("Print / export this chart")
+                .id(egui::Id::new("tree_export_window"))
+                .default_pos(tool_bounds.min + egui::vec2(12., 12.))
+                .constrain_to(tool_bounds)
+                .open(&mut open)
+                .default_width(420.)
+                .max_height(280.)
+                .vscroll(true)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Local HTML includes private family information. Choose a new file.");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.export_path)
+                                .hint_text("Full path to new chart.html"),
+                        );
+                        if ui.button("Export chart").clicked() {
+                            let title = format!("{} — {:?}", name(focal), self.direction);
+                            self.export_status = match export_chart(
+                                std::path::Path::new(self.export_path.trim()),
+                                &title,
+                                &g,
+                                &names,
+                                self.direction,
+                            ) {
+                                Ok(()) => "Chart saved. Open the local HTML file to print.".into(),
+                                Err(e) => format!("Export refused: {e}"),
+                            };
+                        }
+                    });
+                    if !self.export_status.is_empty() {
+                        ui.label(&self.export_status);
+                    }
+                });
+            self.export_open = open;
+        }
+        if self.legend_open {
+            let mut open = self.legend_open;
+            egui::Window::new("Relationship legend")
+                .id(egui::Id::new("tree_legend_window"))
+                .default_pos(tool_bounds.min + egui::vec2(12., 12.))
+                .constrain_to(tool_bounds)
+                .open(&mut open)
+                .default_width(320.)
+                .show(ui.ctx(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (kind, label) in [
+                            (RelationshipType::ParentChild, "Biological"),
+                            (RelationshipType::Spouse, "Spouse"),
+                            (RelationshipType::AdoptiveParent, "Adoptive"),
+                            (RelationshipType::StepParent, "Step"),
+                            (RelationshipType::Foster, "Foster"),
+                            (RelationshipType::Sibling, "Sibling"),
+                            (RelationshipType::Godparent, "Godparent"),
+                        ] {
+                            ui.colored_label(relationship_color(&kind), label);
+                        }
+                    });
+                    ui.small("Gold links identify the selected recorded relationship path.");
+                });
+            self.legend_open = open;
+        }
         if self.show_spatial {
             if center_chart {
                 self.spatial.reset();

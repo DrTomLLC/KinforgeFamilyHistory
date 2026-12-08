@@ -7,6 +7,9 @@ const VIEWS: &[(&str, Tab)] = &[
     ("family", Tab::FamilyTree),
     ("spatial", Tab::FamilyTree),
     ("immersive-tree", Tab::FamilyTree),
+    ("tree-path", Tab::FamilyTree),
+    ("tree-export", Tab::FamilyTree),
+    ("tree-camera", Tab::FamilyTree),
     ("immersive-globe", Tab::Geography),
     ("globe", Tab::Geography),
     ("geo-controls", Tab::Geography),
@@ -43,9 +46,17 @@ impl Capture {
         self.app
             .geography
             .qa_panels(name == "geo-controls", name == "geo-evidence");
+        self.app.family_tree.qa_panels(
+            name == "tree-path",
+            name == "tree-export",
+            false,
+            name == "tree-camera",
+        );
         match name {
             "family" => self.app.family_tree.open_chart(),
-            "spatial" | "immersive-tree" => self.app.family_tree.open_spatial(),
+            "spatial" | "immersive-tree" | "tree-path" | "tree-export" | "tree-camera" => {
+                self.app.family_tree.open_spatial()
+            }
             "globe" | "immersive-globe" | "geo-controls" | "geo-evidence" => {
                 self.app.geography.open_globe()
             }
