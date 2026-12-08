@@ -24,6 +24,8 @@ const VIEWS: &[(&str, Tab)] = &[
     ("evidence", Tab::Evidence),
     ("sources", Tab::Sources),
     ("documents", Tab::Media),
+    ("document-reading", Tab::Media),
+    ("document-research", Tab::Media),
     ("tasks", Tab::Tasks),
     ("reports", Tab::Reports),
     ("exchange", Tab::ImportExport),
@@ -53,6 +55,14 @@ impl Capture {
             false,
             name == "tree-camera",
         );
+        self.app.media_library.qa_close_preview();
+        if matches!(name, "document-reading" | "document-research") {
+            if let Some(app) = self.app.app.as_ref() {
+                self.app
+                    .media_library
+                    .qa_preview(app, name == "document-reading");
+            }
+        }
         match name {
             "family" => self.app.family_tree.open_chart(),
             "spatial" | "immersive-tree" | "tree-path" | "tree-export" | "tree-camera" => {

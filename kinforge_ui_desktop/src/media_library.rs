@@ -7,6 +7,8 @@ type Target = (MediaEntityType, String);
 #[derive(Default)]
 pub(super) struct Library {
     search: String,
+    #[cfg(feature = "native-qa")]
+    qa_full_width: bool,
     comparison: Option<DocumentComparison>,
     bulk: bulk_media::Bulk,
     selected: Option<MediaId>,
@@ -69,7 +71,36 @@ pub(super) fn draw_rotated_image(
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageFit {
+    Manual,
+    Width,
+    Page,
+}
+fn fitted_zoom(
+    size: egui::Vec2,
+    rotation: u8,
+    viewport: egui::Vec2,
+    mode: PageFit,
+    manual: f32,
+) -> f32 {
+    let size = if rotation % 2 == 1 {
+        egui::vec2(size.y, size.x)
+    } else {
+        size
+    };
+    let width = viewport.x.max(1.) / size.x.max(1.);
+    let height = viewport.y.max(1.) / size.y.max(1.);
+    match mode {
+        PageFit::Manual => manual,
+        PageFit::Width => width,
+        PageFit::Page => width.min(height),
+    }
+    .clamp(0.01, 8.)
+}
 struct Preview {
+    fit: PageFit,
+    show_research: bool,
     text: String,
     image: Option<egui::TextureHandle>,
     research: Vec<ResearchSection>,
@@ -580,6 +611,25 @@ impl Library {
             target: self.filter.clone(),
         });
     }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_preview(&mut self, app: &Application, full_width: bool) {
+        self.preview = None;
+        if let Ok(records) = app.list_original_info() {
+            if let Some(info) = records.iter().find(|o| {
+                let n = o.filename.to_lowercase();
+                n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".png")
+            }) {
+                self.selected = Some(info.media_id.clone());
+                self.preview = Some((info.media_id.clone(), None));
+                self.qa_full_width = full_width;
+            }
+        }
+    }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_close_preview(&mut self) {
+        self.preview = None;
+        self.qa_full_width = false;
+    }
     pub(super) fn show(
         &mut self,
         root: &mut egui::Ui,
@@ -810,7 +860,9 @@ impl Library {
                 let original=app.database().get_original(&id).map_err(|e|e.to_string())?;
                 let header=format!("{}\n{} bytes\nSHA-256: {}\n",original.filename,original.bytes.len(),original.sha256);
                 let research=linked_research(app,&id).unwrap_or_else(|e|vec![ResearchSection::Text(format!("Cannot read linked research: {e}"))]);
-                let mut preview=Preview{text:header,image:None,research,zoom:1.0,rotation:0,pdf:None};
+                let mut preview=Preview{text:header,image:None,research,zoom:1.0,rotation:0,pdf:None,fit:PageFit::Page,show_research:true};
+                #[cfg(feature="native-qa")]
+                if self.qa_full_width{preview.show_research=false;preview.fit=PageFit::Width;}
                 if original.bytes.starts_with(b"%PDF-"){
                     preview.pdf=Some(PdfState{bytes:Arc::new(original.bytes),index:0,count:None,requested:Some(0),error:None});
                 }else if original.bytes.starts_with(b"\x89PNG\r\n\x1a\n")||original.bytes.starts_with(b"\xff\xd8\xff"){
@@ -857,14 +909,16 @@ impl Library {
                     }
                 }
             }
-            egui::Window::new("Document research").open(&mut open).resizable(true).default_width(850.0).default_height(580.0).show(ctx,|ui|match contents{
+            egui::Window::new("Document research").open(&mut open).resizable(true).default_width((ctx.content_rect().width()-44.).clamp(300.,1250.)).default_height((ctx.content_rect().height()-60.).clamp(240.,850.)).show(ctx,|ui|match contents{
                 Ok(preview)=>{
                     ui.horizontal_wrapped(|ui|{
-                        ui.label("Zoom");
-                        ui.add(egui::Slider::new(&mut preview.zoom,0.3..=2.5));
+                        if tracked_control(ui.selectable_label(preview.show_research,"Linked research"),"document:research").clicked(){preview.show_research = !preview.show_research;}
+                        ui.selectable_value(&mut preview.fit,PageFit::Page,"Fit page");
+                        ui.selectable_value(&mut preview.fit,PageFit::Width,"Fit width");
+                        if ui.add(egui::Slider::new(&mut preview.zoom,0.05..=8.).logarithmic(true).text("Zoom")).changed(){preview.fit=PageFit::Manual;}
                         if ui.button("Rotate left").clicked(){preview.rotation=(preview.rotation+3)%4;}
                         if ui.button("Rotate right").clicked(){preview.rotation=(preview.rotation+1)%4;}
-                        if ui.button("Reset view").clicked(){preview.rotation=0;preview.zoom=1.0;}
+                        if ui.button("Reset view").clicked(){preview.rotation=0;preview.zoom=1.0;preview.fit=PageFit::Page;}
                         if let Some(pdf)=preview.pdf.as_mut(){
                             let busy=self.pdf_job.is_some()||pdf.requested.is_some();
                             if ui.add_enabled(!busy&&pdf.index>0,egui::Button::new("Previous page")).clicked(){pdf.requested=Some(pdf.index-1);}
@@ -875,14 +929,32 @@ impl Library {
                         }
                     });
                     ui.separator();
-                    ui.columns(2,|columns|{
-                        egui::ScrollArea::both().id_salt("document_preview").max_height(500.0).show(&mut columns[0],|ui|{
-                            ui.label(&preview.text);
-                            if let Some(texture)=&preview.image{
-                                draw_rotated_image(ui,texture,preview.zoom,preview.rotation);
-                            }
+                    let height=(ctx.content_rect().height()-180.).clamp(160.,800.);
+                    let show_research=preview.show_research;
+                    let document=|ui:&mut egui::Ui|{
+                        if preview.image.is_some(){ui.collapsing("Verified original details",|ui|{ui.label(&preview.text);});}
+                        let height=(height-52.).max(120.);
+                        let width=(ui.available_width()-18.).max(1.);
+                        if let Some(texture)=&preview.image{
+                            let zoom=fitted_zoom(texture.size_vec2(),preview.rotation,egui::vec2(width,height-16.),preview.fit,preview.zoom);
+                            ui.small(format!("Display scale: {:.0}% of decoded image",zoom*100.));
+                        }
+                        egui::Frame::new().fill(egui::Color32::from_rgb(12,20,28)).inner_margin(8.).corner_radius(6.).show(ui,|ui|{
+                            ui.set_min_width(width);
+                            egui::ScrollArea::both().id_salt("document_preview").max_height(height).show(ui,|ui|{
+                                if let Some(texture)=&preview.image{
+                                    let zoom=fitted_zoom(texture.size_vec2(),preview.rotation,egui::vec2(width,height-16.),preview.fit,preview.zoom);
+                                    let displayed_width=if preview.rotation%2==1{texture.size_vec2().y}else{texture.size_vec2().x}*zoom;
+                                    ui.horizontal(|ui|{
+                                        ui.add_space(((width-displayed_width)*0.5).max(0.));
+                                        draw_rotated_image(ui,texture,zoom,preview.rotation);
+                                    });
+                                }else{ui.label(&preview.text);}
+                            });
                         });
-                        egui::ScrollArea::vertical().id_salt("document_research").max_height(500.0).show(&mut columns[1],|ui|{
+                    };
+                    let mut research=|ui:&mut egui::Ui|{
+                        egui::ScrollArea::vertical().id_salt("document_research").max_height(height).show(ui,|ui|{
                             ui.heading("Linked source context");
                             ui.label("Assertions below belong to linked sources; they are not automatically findings about this particular image.");
                             if preview.research.is_empty(){ui.label("No linked source citations or assertions.");}
@@ -915,7 +987,8 @@ impl Library {
                                 });
                             }
                         });
-                    });
+                    };
+                    if show_research{ui.columns(2,|columns|{document(&mut columns[0]);research(&mut columns[1]);});}else{document(ui);}
                 }
                 Err(e)=>error(ui,e.as_str()),
             });
@@ -1465,6 +1538,15 @@ mod tests {
     }
 
     #[test]
+    fn document_fit_respects_rotation_and_manual_magnification() {
+        let size = egui::vec2(1200., 2400.);
+        let viewport = egui::vec2(600., 400.);
+        assert!((fitted_zoom(size, 0, viewport, PageFit::Page, 1.) - 1. / 6.).abs() < 1e-6);
+        assert_eq!(fitted_zoom(size, 1, viewport, PageFit::Page, 1.), 0.25);
+        assert_eq!(fitted_zoom(size, 0, viewport, PageFit::Width, 1.), 0.5);
+        assert_eq!(fitted_zoom(size, 0, viewport, PageFit::Manual, 6.), 6.);
+    }
+    #[test]
     fn document_preview_opens_exact_linked_claim_and_refreshes_without_changing_original() {
         let dir = Temp(std::env::temp_dir().join(format!("kf-document-review-{}", MediaId::new())));
         std::fs::create_dir(&dir.0).unwrap();
@@ -1512,6 +1594,30 @@ mod tests {
         assert!(draft_for_linked_source(&app, &id, &source.id, &PersonId::new()).is_err());
         assert_eq!(app.list_claims().unwrap().len(), 2);
         lib.preview = Some((id.clone(), None));
+        click(&ctx, &mut lib, &app, &mut status, "document:research");
+        assert!(
+            !lib.preview
+                .as_ref()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .show_research
+        );
+        click(&ctx, &mut lib, &app, &mut status, "document:research");
+        assert!(
+            lib.preview
+                .as_ref()
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .show_research
+        );
         click(
             &ctx,
             &mut lib,

@@ -822,3 +822,5 @@ The 3D immediate-family Adaptive layout option packs sibling groups larger than 
 Globe Reset, Center selected, Local detail, profile location focus and modern aerial focus use eased camera flights. Distant transfers pull back before rotation and approach the target with logarithmic zoom. Wrapped longitude avoids unnecessary full revolutions. Drag, wheel, zoom slider or Stop flight cancel animation. Camera flights do not represent historical journeys.
 
 Globe location-specific camera actions are disabled unless a mapped location is selected. The visible-location and imagery provenance caption uses a high-contrast backing and wraps within the canvas.
+
+Document research inspector: optional linked-research pane, page-fit and width-fit modes, manual magnification from 5% to 800% of the decoded preview image, rotation-aware fitting, centered smaller pages, visible display scale and collapsible verified-original metadata. Image display changes do not edit the original or its evidence links. Fit width may require vertical scrolling; maximum zoom enlarges decoded pixels rather than adding scan detail.
