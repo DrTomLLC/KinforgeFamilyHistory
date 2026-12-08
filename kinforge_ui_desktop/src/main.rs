@@ -1077,8 +1077,8 @@ impl KinforgeApp {
                                             rect,
                                             5.,
                                             egui::Stroke::new(
-                                                1_f32,
-                                                egui::Color32::from_rgb(154, 229, 243),
+                                                2_f32,
+                                                desktop_style::focus_color(ui.visuals().dark_mode),
                                             ),
                                             egui::StrokeKind::Inside,
                                         );
@@ -4907,6 +4907,38 @@ mod full_window_acceptance {
         ui.proof_workspace.open();
         frame(&ctx, &mut ui, size, vec![key(egui::Key::PageDown)]);
         assert_eq!(ui.current_tab, Tab::People);
+    }
+
+    #[test]
+    fn workspace_rail_exposes_accessibility_names_and_selected_state() {
+        let mut app = KinforgeApp::new();
+        app.app = Some(Application::open_in_memory().unwrap());
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        ctx.enable_accesskit();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440., 960.),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |root| app.render(root));
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree");
+        for (_, group) in WORKSPACE_GROUPS {
+            for (_, label) in *group {
+                assert!(
+                    update
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(*label) && node.toggled().is_some()),
+                    "missing selectable accessibility node: {label}"
+                );
+            }
+        }
     }
 
     #[test]

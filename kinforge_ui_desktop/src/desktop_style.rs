@@ -66,6 +66,16 @@ pub(crate) fn tone(ui: &egui::Ui, dark: [u8; 3], light: [u8; 3]) -> egui::Color3
     egui::Color32::from_rgb(r, g, b)
 }
 
+/// A visible keyboard-focus indicator for both workspace palettes.
+#[allow(dead_code)] // Standalone scene examples have no workspace rail.
+pub(crate) fn focus_color(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_rgb(154, 229, 243)
+    } else {
+        egui::Color32::from_rgb(20, 95, 120)
+    }
+}
+
 pub(crate) fn apply_desktop_style(ctx: &egui::Context) {
     apply_appearance(ctx, Appearance::Dark);
 }
@@ -304,6 +314,44 @@ mod appearance_tests {
         assert!(Appearance::load(&path).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn keyboard_focus_and_normal_text_meet_contrast_targets() {
+        fn luminance(c: egui::Color32) -> f64 {
+            let convert = |v: u8| {
+                let s = f64::from(v) / 255.;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * convert(c.r()) + 0.7152 * convert(c.g()) + 0.0722 * convert(c.b())
+        }
+        fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+            let a = luminance(a);
+            let b = luminance(b);
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        let ctx = egui::Context::default();
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            apply_appearance(&ctx, appearance);
+            let style = ctx.global_style();
+            let v = &style.visuals;
+            assert!(contrast(v.panel_fill, v.widgets.noninteractive.fg_stroke.color) >= 4.5);
+            for widget in [&v.widgets.inactive, &v.widgets.hovered, &v.widgets.active] {
+                assert!(contrast(widget.bg_fill, widget.fg_stroke.color) >= 4.5);
+            }
+            let focus = focus_color(v.dark_mode);
+            let rail_selected = if v.dark_mode {
+                egui::Color32::from_rgb(32, 81, 96)
+            } else {
+                egui::Color32::from_rgb(193, 225, 235)
+            };
+            assert!(contrast(v.panel_fill, focus) >= 3.);
+            assert!(contrast(rail_selected, focus) >= 3.);
+        }
+    }
+
     #[test]
     fn light_and_dark_have_distinct_high_contrast_surfaces() {
         let ctx = egui::Context::default();
