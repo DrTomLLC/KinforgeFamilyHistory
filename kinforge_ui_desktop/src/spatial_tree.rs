@@ -636,33 +636,32 @@ impl Spatial {
                 } else {
                     relationship_color(&relationship.rel_type)
                 };
-                if solid {
-                    mesh.link(
-                        rotated[&relationship.person1_id],
-                        rotated[&relationship.person2_id],
-                        (if highlight.contains(&relationship.id) {
-                            2.6
-                        } else if relationship.rel_type == RelationshipType::Spouse {
-                            1.8
-                        } else {
-                            1.45
-                        }) / scale.max(0.001),
-                        rgb(color),
-                    );
+                let emphasized = highlight.contains(&relationship.id);
+                let thickness = if emphasized {
+                    3.5
+                } else if relationship.rel_type == RelationshipType::Spouse {
+                    2.8
                 } else {
-                    painter.line_segment(
-                        [*a, *b],
-                        egui::Stroke::new(
-                            if highlight.contains(&relationship.id) {
-                                3.5_f32
-                            } else if relationship.rel_type == RelationshipType::Spouse {
-                                2.4_f32
-                            } else {
-                                1.8_f32
-                            },
-                            color,
-                        ),
-                    );
+                    2.0
+                };
+                let from = rotated[&relationship.person1_id];
+                let to = rotated[&relationship.person2_id];
+                for (start, end) in link_intervals(&relationship.rel_type, emphasized) {
+                    if solid {
+                        let interpolate =
+                            |t: f32| std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t);
+                        mesh.link(
+                            interpolate(start),
+                            interpolate(end),
+                            thickness * 0.7 / scale.max(0.001),
+                            rgb(color),
+                        );
+                    } else {
+                        painter.line_segment(
+                            [a.lerp(*b, start), a.lerp(*b, end)],
+                            egui::Stroke::new(thickness, color),
+                        );
+                    }
                 }
             }
         }
@@ -828,18 +827,25 @@ impl Spatial {
                 egui::Color32::WHITE,
                 178.,
             );
-            let detail = vitals.get(id).filter(|s| !s.is_empty()).map(|s| {
+            let role = direct_role(g, focal, id);
+            let detail_text = match (role, vitals.get(id).filter(|s| !s.is_empty())) {
+                (Some((role, _)), Some(vitals)) => format!("{role}\n{vitals}"),
+                (Some((role, _)), None) => role.to_owned(),
+                (None, Some(vitals)) => vitals.clone(),
+                (None, None) => String::new(),
+            };
+            let detail = (!detail_text.is_empty()).then(|| {
                 painter.layout(
-                    s.clone(),
+                    detail_text,
                     egui::FontId::proportional(12.),
                     egui::Color32::from_rgb(185, 207, 222),
                     178.,
                 )
             });
-            let compact = text.size() + egui::vec2(22., 15.);
+            let compact = text.size() + egui::vec2(28., 15.);
             let rich = detail
                 .as_ref()
-                .map(|d| egui::vec2(compact.x.max(d.size().x + 22.), compact.y + d.size().y + 5.));
+                .map(|d| egui::vec2(compact.x.max(d.size().x + 28.), compact.y + d.size().y + 5.));
             let (label, show_detail) = if let Some(label) =
                 rich.and_then(|size| place_label(*rect, size, area, &labels, &sphere_rects))
             {
@@ -865,10 +871,13 @@ impl Spatial {
             labels.push(label);
             label_hits.push((id.clone(), label));
             let focused = id == focal;
+            let accent = role
+                .map(|(_, color)| color)
+                .unwrap_or(egui::Color32::from_rgb(105, 165, 191));
             let fill = if focused {
-                egui::Color32::from_rgb(85, 64, 31)
+                egui::Color32::from_rgb(54, 44, 30)
             } else {
-                egui::Color32::from_rgb(30, 48, 63)
+                egui::Color32::from_rgb(23, 36, 49)
             };
             painter.rect_filled(
                 label.translate(egui::vec2(2., 4.)),
@@ -884,17 +893,25 @@ impl Spatial {
                     if focused {
                         egui::Color32::from_rgb(220, 177, 99)
                     } else {
-                        egui::Color32::from_rgb(76, 111, 133)
+                        accent.gamma_multiply(0.75)
                     },
                 ),
                 egui::StrokeKind::Inside,
             );
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    label.min + egui::vec2(2., 5.),
+                    egui::vec2(3., label.height() - 10.),
+                ),
+                1.5,
+                accent,
+            );
             let y = text.size().y;
-            painter.galley(label.min + egui::vec2(10., 7.), text, egui::Color32::WHITE);
+            painter.galley(label.min + egui::vec2(13., 7.), text, egui::Color32::WHITE);
             if show_detail {
                 if let Some(detail) = detail {
                     painter.galley(
-                        label.min + egui::vec2(10., y + 11.),
+                        label.min + egui::vec2(13., y + 11.),
                         detail,
                         egui::Color32::from_rgb(185, 207, 222),
                     );
@@ -927,7 +944,7 @@ impl Spatial {
                 labels.len()
             ),
             egui::FontId::proportional(11.),
-            egui::Color32::from_rgb(174, 199, 215),
+            egui::Color32::from_rgb(194, 213, 226),
         );
         if let Some(id) = hovered {
             let roles = g
@@ -973,6 +990,49 @@ impl Spatial {
     }
 }
 
+/// Direct recorded relationships only; never imply a relationship from layout.
+fn direct_role(
+    g: &Graph,
+    focal: &PersonId,
+    id: &PersonId,
+) -> Option<(&'static str, egui::Color32)> {
+    if id == focal {
+        return Some(("Focal individual", egui::Color32::from_rgb(239, 196, 109)));
+    }
+    let mut matches = g.edges.iter().filter(|r| {
+        (&r.person1_id == focal && &r.person2_id == id)
+            || (&r.person2_id == focal && &r.person1_id == id)
+    });
+    let first = matches.next()?;
+    if matches.any(|r| {
+        r.rel_type != first.rel_type || relation_label(r, focal) != relation_label(first, focal)
+    }) {
+        return Some((
+            "Multiple recorded links",
+            egui::Color32::from_rgb(170, 190, 210),
+        ));
+    }
+    Some((
+        relation_label(first, focal),
+        relationship_color(&first.rel_type),
+    ))
+}
+
+/// Different line patterns complement color rather than implying certainty.
+fn link_intervals(kind: &RelationshipType, highlighted: bool) -> Vec<(f32, f32)> {
+    if highlighted
+        || matches!(
+            kind,
+            RelationshipType::ParentChild | RelationshipType::Spouse | RelationshipType::Sibling
+        )
+    {
+        return vec![(0., 1.)];
+    }
+    (0..8)
+        .map(|i| (i as f32 / 8., (i as f32 + 0.68) / 8.))
+        .collect()
+}
+
 fn place_label(
     node: egui::Rect,
     size: egui::Vec2,
@@ -986,6 +1046,10 @@ fn place_label(
         egui::pos2(center.x - size.x / 2., node.top() - size.y - 8.),
         egui::pos2(node.right() + 8., center.y - size.y / 2.),
         egui::pos2(node.left() - size.x - 8., center.y - size.y / 2.),
+        egui::pos2(node.right() + 8., node.bottom() + 8.),
+        egui::pos2(node.left() - size.x - 8., node.bottom() + 8.),
+        egui::pos2(node.right() + 8., node.top() - size.y - 8.),
+        egui::pos2(node.left() - size.x - 8., node.top() - size.y - 8.),
     ];
     candidates
         .into_iter()
@@ -1003,6 +1067,67 @@ fn order_visible(g: &Graph, m: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_card_roles_are_directional_and_do_not_infer_indirect_links() {
+        let root = PersonId::new();
+        let parent = PersonId::new();
+        let child = PersonId::new();
+        let unknown = PersonId::new();
+        let mut g = Graph {
+            levels: vec![],
+            edges: vec![
+                Relationship::new(RelationshipType::ParentChild, parent.clone(), root.clone()),
+                Relationship::new(
+                    RelationshipType::AdoptiveParent,
+                    root.clone(),
+                    child.clone(),
+                ),
+                Relationship::new(RelationshipType::Sibling, child.clone(), unknown.clone()),
+            ],
+            truncated: false,
+        };
+        assert_eq!(direct_role(&g, &root, &root).unwrap().0, "Focal individual");
+        assert_eq!(
+            direct_role(&g, &root, &parent).unwrap().0,
+            "Biological parent"
+        );
+        assert_eq!(direct_role(&g, &root, &child).unwrap().0, "Adopted child");
+        assert!(direct_role(&g, &root, &unknown).is_none());
+        g.edges.push(Relationship::new(
+            RelationshipType::Godparent,
+            root.clone(),
+            child.clone(),
+        ));
+        assert_eq!(
+            direct_role(&g, &root, &child).unwrap().0,
+            "Multiple recorded links"
+        );
+    }
+
+    #[test]
+    fn link_patterns_preserve_recorded_type_and_highlight() {
+        for kind in [
+            RelationshipType::ParentChild,
+            RelationshipType::Spouse,
+            RelationshipType::Sibling,
+        ] {
+            assert_eq!(link_intervals(&kind, false), vec![(0., 1.)]);
+        }
+        for kind in [
+            RelationshipType::AdoptiveParent,
+            RelationshipType::StepParent,
+            RelationshipType::Foster,
+            RelationshipType::Godparent,
+            RelationshipType::HalfSibling,
+        ] {
+            let segments = link_intervals(&kind, false);
+            assert_eq!(segments.len(), 8);
+            assert!(segments.iter().all(|(a, b)| *a >= 0. && *b <= 1. && a < b));
+            assert!(segments.windows(2).all(|w| w[0].1 < w[1].0));
+            assert_eq!(link_intervals(&kind, true), vec![(0., 1.)]);
+        }
+    }
+
     #[test]
     fn identity_thumbnail_retains_aspect_and_rejects_non_images() {
         use image::ImageEncoder;

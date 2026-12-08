@@ -61,11 +61,15 @@ impl Portrait {
         }
         let mut media = false;
         egui::Frame::new()
-            .fill(egui::Color32::from_rgb(34, 44, 56))
-            .corner_radius(8.0)
+            .fill(egui::Color32::from_rgb(27, 39, 52))
+            .stroke(egui::Stroke::new(
+                1_f32,
+                egui::Color32::from_rgb(56, 77, 94),
+            ))
+            .corner_radius(12.0)
             .inner_margin(12)
             .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
                         if let Some(Ok((title, texture))) = &self.result {
                             ui.add(egui::Image::new(texture).max_width(112.0).max_height(130.0))
@@ -114,7 +118,10 @@ impl Portrait {
                                 events.iter().filter(|e| e.event_type == kind).collect();
                             if matches.is_empty() {
                                 if matches!(kind, EventType::Birth | EventType::Death) {
-                                    ui.label(format!("{label}: not recorded"));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new(label).strong());
+                                        ui.weak("Not recorded");
+                                    });
                                 }
                                 continue;
                             }
@@ -132,15 +139,37 @@ impl Portrait {
                                         Err(e) => format!("Location error: {e}"),
                                     })
                                     .unwrap_or_default();
-                                ui.label(format!("{label}  {date}  {place}"));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(label)
+                                            .strong()
+                                            .color(egui::Color32::from_rgb(141, 200, 218)),
+                                    );
+                                    ui.label(egui::RichText::new(date).strong());
+                                    if !place.is_empty() {
+                                        ui.weak(place);
+                                    }
+                                });
                             }
                         }
                         ui.separator();
-                        ui.label(format!(
-                            "{} recorded life events  |  {} explicit family connections",
-                            events.len(),
-                            relationships.len()
-                        ));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(events.len().to_string())
+                                    .size(20.)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(141, 200, 218)),
+                            );
+                            ui.label("Recorded events");
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(relationships.len().to_string())
+                                    .size(20.)
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(141, 200, 218)),
+                            );
+                            ui.label("Recorded links");
+                        });
                         ui.label(
                             egui::RichText::new("Recorded dates; unknowns remain unknown.").small(),
                         );

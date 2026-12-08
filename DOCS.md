@@ -838,3 +838,7 @@ Individual profiles have a persistent section toolbar for Overview, Evidence, Fa
 
 ### Workspace navigation and backup visibility (2026-12-08)
 Ctrl+Page Up and Ctrl+Page Down cycle the same twelve workspaces shown in the navigation rail. Navigation is suppressed during text input, active editing or confirmation workflows, including media, bulk-review and proof editors. Switching workspaces exits immersive mode. During backup/restore and protected shutdown, elapsed duration is displayed from a monotonic clock; it is not a completion estimate and does not bypass verification.
+
+
+### Relationship-aware family space and profile cards (2026-12-08)
+Spatial person labels display the exact direct recorded role relative to the focal person when layout permits; competing direct link types show "Multiple recorded links". The native GPU path and projected fallback use matching solid/segmented relationship styles with a revised legend. Additional diagonal placement candidates preserve readable nonoverlapping cards, with compact fallback for tight scenes. Profile vital records distinguish labels, original date strings, locations and missing values; record counts are visually separated. The overlay text remains screen-aligned; the existing depth-tested nodes and ray picking remain intact.

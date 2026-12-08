@@ -684,12 +684,15 @@ impl Tree {
                             (RelationshipType::StepParent, "Step"),
                             (RelationshipType::Foster, "Foster"),
                             (RelationshipType::Sibling, "Sibling"),
+                            (RelationshipType::HalfSibling, "Half sibling"),
                             (RelationshipType::Godparent, "Godparent"),
                         ] {
                             ui.colored_label(relationship_color(&kind), label);
                         }
                     });
-                    ui.small("Gold links identify the selected recorded relationship path.");
+                    ui.separator();
+                    ui.small("In 3D, solid links show biological parent-child, spouse and full-sibling relationships. Segmented links show adoptive, step, foster, godparent and half-sibling relationships.");
+                    ui.small("Gold links identify the selected recorded relationship path. Link patterns describe recorded relationship types, not evidentiary certainty.");
                 });
             self.legend_open = open;
         }
