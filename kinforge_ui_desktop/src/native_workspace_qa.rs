@@ -9,6 +9,8 @@ const VIEWS: &[(&str, Tab)] = &[
     ("immersive-tree", Tab::FamilyTree),
     ("immersive-globe", Tab::Geography),
     ("globe", Tab::Geography),
+    ("geo-controls", Tab::Geography),
+    ("geo-evidence", Tab::Geography),
     ("map", Tab::Geography),
     ("globe-local", Tab::Geography),
     ("map-local", Tab::Geography),
@@ -38,10 +40,15 @@ impl Capture {
         let (name, tab) = VIEWS[self.index];
         self.app.current_tab = tab;
         self.app.immersive_workspace = name.starts_with("immersive-");
+        self.app
+            .geography
+            .qa_panels(name == "geo-controls", name == "geo-evidence");
         match name {
             "family" => self.app.family_tree.open_chart(),
             "spatial" | "immersive-tree" => self.app.family_tree.open_spatial(),
-            "globe" | "immersive-globe" => self.app.geography.open_globe(),
+            "globe" | "immersive-globe" | "geo-controls" | "geo-evidence" => {
+                self.app.geography.open_globe()
+            }
             "map" => self.app.geography.open_map(),
             "globe-local" => self.app.geography.qa_local(true, 40.8098, -74.1869, 32768.),
             "map-local" => self

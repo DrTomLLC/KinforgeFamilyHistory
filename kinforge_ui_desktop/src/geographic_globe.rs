@@ -526,19 +526,19 @@ mod tests {
     }
 }
 
-/// Reserve room for the location list; never force a canvas past the visible
-/// workspace at small window sizes.
+/// The evidence list is a separate panel. Fill the remaining canvas,
+/// reserving only the bottom breathing room.
 pub(super) fn viewport_height(available: f32) -> f32 {
-    (available - 64.).clamp(1., 1400.)
+    (available - 8.).clamp(1., 2000.)
 }
 
 #[cfg(test)]
 #[test]
-fn globe_canvas_reserves_location_list_space() {
-    assert_eq!(viewport_height(350.), 286.);
-    assert_eq!(viewport_height(900.), 836.);
-    assert_eq!(viewport_height(60.), 1.);
+fn globe_canvas_fills_remaining_workspace() {
+    assert_eq!(viewport_height(350.), 342.);
+    assert_eq!(viewport_height(900.), 892.);
+    assert_eq!(viewport_height(6.), 1.);
     for h in [120., 180., 250., 400., 800.] {
-        assert!(viewport_height(h) <= h - 64.);
+        assert!(viewport_height(h) <= h - 8.);
     }
 }

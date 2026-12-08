@@ -24,6 +24,10 @@ mod historical_raster;
 #[path = "../src/spatial_mesh.rs"]
 mod spatial_mesh;
 
+fn tracked_control(response: egui::Response, _key: &str) -> egui::Response {
+    response
+}
+
 struct Qa {
     app: Application,
     view: geography::Geography,

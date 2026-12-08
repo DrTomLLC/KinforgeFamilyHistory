@@ -21,6 +21,8 @@ fn map_zoom_at(center: [f64; 2], old: f32, new: f32, area: egui::Rect, p: egui::
 pub(crate) struct Geography {
     selected: Option<PlaceId>,
     globe_view: bool,
+    controls_open: bool,
+    locations_open: bool,
     globe_connections: bool,
     globe: crate::geographic_globe::Globe,
     focus_only: bool,
@@ -51,6 +53,8 @@ impl Default for Geography {
         Self {
             selected: None,
             globe_view: true,
+            controls_open: false,
+            locations_open: false,
             globe_connections: false,
             globe: crate::geographic_globe::Globe::default(),
             focus_only: false,
@@ -312,6 +316,16 @@ pub(crate) enum Action {
 }
 
 impl Geography {
+    #[cfg(test)]
+    pub(crate) fn panel_visibility(&self) -> (bool, bool) {
+        (self.controls_open, self.locations_open)
+    }
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)] // shared by the standalone globe example
+    pub(crate) fn qa_panels(&mut self, controls: bool, locations: bool) {
+        self.controls_open = controls;
+        self.locations_open = locations;
+    }
     pub(crate) fn open_globe(&mut self) {
         self.globe_view = true;
     }
@@ -412,11 +426,53 @@ impl Geography {
         app: &Application,
         focal: Option<&PersonId>,
     ) -> Option<Action> {
-        ui.heading("Historical geography");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.globe_view, false, "Map");
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Geographic studio");
             ui.selectable_value(&mut self.globe_view, true, "3D World Globe");
+            ui.selectable_value(&mut self.globe_view, false, "Map");
+            if crate::tracked_control(
+                ui.selectable_label(self.controls_open, "Layers & filters"),
+                "geo:controls",
+            )
+            .clicked()
+            {
+                self.controls_open = !self.controls_open;
+            }
+            if crate::tracked_control(
+                ui.selectable_label(self.locations_open, "Locations & evidence"),
+                "geo:locations",
+            )
+            .clicked()
+            {
+                self.locations_open = !self.locations_open;
+            }
         });
+        if focal.is_none() {
+            self.focus_only = false;
+        }
+        if !self.modern_initialized {
+            self.modern_rasters.select_first_modern(ui.ctx());
+            self.modern_initialized = true;
+        }
+        let db = app.database();
+        let snapshot = db.atomic(|| {
+            let places = db.list_places()?;
+            let events = db.list_all_events()?;
+            Ok((places, events))
+        });
+        let (places, mut events) = match snapshot {
+            Ok(data) => data,
+            Err(e) => {
+                ui.colored_label(egui::Color32::RED, e.to_string());
+                return None;
+            }
+        };
+        if self.controls_open {
+            let mut open = self.controls_open;
+            egui::Window::new("Geographic layers & filters")
+                .id(egui::Id::new("geography_controls"))
+                .open(&mut open).default_width(440.).max_height(440.).vscroll(true)
+                .show(ui.ctx(),|ui|{
         ui.collapsing("Reference sources and coordinate accuracy", |ui| {
         ui.label("Offline geographic reference · Natural Earth modern generalized coastline. No historical borders or travel routes are inferred.");
         ui.horizontal_wrapped(|ui|{
@@ -432,26 +488,6 @@ impl Geography {
         } else {
             self.focus_only = false;
         }
-        let db = app.database();
-        let snapshot = db.atomic(|| {
-            let places = db.list_places()?;
-            let events = if self.focus_only {
-                match focal {
-                    Some(id) => db.list_events_for_person(id)?,
-                    None => Vec::new(),
-                }
-            } else {
-                db.list_all_events()?
-            };
-            Ok((places, events))
-        });
-        let (places, mut events) = match snapshot {
-            Ok(data) => data,
-            Err(e) => {
-                ui.colored_label(egui::Color32::RED, e.to_string());
-                return None;
-            }
-        };
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.period_filter, "Filter historical period");
             if self.period_filter {
@@ -492,20 +528,10 @@ impl Geography {
             if self.year_from > self.year_to {
                 ui.colored_label(egui::Color32::RED, "Start year must not exceed end year.");
             }
-            events.retain(|event| {
-                event_in_period(
-                    event,
-                    self.year_from,
-                    self.year_to,
-                    self.include_unresolved_dates,
-                )
-            });
+
             ui.label("Period filtering uses recorded date bounds, not fabricated exact dates.");
         }
-        if !self.modern_initialized {
-            self.modern_rasters.select_first_modern(ui.ctx());
-            self.modern_initialized = true;
-        }
+
         let mut modern_year = 0;
         if let Some((center, zoom)) =
             self.modern_rasters
@@ -558,6 +584,26 @@ impl Geography {
         self.jurisdictions.controls(ui);
             });
         });
+            ui.add_enabled(self.focus_only,egui::Checkbox::new(&mut self.globe_connections,"Connect ordered locations"));
+            if self.globe_connections && self.focus_only {
+                ui.small("Dashed great-circle references connect recorded events, not documented journeys.");
+            }
+            });
+            self.controls_open = open;
+        }
+        if self.focus_only {
+            events.retain(|event| Some(&event.person_id) == focal);
+        }
+        if self.period_filter {
+            events.retain(|event| {
+                event_in_period(
+                    event,
+                    self.year_from,
+                    self.year_to,
+                    self.include_unresolved_dates,
+                )
+            });
+        }
         let historical_paths: Lines = if self.historical_enabled {
             historical_at(&self.historical, self.historical_year)
                 .map(|l| l.points.clone())
@@ -588,14 +634,8 @@ impl Geography {
             visible.len() - plotted.len()
         ));
         let mut action = None;
+        let previous_selection = self.selected.clone();
         if self.globe_view {
-            ui.add_enabled(
-                self.focus_only,
-                egui::Checkbox::new(&mut self.globe_connections, "Connect ordered locations"),
-            );
-            if self.globe_connections && self.focus_only {
-                ui.label("Dashed great-circle references connect strictly ordered events for this individual in the selected period. They do not establish an actual route, travel date, transport or migration.");
-            }
             let coordinate_index: HashMap<_, _> = plotted
                 .iter()
                 .map(|(p, lat, lon)| (&p.id, (*lat, *lon)))
@@ -633,8 +673,8 @@ impl Geography {
                 },
                 &mut self.selected,
             );
-            if self.focus_only && self.globe_connections {
-                ui.collapsing(format!("Chronological evidence links ({})",ordered.len()),|ui|{
+            if self.locations_open && self.focus_only && self.globe_connections {
+                egui::Window::new(format!("Chronological evidence links ({})",ordered.len())).id(egui::Id::new("geo_chronological_links")).default_width(400.).max_height(280.).vscroll(true).show(ui.ctx(),|ui|{
                     if ordered.is_empty(){ui.label("No strictly ordered, distinct coordinate locations in this period.");}
                     for (a,b,_) in &ordered{
                         ui.horizontal_wrapped(|ui|{
@@ -906,92 +946,114 @@ impl Geography {
                 ));
             }
         }
-        if let Some(place) = self
-            .selected
-            .as_ref()
-            .and_then(|id| visible.iter().find(|p| p.id == *id))
-        {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(&place.name);
-                if ui.button("Edit location").clicked() {
-                    action = Some(Action::Edit((*place).clone()));
-                }
-            });
+        if self.selected != previous_selection && self.selected.is_some() {
+            self.locations_open = true;
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for place in visible {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .selectable_label(self.selected.as_ref() == Some(&place.id), &place.name)
-                        .clicked()
-                    {
-                        self.selected = Some(place.id.clone());
-                    }
-                    match display_coordinates(&self.references, place) {
-                        Some((lat, lon)) => {
-                            ui.label(format!("{lat:.4}, {lon:.4}"));
-                            if let Some(reference) = reference_for(&self.references, place) {
-                                ui.label("Settlement reference")
-                                    .on_hover_text(&reference.provenance);
-                            }
-                        }
-                        None => {
-                            ui.label("Coordinates not recorded");
-                        }
-                    }
-                    ui.label(format!(
-                        "{} event(s)",
-                        counts.get(&place.id).copied().unwrap_or(0)
-                    ));
-                    if ui.button("Edit").clicked() {
-                        action = Some(Action::Edit(place.clone()));
-                    }
-                });
-                if self.selected.as_ref() == Some(&place.id) {
-                    self.jurisdictions.show(ui, place, self.historical_year);
-                    let saved = match app.database().list_jurisdictions() {
-                        Ok(records) => records
-                            .into_iter()
-                            .filter(|r| r.place_id == place.id)
-                            .collect::<Vec<_>>(),
-                        Err(e) => {
-                            ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
-                            Vec::new()
-                        }
-                    };
-                    self.jurisdiction_editor.show(ui, app, place, &saved);
-                    for e in events
-                        .iter()
-                        .filter(|e| e.place_id.as_ref() == Some(&place.id))
+        if self.locations_open {
+            let mut open = self.locations_open;
+            egui::Window::new("Locations & evidence")
+                .id(egui::Id::new("geo_location_details"))
+                .open(&mut open)
+                .default_width(440.)
+                .max_height(420.)
+                .vscroll(true)
+                .show(ui.ctx(), |ui| {
+                    if let Some(place) = self
+                        .selected
+                        .as_ref()
+                        .and_then(|id| visible.iter().find(|p| p.id == *id))
                     {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(format!(
-                                "{} | {}",
-                                e.date
-                                    .as_ref()
-                                    .map(ToString::to_string)
-                                    .unwrap_or_else(|| "Undated".into()),
-                                e.event_type
-                            ));
-                            if ui
-                                .link(
-                                    app.get_person(&e.person_id)
-                                        .map(|p| p.display_name())
-                                        .unwrap_or_else(|_| "Missing person".into()),
-                                )
-                                .clicked()
-                            {
-                                action = Some(Action::Person(e.person_id.clone()));
-                            }
-                            if ui.small_button("Citations").clicked() {
-                                action = Some(Action::Citations(e.id.clone()));
+                            ui.strong(&place.name);
+                            if ui.button("Edit location").clicked() {
+                                action = Some(Action::Edit((*place).clone()));
                             }
                         });
-                        crate::historical_jurisdiction::show_event_candidates(ui, e, &saved);
                     }
-                }
-            }
-        });
+                    ui.vertical(|ui| {
+                        for place in visible {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .selectable_label(
+                                        self.selected.as_ref() == Some(&place.id),
+                                        &place.name,
+                                    )
+                                    .clicked()
+                                {
+                                    self.selected = Some(place.id.clone());
+                                }
+                                match display_coordinates(&self.references, place) {
+                                    Some((lat, lon)) => {
+                                        ui.label(format!("{lat:.4}, {lon:.4}"));
+                                        if let Some(reference) =
+                                            reference_for(&self.references, place)
+                                        {
+                                            ui.label("Settlement reference")
+                                                .on_hover_text(&reference.provenance);
+                                        }
+                                    }
+                                    None => {
+                                        ui.label("Coordinates not recorded");
+                                    }
+                                }
+                                ui.label(format!(
+                                    "{} event(s)",
+                                    counts.get(&place.id).copied().unwrap_or(0)
+                                ));
+                                if ui.button("Edit").clicked() {
+                                    action = Some(Action::Edit(place.clone()));
+                                }
+                            });
+                            if self.selected.as_ref() == Some(&place.id) {
+                                self.jurisdictions.show(ui, place, self.historical_year);
+                                let saved = match app.database().list_jurisdictions() {
+                                    Ok(records) => records
+                                        .into_iter()
+                                        .filter(|r| r.place_id == place.id)
+                                        .collect::<Vec<_>>(),
+                                    Err(e) => {
+                                        ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
+                                        Vec::new()
+                                    }
+                                };
+                                self.jurisdiction_editor.show(ui, app, place, &saved);
+                                for e in events
+                                    .iter()
+                                    .filter(|e| e.place_id.as_ref() == Some(&place.id))
+                                {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!(
+                                            "{} | {}",
+                                            e.date
+                                                .as_ref()
+                                                .map(ToString::to_string)
+                                                .unwrap_or_else(|| "Undated".into()),
+                                            e.event_type
+                                        ));
+                                        if ui
+                                            .link(
+                                                app.get_person(&e.person_id)
+                                                    .map(|p| p.display_name())
+                                                    .unwrap_or_else(|_| "Missing person".into()),
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(Action::Person(e.person_id.clone()));
+                                        }
+                                        if ui.small_button("Citations").clicked() {
+                                            action = Some(Action::Citations(e.id.clone()));
+                                        }
+                                    });
+                                    crate::historical_jurisdiction::show_event_candidates(
+                                        ui, e, &saved,
+                                    );
+                                }
+                            }
+                        }
+                    });
+                });
+            self.locations_open = open;
+        }
         action
     }
 }

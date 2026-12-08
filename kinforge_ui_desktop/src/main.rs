@@ -4658,6 +4658,26 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn geographic_panels_toggle_without_leaving_workspace() {
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(Application::open_in_memory().unwrap());
+        ui.refresh_people();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        click(&ctx, &mut ui, size, "tab:Geography");
+        assert_eq!(ui.geography.panel_visibility(), (false, false));
+        click(&ctx, &mut ui, size, "geo:controls");
+        assert_eq!(ui.geography.panel_visibility(), (true, false));
+        click(&ctx, &mut ui, size, "geo:controls");
+        assert_eq!(ui.geography.panel_visibility(), (false, false));
+        click(&ctx, &mut ui, size, "geo:locations");
+        assert_eq!(ui.geography.panel_visibility(), (false, true));
+        click(&ctx, &mut ui, size, "geo:locations");
+        assert_eq!(ui.geography.panel_visibility(), (false, false));
+        assert_eq!(ui.current_tab, Tab::Geography);
+    }
+    #[test]
     fn complete_window_tab_navigation_at_default_and_minimum_sizes() {
         for size in [egui::vec2(1200., 800.), egui::vec2(900., 600.)] {
             let mut ui = KinforgeApp::new();
