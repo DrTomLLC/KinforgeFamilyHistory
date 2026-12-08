@@ -406,6 +406,25 @@ impl BackupWork {
 }
 type BackupJob = std::thread::JoinHandle<Result<BackupOutcome, String>>;
 
+fn source_matches(source: &Source, query: &str) -> bool {
+    let fields = [
+        Some(source.title.as_str()),
+        source.author.as_deref(),
+        source.publication.as_deref(),
+        source.repository.as_deref(),
+        source.notes.as_deref(),
+    ];
+    let fields: Vec<_> = fields
+        .into_iter()
+        .flatten()
+        .map(str::to_lowercase)
+        .collect();
+    let year = source.year.map(|y| y.to_string());
+    query.split_whitespace().all(|word| {
+        fields.iter().any(|field| field.contains(word))
+            || year.as_deref().is_some_and(|y| y.contains(word))
+    })
+}
 struct KinforgeApp {
     app: Option<Application>,
     open_error: Option<String>,
@@ -823,7 +842,19 @@ impl KinforgeApp {
                 .default_size(180.0)
                 .show_inside(root, |ui| {
                     ui.add_space(5.0);
-                    ui.label(egui::RichText::new("KINFORGE").size(20.0).strong());
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(28., 28.), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(r, 7., egui::Color32::from_rgb(30, 79, 98));
+                        desktop_style::navigation_symbol(
+                            ui.painter(),
+                            r.center(),
+                            1,
+                            egui::Color32::from_rgb(154, 229, 243),
+                        );
+                        ui.label(egui::RichText::new("Kinforge").size(21.).strong());
+                    });
                     ui.label(egui::RichText::new("Family history").small());
                     ui.add_space(6.0);
                     let library = std::path::Path::new(&self.db_path_str)
@@ -837,90 +868,128 @@ impl KinforgeApp {
                     )
                     .on_hover_text(&self.db_path_str);
                     ui.separator();
-                    for (group, tabs) in [
-                        (
-                            "FAMILY",
-                            &[
-                                (Tab::People, "People"),
-                                (Tab::FamilyTree, "Family tree"),
-                                (Tab::Geography, "World globe & map"),
-                                (Tab::Places, "Places"),
-                            ][..],
-                        ),
-                        (
-                            "RESEARCH",
-                            &[
-                                (Tab::Research, "Research overview"),
-                                (Tab::Evidence, "Evidence"),
-                                (Tab::Sources, "Sources"),
-                                (Tab::Media, "Documents"),
-                                (Tab::Tasks, "Research tasks"),
-                            ][..],
-                        ),
-                        (
-                            "LIBRARY",
-                            &[
-                                (Tab::Reports, "Reports"),
-                                (Tab::ImportExport, "Import / export"),
-                                (Tab::Settings, "Settings"),
-                            ][..],
-                        ),
-                    ] {
-                        ui.add_space(3.0);
-                        ui.label(
-                            egui::RichText::new(group)
-                                .size(10.0)
-                                .strong()
-                                .color(egui::Color32::from_rgb(151, 166, 185)),
-                        );
-                        for &(tab, label) in tabs {
-                            let active = self.current_tab == tab;
-                            let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 28.0),
-                                egui::Sense::click(),
-                            );
-                            let painter = ui.painter();
-                            if active || response.hovered() {
-                                painter.rect_filled(
-                                    rect,
-                                    5.0,
+                    egui::ScrollArea::vertical()
+                        .id_salt("navigation-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let mut symbol = 0;
+                            for (group, tabs) in [
+                                (
+                                    "FAMILY",
+                                    &[
+                                        (Tab::People, "People"),
+                                        (Tab::FamilyTree, "Family tree"),
+                                        (Tab::Geography, "World globe & map"),
+                                        (Tab::Places, "Places"),
+                                    ][..],
+                                ),
+                                (
+                                    "RESEARCH",
+                                    &[
+                                        (Tab::Research, "Research overview"),
+                                        (Tab::Evidence, "Evidence"),
+                                        (Tab::Sources, "Sources"),
+                                        (Tab::Media, "Documents"),
+                                        (Tab::Tasks, "Research tasks"),
+                                    ][..],
+                                ),
+                                (
+                                    "LIBRARY",
+                                    &[
+                                        (Tab::Reports, "Reports"),
+                                        (Tab::ImportExport, "Import / export"),
+                                        (Tab::Settings, "Settings"),
+                                    ][..],
+                                ),
+                            ] {
+                                ui.add_space(3.0);
+                                ui.label(
+                                    egui::RichText::new(group)
+                                        .size(10.0)
+                                        .strong()
+                                        .color(egui::Color32::from_rgb(151, 166, 185)),
+                                );
+                                for &(tab, label) in tabs {
+                                    let active = self.current_tab == tab;
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 28.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let painter = ui.painter();
+                                    if active || response.hovered() {
+                                        painter.rect_filled(
+                                            rect,
+                                            5.0,
+                                            if active {
+                                                egui::Color32::from_rgb(32, 81, 96)
+                                            } else {
+                                                egui::Color32::from_rgb(39, 49, 61)
+                                            },
+                                        );
+                                    }
                                     if active {
-                                        egui::Color32::from_rgb(32, 81, 96)
-                                    } else {
-                                        egui::Color32::from_rgb(39, 49, 61)
-                                    },
-                                );
+                                        painter.rect_filled(
+                                            egui::Rect::from_min_size(
+                                                rect.min + egui::vec2(0., 4.),
+                                                egui::vec2(3., rect.height() - 8.),
+                                            ),
+                                            2.0,
+                                            egui::Color32::from_rgb(113, 198, 220),
+                                        );
+                                    }
+                                    desktop_style::navigation_symbol(
+                                        painter,
+                                        rect.left_center() + egui::vec2(16., 0.),
+                                        symbol,
+                                        if active {
+                                            egui::Color32::from_rgb(154, 229, 243)
+                                        } else {
+                                            egui::Color32::from_rgb(152, 175, 196)
+                                        },
+                                    );
+                                    symbol += 1;
+                                    painter.text(
+                                        rect.left_center() + egui::vec2(30., 0.),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        egui::FontId::proportional(13.0),
+                                        if active {
+                                            egui::Color32::WHITE
+                                        } else {
+                                            egui::Color32::from_rgb(200, 214, 226)
+                                        },
+                                    );
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::WidgetType::SelectableLabel,
+                                            ui.is_enabled(),
+                                            active,
+                                            label,
+                                        )
+                                    });
+                                    if response.has_focus() {
+                                        painter.rect_stroke(
+                                            rect,
+                                            5.,
+                                            egui::Stroke::new(
+                                                1_f32,
+                                                egui::Color32::from_rgb(154, 229, 243),
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
+                                    if response.clicked() {
+                                        response.request_focus();
+                                        self.current_tab = tab;
+                                    }
+                                    #[cfg(test)]
+                                    ACTION_RECTS.with(|r| {
+                                        r.borrow_mut()
+                                            .insert(format!("tab:{tab:?}"), response.rect);
+                                    });
+                                }
                             }
-                            if active {
-                                painter.rect_filled(
-                                    egui::Rect::from_min_size(
-                                        rect.min + egui::vec2(0., 4.),
-                                        egui::vec2(3., rect.height() - 8.),
-                                    ),
-                                    2.0,
-                                    egui::Color32::from_rgb(113, 198, 220),
-                                );
-                            }
-                            painter.text(
-                                rect.left_center() + egui::vec2(12., 0.),
-                                egui::Align2::LEFT_CENTER,
-                                label,
-                                egui::FontId::proportional(14.0),
-                                if active {
-                                    egui::Color32::WHITE
-                                } else {
-                                    egui::Color32::from_rgb(200, 214, 226)
-                                },
-                            );
-                            if response.clicked() {
-                                self.current_tab = tab;
-                            }
-                            #[cfg(test)]
-                            ACTION_RECTS.with(|r| {
-                                r.borrow_mut().insert(format!("tab:{tab:?}"), response.rect);
-                            });
-                        }
-                    }
+                        });
                 });
         }
         if self.current_tab != Tab::Research {
@@ -2438,16 +2507,29 @@ impl KinforgeApp {
             .default_size(300.0)
             .show_inside(root, |ui| {
                 ui.heading("Sources");
-                ui.text_edit_singleline(&mut self.sources_search);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.sources_search)
+                        .hint_text("Find title, repository, year..."),
+                );
                 if tracked_action(ui, "Add source").clicked() && self.source_edit.is_none() {
                     self.source_edit = Some(SourceEdit::new(None));
                 }
-                let query = self.sources_search.to_lowercase();
+                let query = self.sources_search.trim().to_lowercase();
+                let matches: Vec<_> = self
+                    .sources
+                    .iter()
+                    .filter(|source| source_matches(source, &query))
+                    .collect();
+                ui.small(format!(
+                    "{} / {} sources",
+                    matches.len(),
+                    self.sources.len()
+                ));
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for source in &self.sources {
-                        if !source.title.to_lowercase().contains(&query) {
-                            continue;
-                        }
+                    if matches.is_empty() {
+                        ui.label("No matching sources.");
+                    }
+                    for source in matches {
                         if ui
                             .selectable_label(
                                 self.selected_source.as_ref() == Some(&source.id),
@@ -2467,13 +2549,27 @@ impl KinforgeApp {
                 let source = match app.get_source(&id) {
                     Ok(s) => s, Err(e) => { ui.colored_label(egui::Color32::RED, e.to_string()); return }
                 };
+                ui.small(egui::RichText::new("SOURCE RECORD").strong().color(egui::Color32::from_rgb(151,175,196)));
                 ui.heading(&source.title);
-                ui.label(format!("Source ID: {}", source.id));
-                for (label, value) in [("Author", &source.author), ("Publication", &source.publication),
-                    ("Repository", &source.repository), ("Notes / transcription", &source.notes)] {
-                    if let Some(value) = value { ui.label(format!("{label}: {value}")); }
+                egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.).inner_margin(12.).show(ui,|ui|{
+                    ui.set_min_width(ui.available_width());
+                    for (label,value) in [("Repository",&source.repository),("Author",&source.author),("Publication",&source.publication)]{
+                        if let Some(value)=value{
+                            ui.small(label);
+                            ui.label(egui::RichText::new(value).strong());
+                        }
+                    }
+                    if let Some(year)=source.year{ui.small("Recorded year");ui.label(year.to_string());}
+                });
+                if let Some(notes)=&source.notes{
+                    ui.add_space(6.);
+                    ui.strong("Notes / transcription");
+                    ui.label(notes);
                 }
-                if let Some(year) = source.year { ui.label(format!("Year: {year}")); }
+                ui.collapsing("Technical record details",|ui|{
+                    ui.monospace(source.id.to_string());
+                    if ui.button("Copy record ID").clicked(){ui.ctx().copy_text(source.id.to_string());}
+                });
                 if tracked_action(ui, "Edit source").clicked() && self.source_edit.is_none() {
                     self.source_edit = Some(SourceEdit::new(Some(source.clone())));
                 }
@@ -4708,6 +4804,17 @@ mod full_window_acceptance {
         click(&ctx, &mut ui, size, "geo:locations");
         assert_eq!(ui.geography.panel_visibility(), (false, false));
         assert_eq!(ui.current_tab, Tab::Geography);
+    }
+    #[test]
+    fn source_search_matches_metadata_across_fields() {
+        let mut source = Source::new("Census household");
+        source.repository = Some("National Archives".into());
+        source.year = Some(1900);
+        source.notes = Some("Bloomfield Newport".into());
+        assert!(source_matches(&source, "archives 1900 newport"));
+        assert!(source_matches(&source, "census bloomfield"));
+        assert!(source_matches(&source, ""));
+        assert!(!source_matches(&source, "archives 1940"));
     }
     #[test]
     fn complete_window_tab_navigation_at_default_and_minimum_sizes() {

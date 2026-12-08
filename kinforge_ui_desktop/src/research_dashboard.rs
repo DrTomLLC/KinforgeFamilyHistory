@@ -169,19 +169,34 @@ impl Dashboard {
                 .unwrap_or("Missing person record")
         };
         ui.horizontal_wrapped(|ui| {
-            for (value, label) in [
-                (d.conflicts.len(), "Competing fields"),
-                (d.tasks.len(), "Open tasks"),
-                (d.missing.len(), "Unrecorded vital events"),
-                (d.uncited.len(), "Uncited events"),
-                (d.duplicates.len(), "Name-match groups"),
+            for (value, label, accent) in [
+                (
+                    d.conflicts.len(),
+                    "Competing fields",
+                    egui::Color32::from_rgb(244, 185, 111),
+                ),
+                (
+                    d.tasks.len(),
+                    "Open tasks",
+                    egui::Color32::from_rgb(151, 218, 233),
+                ),
+                (
+                    d.missing.len(),
+                    "Missing vital events",
+                    egui::Color32::from_rgb(190, 204, 220),
+                ),
+                (
+                    d.uncited.len(),
+                    "Uncited events",
+                    egui::Color32::from_rgb(244, 185, 111),
+                ),
+                (
+                    d.duplicates.len(),
+                    "Name-match groups",
+                    egui::Color32::from_rgb(190, 204, 220),
+                ),
             ] {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.heading(value.to_string());
-                        ui.label(label);
-                    });
-                });
+                desktop_style::metric_tile(ui, value, label, accent);
             }
         });
         ui.label("Review prompts are not findings. Missing dates and shared names do not establish identity or death.");
