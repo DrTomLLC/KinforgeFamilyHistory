@@ -13,6 +13,8 @@ mod geography;
 mod historical_jurisdiction;
 mod historical_raster;
 mod media_library;
+#[cfg(feature = "native-qa")]
+mod native_workspace_qa;
 mod note_preview;
 mod pdf_preview;
 mod person_merge;
@@ -34,6 +36,10 @@ use kinforge_reports::{
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    #[cfg(feature = "native-qa")]
+    if std::env::args().nth(1).as_deref() == Some("--native-qa") {
+        return native_workspace_qa::run();
+    }
     let startup = match parse_startup_args(std::env::args().skip(1)) {
         Ok(value) => value,
         Err(error) => {
@@ -796,7 +802,7 @@ impl KinforgeApp {
                         &[
                             (Tab::People, "People"),
                             (Tab::FamilyTree, "Family tree"),
-                            (Tab::Geography, "Map"),
+                            (Tab::Geography, "World globe & map"),
                             (Tab::Places, "Places"),
                         ][..],
                     ),
@@ -3501,6 +3507,7 @@ impl KinforgeApp {
 impl KinforgeApp {
     fn tab_settings(&mut self, root: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(root, |ui| {
+            egui::ScrollArea::vertical().id_salt("settings_workspace").show(ui,|ui|{
             ui.heading("Settings");
             ui.add_space(8.0);
 
@@ -3510,7 +3517,7 @@ impl KinforgeApp {
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("Database path:").strong());
-                        ui.label(app.config.database_path.display().to_string());
+                        ui.add(egui::Label::new(app.config.database_path.display().to_string()).wrap());
                         ui.end_row();
 
                         ui.label(egui::RichText::new("Backup on open:").strong());
@@ -3524,7 +3531,7 @@ impl KinforgeApp {
                         ui.label(if app.config.automatic_backup_minutes==0 {"Disabled".into()} else {format!("{} min",app.config.automatic_backup_minutes)});
                         ui.end_row();
                         ui.label("Backup changed data on close:");ui.label(app.config.backup_on_close.to_string());ui.end_row();
-                        ui.label("Secondary backup directory:");ui.label(app.config.secondary_backup_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into()));ui.end_row();
+                        ui.label("Secondary backup directory:");ui.add(egui::Label::new(app.config.secondary_backup_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into())).wrap());ui.end_row();
                     });
 
                 if ui.add_enabled(self.backup_job.is_none()&&self.backup_settings.is_none(),egui::Button::new("Edit backup settings")).clicked(){
@@ -3552,14 +3559,14 @@ impl KinforgeApp {
                 }
                 let ordinary=ui.add_enabled(self.backup_job.is_none(),egui::Button::new("Create verified backup now")).clicked();
                 if let Ok(backup_dir) = app.backup_directory() {
-                    if ui.button(format!("Open backup folder: {}", backup_dir.display())).clicked() {
+                    if ui.button("Open backup folder").on_hover_text(backup_dir.display().to_string()).clicked() {
                         open_folder(&backup_dir);
                     }
                 }
                 ui.label("Backup file (for restore):");
-                ui.text_edit_singleline(&mut self.backup_source);
+                ui.add(egui::TextEdit::singleline(&mut self.backup_source).desired_width(f32::INFINITY));
                 ui.label("New destination file (must not already exist):");
-                ui.text_edit_singleline(&mut self.backup_destination);
+                ui.add(egui::TextEdit::singleline(&mut self.backup_destination).desired_width(f32::INFINITY));
                 let mut work=None;
                 ui.horizontal(|ui| {
                     let enabled=self.backup_job.is_none() && !self.backup_destination.trim().is_empty();
@@ -3597,6 +3604,7 @@ impl KinforgeApp {
                 .small()
                 .color(egui::Color32::from_rgb(80, 140, 200)),
             );
+            });
         });
     }
 }
@@ -4753,6 +4761,7 @@ mod full_window_acceptance {
         let size = egui::vec2(1200.0, 800.0);
         click(&ctx, &mut ui, size, "tab:FamilyTree");
         assert_eq!(ui.current_tab, Tab::FamilyTree);
+        click(&ctx, &mut ui, size, "tree:chart");
         click(&ctx, &mut ui, size, &format!("tree:{}", parent.id));
         assert_eq!(ui.selected_person_id, Some(parent.id.clone()));
         click(&ctx, &mut ui, size, "Open profile");

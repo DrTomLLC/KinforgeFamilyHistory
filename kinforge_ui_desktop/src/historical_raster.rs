@@ -194,26 +194,72 @@ fn globe_mesh(
     mesh
 }
 
+fn layer_contains(l: &Layer, lat: f64, lon: f64) -> bool {
+    let [a, b, c, _] = l.corners;
+    let u = (b.1 - a.1, b.0 - a.0);
+    let v = (c.1 - a.1, c.0 - a.0);
+    let p = (lon - a.1, lat - a.0);
+    let det = u.0 * v.1 - u.1 * v.0;
+    let x = (p.0 * v.1 - p.1 * v.0) / det;
+    let y = (u.0 * p.1 - u.1 * p.0) / det;
+    (-1e-9..=1. + 1e-9).contains(&x) && (-1e-9..=1. + 1e-9).contains(&y)
+}
+fn layer_area(l: &Layer) -> f64 {
+    let [a, b, c, _] = l.corners;
+    ((b.1 - a.1) * (c.0 - a.0) - (b.0 - a.0) * (c.1 - a.1)).abs()
+}
+fn enclosing_layers(layers: &[Layer], index: usize) -> Vec<usize> {
+    let l = &layers[index];
+    let mut result: Vec<_> = layers
+        .iter()
+        .enumerate()
+        .filter(|(i, other)| {
+            *i != index
+                && layer_area(other) > layer_area(l)
+                && l.corners
+                    .iter()
+                    .all(|&(lat, lon)| layer_contains(other, lat, lon))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    result.sort_by(|&a, &b| layer_area(&layers[a]).total_cmp(&layer_area(&layers[b])));
+    result.truncate(2);
+    result.reverse();
+    result
+}
 #[derive(Default)]
 pub(super) struct Rasters {
+    underlays: Vec<(usize, egui::TextureHandle)>,
     directory: Option<PathBuf>,
     layers: Vec<Layer>,
     selected: Option<usize>,
     image: Option<egui::TextureHandle>,
     error: Option<String>,
     opacity: f32,
+    modern: bool,
 }
 impl Rasters {
     pub(super) fn configure(&mut self, reference: &Path) {
         self.directory = reference.parent().map(|p| p.join("historical-rasters"));
         self.reload();
     }
+    pub(super) fn configure_modern(&mut self, reference: &Path) {
+        self.modern = true;
+        self.directory = reference.parent().map(|p| p.join("modern-rasters"));
+        self.reload();
+    }
+    pub(super) fn select_first_modern(&mut self, ctx: &egui::Context) {
+        if self.modern && self.selected.is_none() && !self.layers.is_empty() {
+            self.select(Some(0), ctx);
+        }
+    }
     fn reload(&mut self) {
         self.layers.clear();
         self.selected = None;
         self.image = None;
+        self.underlays.clear();
         self.error = None;
-        self.opacity = 0.65;
+        self.opacity = if self.modern { 1. } else { 0.65 };
         let Some(root) = &self.directory else {
             return;
         };
@@ -233,6 +279,7 @@ impl Rasters {
     pub(super) fn select(&mut self, index: Option<usize>, ctx: &egui::Context) {
         self.selected = None;
         self.image = None;
+        self.underlays.clear();
         self.error = None;
         if let Some(i) = index {
             if let (Some(layer), Some(root)) = (self.layers.get(i), &self.directory) {
@@ -247,10 +294,41 @@ impl Rasters {
                     }
                     Err(e) => self.error = Some(e),
                 }
+                if self.modern && self.image.is_some() {
+                    for j in enclosing_layers(&self.layers, i) {
+                        match verified_image(root, &self.layers[j]) {
+                            Ok(im) => self.underlays.push((
+                                j,
+                                ctx.load_texture(
+                                    "regional-overview",
+                                    im,
+                                    egui::TextureOptions::LINEAR,
+                                ),
+                            )),
+                            Err(e) => {
+                                self.error = Some(format!("Regional overview unavailable: {e}"))
+                            }
+                        }
+                    }
+                }
             } else {
                 self.error = Some("Requested raster layer unavailable".into());
             }
         }
+    }
+    pub(super) fn coverage_at(&self, lat: f64, lon: f64) -> bool {
+        self.render_layers()
+            .any(|(l, _)| layer_contains(l, lat, lon))
+    }
+    fn render_layers(&self) -> impl Iterator<Item = (&Layer, &egui::TextureHandle)> {
+        self.underlays
+            .iter()
+            .filter_map(|(i, t)| self.layers.get(*i).map(|l| (l, t)))
+            .chain(
+                self.selected
+                    .and_then(|i| self.layers.get(i))
+                    .zip(self.image.as_ref()),
+            )
     }
     pub(super) fn extent(&self) -> Option<(egui::Vec2, f32)> {
         let l = self.layers.get(self.selected?)?;
@@ -265,7 +343,7 @@ impl Rasters {
                 (lo.min(p.1), hi.max(p.1))
             });
         let zoom = (0.8 * (360.0 / (max_lon - min_lon)).min(180.0 / (max_lat - min_lat)))
-            .clamp(1.0, 600.0);
+            .clamp(1.0, 1_000_000.0);
         Some((
             egui::vec2(
                 ((min_lon + max_lon) / 2.0) as f32,
@@ -281,22 +359,22 @@ impl Rasters {
         _globe: bool,
     ) -> Option<(egui::Vec2, f32)> {
         let mut focus = false;
-        ui.collapsing("Georeferenced historical imagery",|ui|{
-            ui.small("Offline WGS84 affine-aligned imagery; this layer is a sourced map reference, not an event location. Raster imagery is available on the map and globe.");
+        ui.collapsing(if self.modern{"Modern regional aerial imagery"}else{"Georeferenced historical imagery"},|ui|{
+            ui.small(if self.modern{"Modern reference only, independent of historical year. Offline sourced aerial imagery; not a historical event location."}else{"Offline WGS84 affine-aligned imagery; this layer is a sourced map reference, not an event location. Raster imagery is available on the map and globe."});
             if ui.button("Reload raster package").clicked(){self.reload();}
             if self.layers.is_empty(){ui.label("No raster package loaded. See DOCS.md for manifest and georeferencing requirements.");}
             let previous=self.selected;
-            egui::ComboBox::from_id_salt("raster_layer").selected_text(self.selected.and_then(|i|self.layers.get(i)).map(|l|l.name.as_str()).unwrap_or("No image overlay")).show_ui(ui,|ui|{
+            egui::ComboBox::from_id_salt(if self.modern{"modern_raster_layer"}else{"raster_layer"}).selected_text(self.selected.and_then(|i|self.layers.get(i)).map(|l|l.name.as_str()).unwrap_or("No image overlay")).show_ui(ui,|ui|{
                 ui.selectable_value(&mut self.selected,None,"No image overlay");
                 for (i,l) in self.layers.iter().enumerate(){ui.selectable_value(&mut self.selected,Some(i),&l.name);}
             });
             if previous!=self.selected{self.select(self.selected,ui.ctx());}
             if let Some(l)=self.selected.and_then(|i|self.layers.get(i)){
-                ui.add(egui::Label::new(format!("{} | {} to {}\n{}\nSHA-256: {}",l.name,l.from,l.to,l.provenance,l.sha)).wrap());
+                let details=if self.modern{format!("{}\n{}\nSHA-256: {}",l.name,l.provenance,l.sha)}else{format!("{} | {} to {}\n{}\nSHA-256: {}",l.name,l.from,l.to,l.provenance,l.sha)};ui.add(egui::Label::new(details).wrap());
                 ui.add(egui::Slider::new(&mut self.opacity,0.0..=1.0).text("Image opacity"));
                 {
-                if !(l.from..=l.to).contains(year){ui.label("Image is outside the selected map year.");}
-                if ui.add_enabled(self.image.is_some(),egui::Button::new("Focus image and use its map year")).clicked(){*year=l.from;focus=true;} }
+                if !self.modern&&!(l.from..=l.to).contains(year){ui.label("Image is outside the selected map year.");}
+                if ui.add_enabled(self.image.is_some(),egui::Button::new(if self.modern{"Focus aerial image"}else{"Focus image and use its map year"})).clicked(){if !self.modern{*year=l.from;}focus=true;} }
             }
             if let Some(e)=&self.error{ui.colored_label(egui::Color32::LIGHT_RED,e);}
         });
@@ -315,18 +393,14 @@ impl Rasters {
         year: i32,
         project: &impl Fn(f64, f64) -> Option<egui::Pos2>,
     ) {
-        let Some(layer) = self.selected.and_then(|i| self.layers.get(i)) else {
-            return;
-        };
-        if !(layer.from..=layer.to).contains(&year) {
-            return;
-        }
-        let Some(texture) = &self.image else {
-            return;
-        };
-        let mesh = globe_mesh(layer, texture.id(), self.opacity, project);
-        if !mesh.indices.is_empty() {
-            painter.add(egui::Shape::mesh(mesh));
+        for (layer, texture) in self.render_layers() {
+            if !self.modern && !(layer.from..=layer.to).contains(&year) {
+                continue;
+            }
+            let mesh = globe_mesh(layer, texture.id(), self.opacity, project);
+            if !mesh.indices.is_empty() {
+                painter.add(egui::Shape::mesh(mesh));
+            }
         }
     }
 
@@ -336,32 +410,28 @@ impl Rasters {
         year: i32,
         project: &impl Fn(f64, f64) -> egui::Pos2,
     ) {
-        let Some(layer) = self.selected.and_then(|i| self.layers.get(i)) else {
-            return;
-        };
-        if !(layer.from..=layer.to).contains(&year) {
-            return;
+        for (layer, texture) in self.render_layers() {
+            if !self.modern && !(layer.from..=layer.to).contains(&year) {
+                continue;
+            }
+            let mut mesh = egui::Mesh::with_texture(texture.id());
+            let color =
+                egui::Color32::from_white_alpha((255.0 * self.opacity.clamp(0., 1.)).round() as u8);
+            for ((lat, lon), uv) in layer.corners.into_iter().zip([
+                egui::pos2(0., 0.),
+                egui::pos2(1., 0.),
+                egui::pos2(0., 1.),
+                egui::pos2(1., 1.),
+            ]) {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: project(lat, lon),
+                    uv,
+                    color,
+                });
+            }
+            mesh.indices.extend([0, 1, 2, 2, 1, 3]);
+            painter.add(egui::Shape::mesh(mesh));
         }
-        let Some(texture) = &self.image else {
-            return;
-        };
-        let mut mesh = egui::Mesh::with_texture(texture.id());
-        let color =
-            egui::Color32::from_white_alpha((255.0 * self.opacity.clamp(0., 1.)).round() as u8);
-        for ((lat, lon), uv) in layer.corners.into_iter().zip([
-            egui::pos2(0., 0.),
-            egui::pos2(1., 0.),
-            egui::pos2(0., 1.),
-            egui::pos2(1., 1.),
-        ]) {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: project(lat, lon),
-                uv,
-                color,
-            });
-        }
-        mesh.indices.extend([0, 1, 2, 2, 1, 3]);
-        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
@@ -370,6 +440,23 @@ mod tests {
     use super::*;
     fn row(file: &str, sha: &str, corners: &str) -> String {
         format!("Test only\t1830\t1840\tSynthetic fixture, not historical evidence\t{file}\t{sha}\t{corners}")
+    }
+    #[test]
+    fn enclosing_modern_layers_are_bounded_and_ordered() {
+        let make = |corners: &str| {
+            parse_manifest(&row("sheet.png", &"a".repeat(64), corners))
+                .unwrap()
+                .remove(0)
+        };
+        let layers = vec![
+            make("7,49\t8,49\t7,48"),
+            make("6,50\t9,50\t6,47"),
+            make("5,51\t10,51\t5,46"),
+            make("0,60\t15,60\t0,40"),
+            make("20,49\t21,49\t20,48"),
+        ];
+        assert_eq!(enclosing_layers(&layers, 0), vec![2, 1]);
+        assert!(enclosing_layers(&layers, 4).is_empty());
     }
     #[test]
     fn globe_mesh_preserves_uvs_and_omits_hidden_faces() {
@@ -443,6 +530,8 @@ mod tests {
         let _ = ctx.run_ui(Default::default(), |ui| {
             let tex = ctx.load_texture("test-raster", im.clone(), egui::TextureOptions::LINEAR);
             let r = Rasters {
+                modern: false,
+                underlays: Vec::new(),
                 directory: Some(dir.0.clone()),
                 layers: vec![layer.clone()],
                 selected: Some(0),
@@ -453,6 +542,11 @@ mod tests {
             let project = |lat: f64, lon: f64| egui::pos2((lon * 10.) as f32, (lat * 10.) as f32);
             r.draw(ui.painter(), 1837, &project);
             r.draw(ui.painter(), 1841, &project);
+            assert!(r.coverage_at(48.5, 7.5));
+            assert!(!r.coverage_at(50., 7.5));
+            let mut modern = r;
+            modern.modern = true;
+            modern.draw(ui.painter(), 1900, &project);
         });
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
         std::fs::write(&file, b"changed").unwrap();

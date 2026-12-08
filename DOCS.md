@@ -796,3 +796,13 @@ In Geography select a place, expand Saved jurisdiction evidence, and add a sourc
 ### Event place identity
 
 CLI event entry with a place name now reuses a single existing case-insensitive, trimmed-name match. Multiple matches are rejected instead of choosing a location arbitrarily. Use event add --place-id with an existing UUID or unique prefix to disambiguate. Explicit place creation and previously recorded historical place identities are unchanged; existing duplicates are not automatically merged. Place lookup/insertion and event creation are transactional.
+
+### Textured Earth and deep geographic navigation
+
+The native OpenGL globe uses an embedded NASA GSFC Blue Marble April 2004 global texture with lighting. The 65,536x globe magnification keeps the native spherical renderer. The flat map supports 1,000,000x magnification, double precision geographic center, and pointer-centered wheel zoom. The displayed span is approximate at the center latitude. Global imagery cannot resolve streets; use regional or archival map packages for detail.
+Optional modern-rasters/manifest.tsv beside location-references.tsv uses the same checksum-verified WGS84 registration format as historical-rasters. Modern references are explicitly separate from historical year filtering; use -9999 and 9999 for placeholder interval fields. They are drawn below historical sheets. The first available modern image is initially selected; up to two verified enclosing overview sheets are automatically drawn underneath it, and the user can select another or disable it. The modern raster panel offers focus, opacity and provenance. Source footprints, pixel resolution and actual acquisition dates govern usefulness, not camera magnification. No automatic network tile requests or inference of family addresses.
+Opt-in developer-only native-qa feature captures 17 complete app views including deep map cameras using a private JSON archive imported into memory. Normal production builds omit this entry point.
+
+### Visual release: 3D-first navigation
+
+The family workspace defaults to native 3D and retains the explicit 2D chart and pedigree choices. Native tree camera supports 12x magnification. Controls have improved contrast; person labels have larger padding and depth shadows. Settings scrolls vertically, wraps long paths, and provides a compact backup-folder action with path tooltip. The world and detailed maps retain separate camera controls. Regional aerial imagery coverage is explicitly modern and limited to installed, verified packages.

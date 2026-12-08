@@ -1,0 +1,220 @@
+//! Opt-in developer build only. Runs the complete application renderer with
+//! a private archive imported into memory. Never opens a production database.
+use super::*;
+use std::time::{Duration, Instant};
+const VIEWS: &[(&str, Tab)] = &[
+    ("profile", Tab::People),
+    ("family", Tab::FamilyTree),
+    ("spatial", Tab::FamilyTree),
+    ("globe", Tab::Geography),
+    ("map", Tab::Geography),
+    ("globe-local", Tab::Geography),
+    ("map-local", Tab::Geography),
+    ("map-deep", Tab::Geography),
+    ("places", Tab::Places),
+    ("research", Tab::Research),
+    ("evidence", Tab::Evidence),
+    ("sources", Tab::Sources),
+    ("documents", Tab::Media),
+    ("tasks", Tab::Tasks),
+    ("reports", Tab::Reports),
+    ("exchange", Tab::ImportExport),
+    ("settings", Tab::Settings),
+];
+struct Capture {
+    app: KinforgeApp,
+    output: PathBuf,
+    index: usize,
+    frames: u32,
+    pending: bool,
+    start: Instant,
+    finished: bool,
+    results: String,
+}
+impl Capture {
+    fn select(&mut self) {
+        let (name, tab) = VIEWS[self.index];
+        self.app.current_tab = tab;
+        match name {
+            "family" => self.app.family_tree.open_chart(),
+            "spatial" => self.app.family_tree.open_spatial(),
+            "globe" => self.app.geography.open_globe(),
+            "map" => self.app.geography.open_map(),
+            "globe-local" => self.app.geography.qa_local(true, 40.8098, -74.1869, 32768.),
+            "map-local" => self
+                .app
+                .geography
+                .qa_local(false, 40.8098, -74.1869, 20000.),
+            "map-deep" => self
+                .app
+                .geography
+                .qa_local(false, 40.8098, -74.1869, 200_000.),
+            _ => {}
+        }
+        self.frames = 0;
+        self.pending = false;
+    }
+}
+impl eframe::App for Capture {
+    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        if self.finished {
+            return;
+        }
+        if self.start.elapsed() > Duration::from_secs(90) {
+            std::fs::write(
+                self.output.join("result.txt"),
+                format!("FAIL timeout at {}\n{}", VIEWS[self.index].0, self.results),
+            )
+            .unwrap();
+            self.finished = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.app.render(root);
+        self.frames += 1;
+        if self.frames >= 8 && !self.pending {
+            self.pending = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        let captured = ctx.input(|i| {
+            i.events.iter().find_map(|e| {
+                if let egui::Event::Screenshot { image, .. } = e {
+                    Some(image.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(image) = captured {
+            let [w, h] = image.size;
+            let bytes: Vec<_> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+            let name = VIEWS[self.index].0;
+            image::save_buffer(
+                self.output.join(format!("{name}.png")),
+                &bytes,
+                w as u32,
+                h as u32,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+            self.results.push_str(&format!("CAPTURED {name} {w}x{h}\n"));
+            self.index += 1;
+            if self.index == VIEWS.len() {
+                std::fs::write(
+                    self.output.join("result.txt"),
+                    format!(
+                        "PASS {} complete application views\n{}",
+                        VIEWS.len(),
+                        self.results
+                    ),
+                )
+                .unwrap();
+                self.finished = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            self.select();
+        }
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            spatial_mesh::release(gl);
+        }
+    }
+}
+pub(super) fn run() -> eframe::Result {
+    let mut args = std::env::args_os().skip(2);
+    let archive = PathBuf::from(args.next().expect("private JSON archive"));
+    let reference = PathBuf::from(args.next().expect("isolated reference file"));
+    let output = PathBuf::from(args.next().expect("new output directory"));
+    let width = args
+        .next()
+        .expect("width")
+        .to_string_lossy()
+        .parse::<f32>()
+        .unwrap();
+    let height = args
+        .next()
+        .expect("height")
+        .to_string_lossy()
+        .parse::<f32>()
+        .unwrap();
+    assert!(
+        args.next().is_none()
+            && width.is_finite()
+            && height.is_finite()
+            && (900. ..=1920.).contains(&width)
+            && (600. ..=1200.).contains(&height)
+    );
+    assert_eq!(archive.extension().and_then(|x| x.to_str()), Some("json"));
+    assert_eq!(
+        reference.file_name().and_then(|x| x.to_str()),
+        Some("location-references.tsv")
+    );
+    assert!(archive.is_file() && reference.is_file());
+    std::fs::create_dir(&output).unwrap();
+    let mut db = Application::open_in_memory().unwrap();
+    db.config.backup_on_open = false;
+    db.config.backup_on_close = false;
+    db.config.automatic_backup_minutes = 0;
+    db.config.secondary_backup_dir = None;
+    db.config.database_path = output.join("Private-QA.db");
+    kinforge_import_export::json::import_json(
+        db.database(),
+        &mut std::fs::File::open(archive).unwrap(),
+    )
+    .unwrap();
+    let relations = db.database().list_all_relationships().unwrap();
+    let mut app = KinforgeApp::new();
+    app.app = Some(db);
+    app.db_path_str = reference
+        .with_file_name("Private-QA.db")
+        .to_string_lossy()
+        .into_owned();
+    app.refresh_people();
+    app.refresh_sources();
+    assert!(!app.people.is_empty());
+    app.selected_person_id = app
+        .people
+        .iter()
+        .max_by_key(|p| {
+            relations
+                .iter()
+                .filter(|r| r.person1_id == p.id || r.person2_id == p.id)
+                .count()
+        })
+        .map(|p| p.id.clone());
+    app.refresh_selected_person();
+    app.selected_source = app.sources.first().map(|s| s.id.clone());
+    eframe::run_native(
+        "Kinforge private workspace QA",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([width, height])
+                .with_resizable(false),
+            renderer: eframe::Renderer::Glow,
+            depth_buffer: 24,
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            apply_desktop_style(&cc.egui_ctx);
+            cc.egui_ctx
+                .data_mut(|d| d.insert_temp(egui::Id::new("kinforge-native-gl"), cc.gl.is_some()));
+            assert!(cc.gl.is_some(), "native OpenGL required");
+            let mut qa = Capture {
+                app,
+                output,
+                index: 0,
+                frames: 0,
+                pending: false,
+                start: Instant::now(),
+                finished: false,
+                results: String::new(),
+            };
+            qa.select();
+            Ok(Box::new(qa))
+        }),
+    )
+}

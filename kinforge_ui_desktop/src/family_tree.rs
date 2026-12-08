@@ -40,7 +40,7 @@ impl Default for Tree {
             last_focal: None,
             biological_only: false,
             spatial: spatial_tree::Spatial::default(),
-            show_spatial: false,
+            show_spatial: true,
             show_pedigree: false,
             path_target: None,
             path_search: String::new(),
@@ -424,6 +424,10 @@ pub(crate) enum Action {
     Profile(PersonId),
 }
 impl Tree {
+    pub(crate) fn open_chart(&mut self) {
+        self.show_spatial = false;
+        self.show_pedigree = false;
+    }
     pub(crate) fn open_spatial(&mut self) {
         self.show_spatial = true;
         self.show_pedigree = false;
@@ -472,12 +476,13 @@ impl Tree {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(!self.show_spatial && !self.show_pedigree, "2D chart")
-                .clicked()
+            if crate::tracked_control(
+                ui.selectable_label(!self.show_spatial && !self.show_pedigree, "2D chart"),
+                "tree:chart",
+            )
+            .clicked()
             {
-                self.show_spatial = false;
-                self.show_pedigree = false;
+                self.open_chart();
             }
             if ui
                 .selectable_label(self.show_pedigree, "Pedigree chart")

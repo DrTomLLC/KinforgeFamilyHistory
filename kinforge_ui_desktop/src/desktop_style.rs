@@ -13,7 +13,16 @@ pub(crate) fn apply_desktop_style(ctx: &egui::Context) {
     v.widgets.active.bg_fill = egui::Color32::from_rgb(53, 94, 108);
     v.selection.bg_fill = egui::Color32::from_rgb(34, 94, 112);
     v.selection.stroke.color = egui::Color32::WHITE;
-    v.hyperlink_color = egui::Color32::from_rgb(113, 198, 220);
+    v.hyperlink_color = egui::Color32::from_rgb(126, 210, 232);
+    v.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(181, 199, 215);
+    v.widgets.inactive.fg_stroke.color = egui::Color32::from_rgb(221, 231, 240);
+    v.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+    v.widgets.active.fg_stroke.color = egui::Color32::WHITE;
+    v.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(39, 49, 61);
+    v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(52, 65, 81);
+    v.widgets.active.weak_bg_fill = egui::Color32::from_rgb(43, 104, 124);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1_f32, egui::Color32::from_rgb(57, 73, 89));
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1_f32, egui::Color32::from_rgb(104, 178, 203));
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(11.0, 6.0);
     v.widgets.inactive.corner_radius = egui::CornerRadius::same(5);

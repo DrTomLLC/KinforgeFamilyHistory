@@ -68,6 +68,7 @@ impl eframe::App for Qa {
                         borders: None,
                         historical: &lines,
                         rasters: &self.rasters,
+                        modern_rasters: None,
                         historical_year: self.year,
                         connections: &[],
                     },

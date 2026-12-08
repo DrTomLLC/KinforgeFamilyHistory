@@ -127,6 +127,8 @@ void main() {
 const FRAGMENT: &str = r#"#version 330 core
 in vec3 N;
 in vec3 C;
+uniform vec3 earth;
+uniform sampler2D earth_map;
 out vec4 outputColor;
 void main(){
     vec3 n=normalize(N);
@@ -134,12 +136,23 @@ void main(){
     float diffuse=max(dot(n,l),0.0);
     float spec=pow(max(dot(n,normalize(l+vec3(0.0,0.0,1.0))),0.0),32.0);
     float rim=pow(1.0-max(n.z,0.0),3.0);
-    outputColor=vec4(C*(0.30+0.68*diffuse)+vec3(0.25*spec+0.08*rim),1.0);
+    if (earth.x>0.5) {
+        float st=sin(earth.y), ct=cos(earth.y);
+        float lat=asin(clamp(n.y*ct+n.z*st,-1.0,1.0));
+        float lon=atan(n.x,n.z*ct-n.y*st)+earth.z;
+        vec2 uv=vec2(lon/6.28318530718+0.5,0.5-lat/3.14159265359);
+        vec3 albedo=texture(earth_map,uv).rgb;
+        vec3 lit=albedo*(0.68+0.32*diffuse);
+        outputColor=vec4(lit+vec3(0.04,0.10,0.16)*rim+vec3(0.018*spec),1.0);
+    } else {
+        outputColor=vec4(C*(0.30+0.68*diffuse)+vec3(0.25*spec+0.08*rim),1.0);
+    }
 }"#;
 struct Resources {
     program: glow::Program,
     vao: glow::VertexArray,
     buffer: glow::Buffer,
+    earth_texture: Option<glow::Texture>,
 }
 thread_local! {static RESOURCES:RefCell<Option<Resources>>=const{RefCell::new(None)};}
 impl Resources {
@@ -194,11 +207,80 @@ impl Resources {
                 program,
                 vao,
                 buffer,
+                earth_texture: None,
             })
         }
     }
+    unsafe fn ensure_earth(&mut self, gl: &glow::Context) -> Result<(), String> {
+        if self.earth_texture.is_some() {
+            return Ok(());
+        }
+        let original = image::load_from_memory(include_bytes!("../assets/earth-blue-marble.jpg"))
+            .map_err(|e| e.to_string())?
+            .to_rgb8();
+        let max = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
+        if max < 1024 {
+            return Err("Earth texture exceeds available GPU capability".into());
+        }
+        let image = if original.width() > max as u32 {
+            image::imageops::resize(
+                &original,
+                max as u32,
+                max as u32 / 2,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            original
+        };
+        unsafe {
+            let texture = gl.create_texture()?;
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGB8 as i32,
+                image.width() as i32,
+                image.height() as i32,
+                0,
+                glow::RGB,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(image.as_raw())),
+            );
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR_MIPMAP_LINEAR as i32,
+            );
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                gl.delete_texture(texture);
+                return Err(format!("Earth texture upload: GL error {error}"));
+            }
+            self.earth_texture = Some(texture);
+        }
+        Ok(())
+    }
     unsafe fn destroy(self, gl: &glow::Context) {
         unsafe {
+            if let Some(texture) = self.earth_texture {
+                gl.delete_texture(texture);
+            }
             gl.delete_buffer(self.buffer);
             gl.delete_vertex_array(self.vao);
             gl.delete_program(self.program);
@@ -225,6 +307,29 @@ pub(super) fn callback(
     status: Arc<AtomicU8>,
     ctx: egui::Context,
 ) -> egui::PaintCallback {
+    callback_surface(mesh, camera, area, status, ctx, None)
+}
+
+#[allow(dead_code)] // Also included by the family-only QA examples.
+pub(super) fn globe_callback(
+    mesh: Mesh,
+    camera: Camera,
+    area: egui::Rect,
+    status: Arc<AtomicU8>,
+    ctx: egui::Context,
+    orientation: [f32; 2],
+) -> egui::PaintCallback {
+    callback_surface(mesh, camera, area, status, ctx, Some(orientation))
+}
+
+fn callback_surface(
+    mesh: Mesh,
+    camera: Camera,
+    area: egui::Rect,
+    status: Arc<AtomicU8>,
+    ctx: egui::Context,
+    earth: Option<[f32; 2]>,
+) -> egui::PaintCallback {
     egui::PaintCallback {
         rect: area,
         callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
@@ -235,7 +340,10 @@ pub(super) fn callback(
                     if cache.is_none() {
                         *cache = Some(Resources::new(gl)?);
                     }
-                    let resources = cache.as_ref().expect("initialized");
+                    let resources = cache.as_mut().expect("initialized");
+                    if earth.is_some() {
+                        resources.ensure_earth(gl)?;
+                    }
                     let viewport = info.viewport_in_pixels();
                     if viewport.width_px <= 0 || viewport.height_px <= 0 {
                         return Ok(());
@@ -279,7 +387,26 @@ pub(super) fn callback(
                             .as_ref(),
                         camera.distance,
                     );
+                    let surface = earth.map_or([0., 0., 0.], |[lat, lon]| {
+                        [1., lat.to_radians(), lon.to_radians()]
+                    });
+                    gl.uniform_3_f32_slice(
+                        gl.get_uniform_location(resources.program, "earth").as_ref(),
+                        &surface,
+                    );
+                    gl.uniform_1_i32(
+                        gl.get_uniform_location(resources.program, "earth_map")
+                            .as_ref(),
+                        0,
+                    );
+                    if earth.is_some() {
+                        gl.active_texture(glow::TEXTURE0);
+                        gl.bind_texture(glow::TEXTURE_2D, resources.earth_texture);
+                    }
                     gl.draw_arrays(glow::TRIANGLES, 0, (mesh.vertices.len() / 9) as i32);
+                    if earth.is_some() {
+                        gl.bind_texture(glow::TEXTURE_2D, None);
+                    }
                     gl.bind_vertex_array(None);
                     gl.bind_buffer(glow::ARRAY_BUFFER, None);
                     gl.use_program(None);

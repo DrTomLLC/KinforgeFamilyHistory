@@ -11,14 +11,19 @@ type Lines = Vec<Vec<(f64, f64)>>;
 pub(super) type Connection = ((f64, f64), (f64, f64));
 const CAMERA: f32 = 4.0;
 const HORIZON: f32 = 1.0 / CAMERA;
-fn point(lat: f64, lon: f64, center_lat: f32, center_lon: f32) -> V {
-    let a = (lat as f32).to_radians();
-    let b = (lon as f32 - center_lon).to_radians();
+const MAX_GLOBE_ZOOM: f32 = 65536.;
+fn point(lat: f64, lon: f64, center_lat: f64, center_lon: f64) -> V {
+    let a = lat.to_radians();
+    let b = (lon - center_lon).to_radians();
     let t = center_lat.to_radians();
     let (sa, ca) = a.sin_cos();
     let (sb, cb) = b.sin_cos();
     let (st, ct) = t.sin_cos();
-    [ca * sb, sa * ct - ca * cb * st, sa * st + ca * cb * ct]
+    [
+        (ca * sb) as f32,
+        (sa * ct - ca * cb * st) as f32,
+        (sa * st + ca * cb * ct) as f32,
+    ]
 }
 fn project(p: V, center: egui::Pos2, scale: f32) -> egui::Pos2 {
     center + egui::vec2(p[0], -p[1]) * scale * (CAMERA / (CAMERA - p[2]))
@@ -111,8 +116,8 @@ fn cluster_label(
 }
 pub(super) struct Globe {
     cluster_members: Vec<PlaceId>,
-    lat: f32,
-    lon: f32,
+    lat: f64,
+    lon: f64,
     zoom: f32,
     mesh_status: Arc<AtomicU8>,
 }
@@ -135,14 +140,18 @@ pub(super) struct Scene<'a> {
     pub borders: Option<&'a Lines>,
     pub historical: &'a Lines,
     pub rasters: &'a crate::historical_raster::Rasters,
+    pub modern_rasters: Option<&'a crate::historical_raster::Rasters>,
     pub historical_year: i32,
     pub connections: &'a [Connection],
 }
 impl Globe {
     pub(super) fn focus(&mut self, lat: f64, lon: f64) {
-        self.lat = lat as f32;
-        self.lon = lon as f32;
+        self.lat = lat;
+        self.lon = lon;
         self.zoom = 1.;
+    }
+    pub(super) fn magnify(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(0.8, MAX_GLOBE_ZOOM);
     }
 
     pub(super) fn show(
@@ -164,6 +173,7 @@ impl Globe {
             borders,
             historical,
             rasters,
+            modern_rasters,
             historical_year,
             connections,
         } = scene;
@@ -179,30 +189,44 @@ impl Globe {
                     .iter()
                     .find(|(p, _, _)| selected.as_ref() == Some(&p.id))
                 {
+                    let zoom = self.zoom;
                     self.focus(*lat, *lon);
+                    self.magnify(zoom);
                 }
             }
             ui.add(
-                egui::Slider::new(&mut self.zoom, 0.8..=2.5)
+                egui::Slider::new(&mut self.zoom, 0.8..=MAX_GLOBE_ZOOM)
                     .logarithmic(true)
                     .text("Magnification"),
             );
-            ui.label("Rotate by dragging | select a location");
+            if ui.button("Local detail").clicked() {
+                if let Some((_, lat, lon)) = locations
+                    .iter()
+                    .find(|(p, _, _)| selected.as_ref() == Some(&p.id))
+                {
+                    self.focus(*lat, *lon);
+                    self.magnify(32768.);
+                }
+            }
+            ui.label("Drag to rotate").on_hover_text(
+                "Drag to rotate, scroll to magnify, select a marker for location evidence.",
+            );
         });
-        let height = (ui.available_height() * 0.70).clamp(250., 620.);
+        let height = viewport_height(ui.available_height());
         let (area, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(120.), height),
             egui::Sense::click_and_drag(),
         );
         if response.dragged() {
             let delta = ui.input(|i| i.pointer.delta());
+            let degrees_per_point = 150. / area.size().min_elem().max(1.) / self.zoom.max(0.8);
             self.lon =
-                (self.lon - delta.x * 0.35 / self.zoom.max(1.) + 180.).rem_euclid(360.) - 180.;
-            self.lat = (self.lat + delta.y * 0.35 / self.zoom.max(1.)).clamp(-90., 90.);
+                (self.lon - (delta.x * degrees_per_point) as f64 + 180.).rem_euclid(360.) - 180.;
+            self.lat = (self.lat + (delta.y * degrees_per_point) as f64).clamp(-90., 90.);
         }
         if response.hovered() {
             let d = ui.input(|i| i.smooth_scroll_delta.y);
-            self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, 2.5);
+            self.zoom = (self.zoom * (d * 0.0015).exp()).clamp(0.8, MAX_GLOBE_ZOOM);
         }
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 8., egui::Color32::from_rgb(13, 24, 36));
@@ -215,7 +239,7 @@ impl Globe {
         if native {
             let mut mesh = spatial_mesh::Mesh::default();
             mesh.sphere([0.; 3], 1., [0.10, 0.30, 0.44], 96);
-            painter.add(spatial_mesh::callback(
+            painter.add(spatial_mesh::globe_callback(
                 mesh,
                 spatial_mesh::Camera {
                     scale,
@@ -226,6 +250,7 @@ impl Globe {
                 area,
                 self.mesh_status.clone(),
                 ui.ctx().clone(),
+                [self.lat as f32, self.lon as f32],
             ));
         } else {
             if radius >= area.size().length() * 0.5 {
@@ -240,6 +265,14 @@ impl Globe {
             }
         }
         let geo = |lat, lon| point(lat, lon, self.lat, self.lon);
+        if let Some(modern) = modern_rasters {
+            if self.zoom >= 8. {
+                modern.draw_globe(&painter, 0, &|lat, lon| {
+                    let p = geo(lat, lon);
+                    visible(p).then(|| project(p, center, scale))
+                });
+            }
+        }
         rasters.draw_globe(&painter, historical_year, &|lat, lon| {
             let p = geo(lat, lon);
             visible(p).then(|| project(p, center, scale))
@@ -271,8 +304,14 @@ impl Globe {
                 .collect();
             draw(&path, grid, 0.7);
         }
-        for path in coast {
-            draw(path, egui::Color32::from_rgb(167, 208, 197), 1.15);
+        if self.zoom <= 32. {
+            for path in coast {
+                draw(
+                    path,
+                    egui::Color32::from_rgba_unmultiplied(180, 220, 215, 85),
+                    0.65,
+                );
+            }
         }
         if let Some(borders) = borders {
             for path in borders {
@@ -411,18 +450,29 @@ impl Globe {
                 for (p, lat, lon) in locations {
                     if self.cluster_members.contains(&p.id) && ui.button(&p.name).clicked() {
                         *selected = Some(p.id.clone());
+                        let zoom = self.zoom;
                         self.focus(*lat, *lon);
+                        self.magnify(zoom);
                         self.cluster_members.clear();
                         break;
                     }
                 }
             });
         }
+        let source = if self.zoom >= 8.
+            && modern_rasters.is_some_and(|r| r.coverage_at(self.lat, self.lon))
+        {
+            "Regional aerial reference (modern)"
+        } else if self.zoom > 20. {
+            "NASA 2004 global reference; enlarged, not street imagery"
+        } else {
+            "NASA GSFC Blue Marble, April 2004"
+        };
         painter.text(
             area.left_bottom() + egui::vec2(12., -10.),
             egui::Align2::LEFT_BOTTOM,
             format!(
-                "{} of {} coordinate locations visible | modern reference",
+                "{} of {} coordinate locations visible | {source}",
                 markers.len(),
                 locations.len()
             ),
@@ -473,5 +523,22 @@ mod tests {
         let (_, edge) = clipped(a, b).unwrap();
         assert!((edge[2] - HORIZON).abs() < 0.001);
         assert!(clipped([0., 0., -1.], [1., 0., 0.]).is_none());
+    }
+}
+
+/// Reserve room for the location list; never force a canvas past the visible
+/// workspace at small window sizes.
+pub(super) fn viewport_height(available: f32) -> f32 {
+    (available - 64.).clamp(1., 1400.)
+}
+
+#[cfg(test)]
+#[test]
+fn globe_canvas_reserves_location_list_space() {
+    assert_eq!(viewport_height(350.), 286.);
+    assert_eq!(viewport_height(900.), 836.);
+    assert_eq!(viewport_height(60.), 1.);
+    for h in [120., 180., 250., 400., 800.] {
+        assert!(viewport_height(h) <= h - 64.);
     }
 }

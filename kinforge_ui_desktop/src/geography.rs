@@ -1,5 +1,22 @@
 use super::*;
 use std::collections::HashMap;
+const MAX_MAP_ZOOM: f32 = 1_000_000.;
+fn map_geo(center: [f64; 2], zoom: f32, area: egui::Rect, p: egui::Pos2) -> [f64; 2] {
+    [
+        center[0]
+            + (p.x - area.center().x) as f64 / area.width().max(1.) as f64 * 360. / zoom as f64,
+        center[1]
+            - (p.y - area.center().y) as f64 / area.height().max(1.) as f64 * 180. / zoom as f64,
+    ]
+}
+fn map_zoom_at(center: [f64; 2], old: f32, new: f32, area: egui::Rect, p: egui::Pos2) -> [f64; 2] {
+    let a = map_geo(center, old, area, p);
+    let b = map_geo(center, new, area, p);
+    [
+        (center[0] + a[0] - b[0]).clamp(-180., 180.),
+        (center[1] + a[1] - b[1]).clamp(-90., 90.),
+    ]
+}
 
 pub(crate) struct Geography {
     selected: Option<PlaceId>,
@@ -8,7 +25,8 @@ pub(crate) struct Geography {
     globe: crate::geographic_globe::Globe,
     focus_only: bool,
     zoom: f32,
-    center: egui::Vec2,
+    center: [f64; 2],
+    earth_map: Option<egui::TextureHandle>,
     period_filter: bool,
     year_from: i32,
     year_to: i32,
@@ -23,6 +41,8 @@ pub(crate) struct Geography {
     historical_enabled: bool,
     historical_year: i32,
     rasters: crate::historical_raster::Rasters,
+    modern_rasters: crate::historical_raster::Rasters,
+    modern_initialized: bool,
     jurisdictions: crate::historical_jurisdiction::References,
     jurisdiction_editor: crate::historical_jurisdiction::Editor,
 }
@@ -35,7 +55,8 @@ impl Default for Geography {
             globe: crate::geographic_globe::Globe::default(),
             focus_only: false,
             zoom: 1.0,
-            center: egui::Vec2::ZERO,
+            center: [0., 0.],
+            earth_map: None,
             period_filter: false,
             year_from: 1700,
             year_to: 2026,
@@ -50,6 +71,8 @@ impl Default for Geography {
             historical_enabled: false,
             historical_year: 1837,
             rasters: Default::default(),
+            modern_rasters: Default::default(),
+            modern_initialized: false,
             jurisdictions: Default::default(),
             jurisdiction_editor: Default::default(),
         }
@@ -292,6 +315,14 @@ impl Geography {
     pub(crate) fn open_globe(&mut self) {
         self.globe_view = true;
     }
+    #[cfg(feature = "native-qa")]
+    pub(crate) fn qa_local(&mut self, globe: bool, lat: f64, lon: f64, zoom: f32) {
+        self.globe_view = globe;
+        self.center = [lon, lat];
+        self.zoom = zoom.clamp(1., MAX_MAP_ZOOM);
+        self.globe.focus(lat, lon);
+        self.globe.magnify(zoom);
+    }
     pub(crate) fn open_map(&mut self) {
         self.globe_view = false;
     }
@@ -300,6 +331,8 @@ impl Geography {
             return;
         }
         self.rasters.configure(&path);
+        self.modern_rasters.configure_modern(&path);
+        self.modern_initialized = false;
         self.jurisdictions.configure(&path);
         self.reference_path = Some(path);
         self.reload_references();
@@ -368,7 +401,7 @@ impl Geography {
         self.focus_only = false;
         self.period_filter = false;
         if let Some((lat, lon)) = display_coordinates(&self.references, place) {
-            self.center = egui::vec2(lon as f32, lat as f32);
+            self.center = [lon, lat];
             self.zoom = 8.0;
             self.globe.focus(lat, lon);
         }
@@ -384,6 +417,7 @@ impl Geography {
             ui.selectable_value(&mut self.globe_view, false, "Map");
             ui.selectable_value(&mut self.globe_view, true, "3D World Globe");
         });
+        ui.collapsing("Reference sources and coordinate accuracy", |ui| {
         ui.label("Offline geographic reference · Natural Earth modern generalized coastline. No historical borders or travel routes are inferred.");
         ui.horizontal_wrapped(|ui|{
             if ui.small_button("Reload location references").clicked(){self.reload_references();}
@@ -392,6 +426,7 @@ impl Geography {
         if let Some(error) = &self.reference_error {
             ui.colored_label(egui::Color32::RED, format!("Location references: {error}"));
         }
+        });
         if focal.is_some() {
             ui.checkbox(&mut self.focus_only, "Limit to selected individual");
         } else {
@@ -467,6 +502,22 @@ impl Geography {
             });
             ui.label("Period filtering uses recorded date bounds, not fabricated exact dates.");
         }
+        if !self.modern_initialized {
+            self.modern_rasters.select_first_modern(ui.ctx());
+            self.modern_initialized = true;
+        }
+        let mut modern_year = 0;
+        if let Some((center, zoom)) =
+            self.modern_rasters
+                .controls(ui, &mut modern_year, self.globe_view)
+        {
+            self.center = [center.x as f64, center.y as f64];
+            self.globe.focus(center.y as f64, center.x as f64);
+            self.globe.magnify(zoom * 0.4);
+            self.zoom = zoom;
+        }
+        ui.collapsing("Historical layers and jurisdiction references", |ui| {
+            egui::ScrollArea::vertical().id_salt("historical_layer_controls").max_height(125.).show(ui,|ui|{
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.historical_enabled, "Sourced historical overlays");
             if ui.small_button("Reload historical overlays").clicked() {
@@ -488,7 +539,7 @@ impl Geography {
         } else {
             Vec::new()
         };
-        let historical_paths: Lines = active.iter().map(|l| l.points.clone()).collect();
+
         if self.historical_enabled {
             ui.collapsing(format!("Historical overlay provenance ({} paths)",active.len()),|ui|{
                 if active.is_empty(){ui.label("No sourced overlay for this year. Supply historical-overlays.tsv beside location-references.tsv; no historical boundaries are inferred.");}
@@ -500,11 +551,20 @@ impl Geography {
             self.rasters
                 .controls(ui, &mut self.historical_year, self.globe_view)
         {
-            self.center = center;
+            self.center = [center.x as f64,center.y as f64];
             self.globe_view = false;
             self.zoom = zoom;
         }
         self.jurisdictions.controls(ui);
+            });
+        });
+        let historical_paths: Lines = if self.historical_enabled {
+            historical_at(&self.historical, self.historical_year)
+                .map(|l| l.points.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         crate::event_order::sort_events(&mut events);
         let mut counts = HashMap::<PlaceId, usize>::new();
         for event in &events {
@@ -567,6 +627,7 @@ impl Geography {
                     borders: self.modern_boundaries.then(modern_boundaries),
                     historical: &historical_paths,
                     rasters: &self.rasters,
+                    modern_rasters: Some(&self.modern_rasters),
                     historical_year: self.historical_year,
                     connections: &connections,
                 },
@@ -592,13 +653,13 @@ impl Geography {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::Slider::new(&mut self.zoom, 1.0..=1000.0)
+                    egui::Slider::new(&mut self.zoom, 1.0..=MAX_MAP_ZOOM)
                         .logarithmic(true)
                         .text("Map zoom"),
                 );
                 if ui.button("World view").clicked() {
                     self.zoom = 1.0;
-                    self.center = egui::Vec2::ZERO;
+                    self.center = [0., 0.];
                 }
                 if ui.button("Fit recorded locations").clicked() && !plotted.is_empty() {
                     let (mut min_lat, mut max_lat, mut min_lon, mut max_lon) =
@@ -609,50 +670,93 @@ impl Geography {
                         min_lon = min_lon.min(*lon);
                         max_lon = max_lon.max(*lon);
                     }
-                    self.center = egui::vec2(
-                        ((min_lon + max_lon) / 2.) as f32,
-                        ((min_lat + max_lat) / 2.) as f32,
-                    );
+                    self.center = [(min_lon + max_lon) / 2., (min_lat + max_lat) / 2.];
                     self.zoom = ((340.0 / (max_lon - min_lon).max(0.1))
                         .min(160.0 / (max_lat - min_lat).max(0.1))
                         as f32)
-                        .clamp(1.0, 1000.0);
+                        .clamp(1.0, MAX_MAP_ZOOM);
                 }
                 if ui.button("Zoom to selected place").clicked() {
                     if let Some((_, lat, lon)) = plotted
                         .iter()
                         .find(|(p, _, _)| self.selected.as_ref() == Some(&p.id))
                     {
-                        self.center = egui::vec2(*lon as f32, *lat as f32);
-                        self.zoom = 600.0;
+                        self.center = [*lon, *lat];
+                        self.zoom = 4096.0;
                     }
                 }
-                ui.label("Drag to pan; basemap is generalized, not a street map.");
+                ui.small("Drag to pan | wheel to zoom at pointer");
             });
             let width = ui.available_width().max(240.0);
-            let (rect, drag) =
-                ui.allocate_exact_size(egui::vec2(width, 320.0), egui::Sense::drag());
-            let area = rect.shrink2(egui::vec2(28.0, 22.0));
+            let (rect, drag) = ui.allocate_exact_size(
+                egui::vec2(
+                    width,
+                    crate::geographic_globe::viewport_height(ui.available_height()),
+                ),
+                egui::Sense::drag(),
+            );
+            let area = rect.shrink2(egui::vec2(2., 2.));
             if drag.dragged() {
                 let delta = ui.ctx().input(|i| i.pointer.delta());
-                self.center.x = (self.center.x - delta.x / area.width() * 360.0 / self.zoom)
-                    .clamp(-180.0, 180.0);
-                self.center.y = (self.center.y + delta.y / area.height() * 180.0 / self.zoom)
-                    .clamp(-90.0, 90.0);
+                self.center = map_geo(self.center, self.zoom, area, area.center() - delta);
+                self.center[0] = self.center[0].clamp(-180., 180.);
+                self.center[1] = self.center[1].clamp(-90., 90.);
+            }
+            if drag.hovered() {
+                let (delta, p) = ui.input(|i| (i.smooth_scroll_delta.y, i.pointer.hover_pos()));
+                if let Some(p) = p.filter(|p| area.contains(*p)) {
+                    let new = (self.zoom * (delta * 0.002).exp()).clamp(1., MAX_MAP_ZOOM);
+                    self.center = map_zoom_at(self.center, self.zoom, new, area, p);
+                    self.zoom = new;
+                }
             }
             let project = |lat: f64, lon: f64| {
                 egui::pos2(
                     area.center().x
-                        + (lon as f32 - self.center.x) / 360.0 * area.width() * self.zoom,
+                        + ((lon - self.center[0]) / 360. * area.width() as f64 * self.zoom as f64)
+                            as f32,
                     area.center().y
-                        - (lat as f32 - self.center.y) / 180.0 * area.height() * self.zoom,
+                        - ((lat - self.center[1]) / 180. * area.height() as f64 * self.zoom as f64)
+                            as f32,
                 )
             };
             let painter = ui.painter_at(area);
-            painter.rect_filled(area, 4.0, ui.visuals().faint_bg_color);
+            painter.rect_filled(area, 4., egui::Color32::from_rgb(11, 22, 34));
+            let texture = self.earth_map.get_or_insert_with(|| {
+                let im = image::load_from_memory(include_bytes!("../assets/earth-blue-marble.jpg"))
+                    .expect("embedded Earth image")
+                    .to_rgba8();
+                let im =
+                    image::imageops::resize(&im, 2700, 1350, image::imageops::FilterType::Triangle);
+                ui.ctx().load_texture(
+                    "modern-earth-reference",
+                    egui::ColorImage::from_rgba_unmultiplied([2700, 1350], im.as_raw()),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            let world = egui::Rect::from_min_max(project(90., -180.), project(-90., 180.));
+            let visible = world.intersect(area);
+            if visible.is_positive() {
+                let tl = map_geo(self.center, self.zoom, area, visible.min);
+                let br = map_geo(self.center, self.zoom, area, visible.max);
+                let uv = egui::Rect::from_min_max(
+                    egui::pos2(
+                        ((tl[0] + 180.) / 360.) as f32,
+                        ((90. - tl[1]) / 180.) as f32,
+                    ),
+                    egui::pos2(
+                        ((br[0] + 180.) / 360.) as f32,
+                        ((90. - br[1]) / 180.) as f32,
+                    ),
+                );
+                painter.image(texture.id(), visible, uv, egui::Color32::WHITE);
+            }
+            self.modern_rasters.draw(&painter, 0, &project);
             self.rasters.draw(&painter, self.historical_year, &project);
-            let coastline =
-                egui::Stroke::new(1.0_f32, ui.visuals().text_color().gamma_multiply(0.65));
+            let coastline = egui::Stroke::new(
+                0.7_f32,
+                egui::Color32::from_rgba_unmultiplied(204, 220, 224, 95),
+            );
             draw_lines(
                 &painter,
                 area,
@@ -680,7 +784,39 @@ impl Geography {
                 &project,
                 egui::Stroke::new(1.6_f32, egui::Color32::from_rgb(242, 192, 103)),
             );
-            let grid = egui::Stroke::new(0.6_f32, ui.visuals().weak_text_color());
+            let km = 40075.0 * self.center[1].to_radians().cos().abs() / self.zoom as f64;
+            let span = if km >= 1. {
+                format!("{km:.1} km across")
+            } else {
+                format!("{:.0} m across", km * 1000.)
+            };
+            let status = if self
+                .modern_rasters
+                .coverage_at(self.center[1], self.center[0])
+            {
+                "Regional aerial reference (modern)"
+            } else if self.zoom > 20. {
+                "NASA global reference: enlarged, not street imagery"
+            } else {
+                "NASA Blue Marble: modern reference"
+            };
+            let caption = format!("{status} | {span}");
+            let galley = painter.layout_no_wrap(
+                caption,
+                egui::FontId::proportional(11.),
+                egui::Color32::WHITE,
+            );
+            let at = area.left_bottom() + egui::vec2(8., -galley.size().y - 8.);
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    at - egui::vec2(4., 3.),
+                    galley.size() + egui::vec2(8., 6.),
+                ),
+                4.,
+                egui::Color32::from_black_alpha(185),
+            );
+            painter.galley(at, galley, egui::Color32::WHITE);
+            let grid = egui::Stroke::new(0.6_f32, egui::Color32::from_white_alpha(55));
             for lat in (-90..=90).step_by(30) {
                 let a = project(lat as f64, -180.);
                 let b = project(lat as f64, 180.);
@@ -947,7 +1083,7 @@ mod tests {
         map.focus_location(&place);
         assert_eq!(map.selected, Some(place.id.clone()));
         assert!(!map.focus_only);
-        assert_eq!(map.center, egui::vec2(7.8, 48.5));
+        assert_eq!(map.center, [7.8, 48.5]);
         assert_eq!(map.zoom, 8.0);
     }
 
@@ -993,4 +1129,20 @@ mod tests {
         b.date = None;
         assert!(!chronologically_separated(&a, &b));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn deep_map_zoom_preserves_pointer_coordinate() {
+    let area = egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(1000., 500.));
+    let p = egui::pos2(750., 350.);
+    let center = [-74.1854, 40.8068];
+    let a = map_geo(center, 4096., area, p);
+    let b = map_geo(
+        map_zoom_at(center, 4096., MAX_MAP_ZOOM, area, p),
+        MAX_MAP_ZOOM,
+        area,
+        p,
+    );
+    assert!((a[0] - b[0]).abs() < 1e-10 && (a[1] - b[1]).abs() < 1e-10);
 }

@@ -169,7 +169,11 @@ impl Spatial {
                     .text("Orbit"),
             );
             ui.add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"));
-            ui.add(egui::Slider::new(&mut self.zoom, 0.35..=3.5).text("3D zoom"));
+            ui.add(
+                egui::Slider::new(&mut self.zoom, 0.35..=12.)
+                    .logarithmic(true)
+                    .text("3D zoom"),
+            );
             if ui.button("Front").clicked() {
                 self.yaw = 0.;
                 self.pitch = 0.;
@@ -189,7 +193,7 @@ impl Spatial {
             if ui
                 .add_enabled(
                     available,
-                    egui::Checkbox::new(&mut self.solid_mesh, "Solid 3D (preview)"),
+                    egui::Checkbox::new(&mut self.solid_mesh, "Native 3D"),
                 )
                 .changed()
             {
@@ -208,7 +212,7 @@ impl Spatial {
         let (area, response) = ui.allocate_exact_size(
             egui::vec2(
                 ui.available_width().max(180.0),
-                ui.available_height().max(260.0),
+                ui.available_height().max(1.0),
             ),
             egui::Sense::click_and_drag(),
         );
@@ -226,7 +230,7 @@ impl Spatial {
         if response.hovered() {
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
             if wheel != 0. {
-                self.zoom = (self.zoom * (wheel * 0.0015).exp()).clamp(0.35, 3.5);
+                self.zoom = (self.zoom * (wheel * 0.0015).exp()).clamp(0.35, 12.);
             }
         }
         let points = layout(g, direction);
@@ -256,7 +260,7 @@ impl Spatial {
             .min(area.width().min(area.height()) * 0.25)
             * self.zoom;
         let pan = self.pan - egui::vec2((min_x + max_x) * 0.5, -(min_y + max_y) * 0.5) * scale;
-        let base_radius = (area.width().min(area.height()) * 0.024).clamp(10., 19.);
+        let base_radius = (area.width().min(area.height()) * 0.031).clamp(12., 25.);
         let mut rotated = HashMap::new();
         let mut projected = HashMap::new();
         let mut order = Vec::new();
@@ -474,7 +478,7 @@ impl Spatial {
                 egui::Color32::WHITE,
                 178.,
             );
-            let size = text.size() + egui::vec2(14., 10.);
+            let size = text.size() + egui::vec2(22., 15.);
             let Some(label) = place_label(*rect, size, area, &labels, &sphere_rects) else {
                 continue;
             };
@@ -499,9 +503,14 @@ impl Spatial {
             } else {
                 egui::Color32::from_rgb(30, 48, 63)
             };
+            painter.rect_filled(
+                label.translate(egui::vec2(2., 4.)),
+                8.,
+                egui::Color32::from_black_alpha(90),
+            );
             painter.rect(
                 label,
-                6.,
+                8.,
                 fill,
                 egui::Stroke::new(
                     1_f32,
@@ -513,7 +522,7 @@ impl Spatial {
                 ),
                 egui::StrokeKind::Inside,
             );
-            painter.galley(label.min + egui::vec2(6., 4.), text, egui::Color32::WHITE);
+            painter.galley(label.min + egui::vec2(10., 7.), text, egui::Color32::WHITE);
         }
         if selected.is_none() {
             selected = click.and_then(|p| {
