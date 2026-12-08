@@ -806,3 +806,5 @@ Opt-in developer-only native-qa feature captures 17 complete app views including
 ### Visual release: 3D-first navigation
 
 The family workspace defaults to native 3D and retains the explicit 2D chart and pedigree choices. Native tree camera supports 12x magnification. Controls have improved contrast; person labels have larger padding and depth shadows. Settings scrolls vertically, wraps long paths, and provides a compact backup-folder action with path tooltip. The world and detailed maps retain separate camera controls. Regional aerial imagery coverage is explicitly modern and limited to installed, verified packages.
+
+3D family cards display recorded birth and death details (including conflicting-date indicators) when space allows. Compact name cards remain available when the larger card would collide with a node or another card. Hover exposes full recorded vital details and relationship information. Detailed camera sliders are collapsible, and Fit tree is directly accessible.

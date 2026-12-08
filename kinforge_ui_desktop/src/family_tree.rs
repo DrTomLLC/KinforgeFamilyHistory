@@ -612,10 +612,15 @@ impl Tree {
             if center_chart {
                 self.spatial.reset();
             }
-            if let Some(id) = self
-                .spatial
-                .show(ui, &g, &names, focal, self.direction, &highlight)
-            {
+            if let Some(id) = self.spatial.show(
+                ui,
+                &g,
+                &names,
+                &vital_labels(events),
+                focal,
+                self.direction,
+                &highlight,
+            ) {
                 action = Some(Action::Focus(id));
             }
             return action;

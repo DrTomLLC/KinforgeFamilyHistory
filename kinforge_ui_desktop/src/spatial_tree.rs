@@ -154,39 +154,43 @@ impl Spatial {
         self.pan = egui::Vec2::ZERO;
         self.zoom = 1.;
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         g: &Graph,
         names: &HashMap<PersonId, String>,
+        vitals: &HashMap<PersonId, String>,
         focal: &PersonId,
         direction: Direction,
         highlight: &HashSet<RelationshipId>,
     ) -> Option<PersonId> {
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::Slider::new(&mut self.yaw, -std::f32::consts::PI..=std::f32::consts::PI)
-                    .text("Orbit"),
-            );
-            ui.add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"));
-            ui.add(
-                egui::Slider::new(&mut self.zoom, 0.35..=12.)
-                    .logarithmic(true)
-                    .text("3D zoom"),
-            );
-            if ui.button("Front").clicked() {
-                self.yaw = 0.;
-                self.pitch = 0.;
-                self.pan = egui::Vec2::ZERO;
-            }
-            if ui.button("Oblique").clicked() {
-                self.yaw = 0.6;
-                self.pitch = -0.35;
-                self.pan = egui::Vec2::ZERO;
-            }
-            if ui.button("Reset camera").clicked() {
-                self.reset();
-            }
+        ui.collapsing("Camera controls", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut self.yaw, -std::f32::consts::PI..=std::f32::consts::PI)
+                        .text("Orbit"),
+                );
+                ui.add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"));
+                ui.add(
+                    egui::Slider::new(&mut self.zoom, 0.35..=12.)
+                        .logarithmic(true)
+                        .text("3D zoom"),
+                );
+                if ui.button("Front").clicked() {
+                    self.yaw = 0.;
+                    self.pitch = 0.;
+                    self.pan = egui::Vec2::ZERO;
+                }
+                if ui.button("Oblique").clicked() {
+                    self.yaw = 0.6;
+                    self.pitch = -0.35;
+                    self.pan = egui::Vec2::ZERO;
+                }
+                if ui.button("Reset camera").clicked() {
+                    self.reset();
+                }
+            });
         });
         let available = spatial_mesh::native_available(ui.ctx());
         ui.horizontal_wrapped(|ui| {
@@ -206,7 +210,10 @@ impl Spatial {
                     _ => "Initializing native 3D",
                 });
             }
-            ui.label("Drag to orbit | Shift-drag to pan | Select a person");
+            if ui.button("Fit tree").clicked() {
+                self.reset();
+            }
+            ui.small("Drag to orbit | Shift-drag to pan | Wheel to zoom");
         });
         let solid = self.solid_mesh && available && self.mesh_status.load(Ordering::Acquire) != 2;
         let (area, response) = ui.allocate_exact_size(
@@ -478,8 +485,25 @@ impl Spatial {
                 egui::Color32::WHITE,
                 178.,
             );
-            let size = text.size() + egui::vec2(22., 15.);
-            let Some(label) = place_label(*rect, size, area, &labels, &sphere_rects) else {
+            let detail = vitals.get(id).filter(|s| !s.is_empty()).map(|s| {
+                painter.layout(
+                    s.clone(),
+                    egui::FontId::proportional(12.),
+                    egui::Color32::from_rgb(185, 207, 222),
+                    178.,
+                )
+            });
+            let compact = text.size() + egui::vec2(22., 15.);
+            let rich = detail
+                .as_ref()
+                .map(|d| egui::vec2(compact.x.max(d.size().x + 22.), compact.y + d.size().y + 5.));
+            let (label, show_detail) = if let Some(label) =
+                rich.and_then(|size| place_label(*rect, size, area, &labels, &sphere_rects))
+            {
+                (label, true)
+            } else if let Some(label) = place_label(*rect, compact, area, &labels, &sphere_rects) {
+                (label, false)
+            } else {
                 continue;
             };
             let anchor = label.center();
@@ -522,7 +546,17 @@ impl Spatial {
                 ),
                 egui::StrokeKind::Inside,
             );
+            let y = text.size().y;
             painter.galley(label.min + egui::vec2(10., 7.), text, egui::Color32::WHITE);
+            if show_detail {
+                if let Some(detail) = detail {
+                    painter.galley(
+                        label.min + egui::vec2(10., y + 11.),
+                        detail,
+                        egui::Color32::from_rgb(185, 207, 222),
+                    );
+                }
+            }
         }
         if selected.is_none() {
             selected = click.and_then(|p| {
@@ -573,8 +607,12 @@ impl Spatial {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
+            let dates = vitals
+                .get(&id)
+                .map(String::as_str)
+                .unwrap_or("No recorded vital dates");
             response.on_hover_text(format!(
-                "{}\n{}",
+                "{}\n{dates}\n{}",
                 names
                     .get(&id)
                     .map(String::as_str)
