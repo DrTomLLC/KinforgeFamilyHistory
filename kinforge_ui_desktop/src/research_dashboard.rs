@@ -203,51 +203,73 @@ impl Dashboard {
         egui::ScrollArea::vertical()
             .id_salt("research_dashboard")
             .show(ui, |ui| {
-                egui::CollapsingHeader::new("Competing source assertions")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for group in &d.conflicts {
-                            ui.group(|ui| {
-                                ui.strong(format!(
-                                    "{} — {}",
-                                    name(&group[0].person_id),
-                                    group[0].field
-                                ));
+                let conflicts = |ui: &mut egui::Ui, action: &mut Option<Action>| {
+                    ui.heading("Evidence review");
+                    ui.small(format!(
+                        "{} fields with competing recorded values",
+                        d.conflicts.len()
+                    ));
+                    for group in &d.conflicts {
+                        egui::Frame::new()
+                            .fill(ui.visuals().faint_bg_color)
+                            .corner_radius(8.)
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.strong(name(&group[0].person_id));
+                                ui.small(&group[0].field);
                                 for claim in group {
+                                    ui.separator();
+                                    ui.label(egui::RichText::new(&claim.proposed_value).strong());
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.label(format!(
-                                            "{} | {}",
-                                            claim.proposed_value, claim.status
-                                        ));
+                                        ui.small(claim.status.to_string());
                                         if ui.button("Review assertion").clicked() {
-                                            action = Some(Action::Claim(claim.clone()));
+                                            *action = Some(Action::Claim(claim.clone()));
                                         }
                                     });
                                 }
                             });
-                        }
-                        if d.conflicts.is_empty() {
-                            ui.label("No competing recorded values found.");
-                        }
-                    });
-                egui::CollapsingHeader::new("Open research tasks")
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for t in &d.tasks {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!(
-                                    "{} | {} | {}",
-                                    t.priority, t.status, t.description
-                                ));
+                    }
+                    if d.conflicts.is_empty() {
+                        ui.label("No competing recorded values found.");
+                    }
+                };
+                let tasks = |ui: &mut egui::Ui, action: &mut Option<Action>| {
+                    ui.heading("Research queue");
+                    ui.small(format!("{} open tasks", d.tasks.len()));
+                    for t in &d.tasks {
+                        egui::Frame::new()
+                            .fill(ui.visuals().faint_bg_color)
+                            .corner_radius(8.)
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.small(format!("{} priority | {}", t.priority, t.status));
+                                ui.label(egui::RichText::new(&t.description).strong());
                                 if let Some(id) = &t.person_id {
-                                    ui.label(name(id));
+                                    ui.small(name(id));
                                 }
                                 if ui.button("Open task").clicked() {
-                                    action = Some(Action::Task(t.clone()));
+                                    *action = Some(Action::Task(t.clone()));
                                 }
                             });
-                        }
+                    }
+                    if d.tasks.is_empty() {
+                        ui.label("No open research tasks.");
+                    }
+                };
+                if ui.available_width() >= 850. {
+                    ui.columns(2, |columns| {
+                        conflicts(&mut columns[0], &mut action);
+                        tasks(&mut columns[1], &mut action);
                     });
+                } else {
+                    conflicts(ui, &mut action);
+                    ui.add_space(12.);
+                    tasks(ui, &mut action);
+                }
+                ui.add_space(12.);
+                ui.heading("Additional review");
                 egui::CollapsingHeader::new("Unrecorded vital events").show(ui, |ui| {
                     for (id, issue) in &d.missing {
                         ui.horizontal_wrapped(|ui| {
@@ -284,7 +306,8 @@ impl Dashboard {
                                 ui.strong(group[0].display_name());
                                 for p in group {
                                     if ui
-                                        .link(format!("{} ({})", p.display_name(), p.id))
+                                        .link(p.display_name())
+                                        .on_hover_text(p.id.as_str())
                                         .clicked()
                                     {
                                         action = Some(Action::Person(p.id.clone()));

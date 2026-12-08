@@ -1950,28 +1950,42 @@ impl KinforgeApp {
                         }
                     }
                     };
-                    if ui.available_width()>=720.0{
-                        // Snapshot labels before drawing either column to avoid changing the
-                        // selected person in the middle of a frame.
-                        ui.columns(2,|columns|{
-                            show_dossier(&mut columns[0]);
-                            egui::Frame::new().fill(egui::Color32::from_rgb(34,44,56)).corner_radius(8.0).inner_margin(12).show(&mut columns[1],|ui|{
-                                ui.set_min_width(ui.available_width());
-                                ui.label(egui::RichText::new("Family overview").size(21.).strong());
-                                ui.label(egui::RichText::new(format!("{} recorded connections",connections.len())).color(egui::Color32::from_rgb(167,190,207)));
-                                ui.separator();
-                                if connections.is_empty(){ui.label("No linked relatives recorded.");}
-                                egui::ScrollArea::vertical().id_salt(("family-overview",pid.as_str())).max_height(260.0).show(ui,|ui|{
-                                    for (role,id,name) in &connections{
-                                        ui.horizontal_wrapped(|ui|{
-                                            ui.label(egui::RichText::new(role).size(12.).color(egui::Color32::from_rgb(156,179,194)));
-                                            if ui.link(name).clicked(){requested_relative=Some(id.clone());}
+                    let mut show_family=|ui:&mut egui::Ui|{
+                        egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.).inner_margin(12).show(ui,|ui|{
+                            ui.set_min_width(ui.available_width());
+                            ui.label(egui::RichText::new("Family overview").size(21.).strong());
+                            ui.small(format!("{} recorded connections",connections.len()));
+                            if connections.is_empty(){ui.label("No linked relatives recorded.");}
+                            let mut groups:std::collections::BTreeMap<&str,Vec<(&PersonId,&str)>>=std::collections::BTreeMap::new();
+                            for (role,id,name) in &connections{groups.entry(role.as_str()).or_default().push((id,name.as_str()));}
+                            // Group labels describe the stored relationship; never infer missing links.
+                            let mut roles:Vec<_>=groups.keys().copied().collect();
+                            roles.sort_by_key(|role|match *role{"Parent"=>0,"Spouse"=>1,"Child"=>2,_=>3});
+                            egui::ScrollArea::vertical().id_salt(("family-overview",pid.as_str())).max_height(360.).show(ui,|ui|{
+                                for role in roles{
+                                    let rows=&groups[role];
+                                    ui.add_space(5.);
+                                    ui.label(egui::RichText::new(format!("{role} ({})",rows.len())).strong().size(12.).color(egui::Color32::from_rgb(151,203,222)));
+                                    for (id,name) in rows{
+                                        ui.push_id(id.as_str(),|ui|{
+                                            if tracked_control(ui.add_sized([ui.available_width(),28.],egui::Button::new(*name).wrap()),&format!("profile:relative:{id}")).clicked(){
+                                                requested_relative=Some((*id).clone());
+                                            }
                                         });
                                     }
-                                });
+                                }
                             });
                         });
-                    }else{show_dossier(ui);}
+                    };
+                    if ui.available_width()>=720.0{
+                        ui.columns(2,|columns|{
+                            show_dossier(&mut columns[0]);
+                            show_family(&mut columns[1]);
+                        });
+                    }else{
+                        show_dossier(ui);
+                        show_family(ui);
+                    }
                     if let Some(id)=requested_relative{
                         self.selected_person_id=Some(id);
                         self.confirm_delete_person=None;
@@ -4958,6 +4972,42 @@ mod full_window_acceptance {
         assert_eq!(app.list_tasks().unwrap().len(), 2);
     }
 
+    #[test]
+    fn profile_relative_card_navigates_without_mutating_relationships() {
+        let app = Application::open_in_memory().unwrap();
+        let parent = app
+            .add_person(Some("Parent"), None, Sex::Unknown, None)
+            .unwrap();
+        let child = app
+            .add_person(Some("Child"), None, Sex::Unknown, None)
+            .unwrap();
+        let relationship = app
+            .add_relationship(
+                RelationshipType::ParentChild,
+                parent.id.clone(),
+                child.id.clone(),
+                None,
+            )
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.selected_person_id = Some(child.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("profile:relative:{}", parent.id),
+        );
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&parent.id));
+        assert_eq!(ui.current_tab, Tab::People);
+        assert_eq!(ui.person_relationships.len(), 1);
+        assert_eq!(ui.person_relationships[0].id, relationship.id);
+    }
     #[test]
     fn tree_card_selection_opens_the_correct_person_profile_without_mutation() {
         let app = Application::open_in_memory().unwrap();
