@@ -1,5 +1,8 @@
 """Synthetic-only release staging tests. No network or real genealogy data."""
 import hashlib
+import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,7 +18,7 @@ class StageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        self.base = Path(self.tmp.name).resolve()
         self.source = self.base / 'source'
         self.root = self.base / 'stage'
         self.source.mkdir()
@@ -167,6 +170,51 @@ class StageTests(unittest.TestCase):
         try: file.symlink_to(target)
         except OSError: self.skipTest('Symlink creation unavailable')
         with self.assertRaises(s.StageError): self.run_stage()
+
+    def test_hard_link_partial_never_modifies_target(self):
+        self.start_pending()
+        original = (self.source / 'kinforge.exe').read_bytes()
+        target = self.base / 'unrelated'
+        target.write_bytes(original[:5])
+        part = self.pending / 'kinforge.exe.part'
+        try: os.link(target, part)
+        except OSError: self.skipTest('Hard-link creation unavailable')
+        with self.assertRaises(s.StageError): self.run_stage()
+        self.assertEqual(target.read_bytes(), original[:5])
+        self.assertFalse(self.final.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction regression')
+    def test_junction_root_rejected(self):
+        target = self.base / 'other'
+        target.mkdir()
+        junction = self.base / 'junction'
+        result = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J',
+                                 str(junction), str(target)],
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+        try:
+            with self.assertRaises(s.StageError):
+                s.stage(self.source, junction, reserve=0)
+            self.assertEqual(list(target.iterdir()), [])
+        finally:
+            os.rmdir(junction)
+
+    def test_interprocess_lease(self):
+        lock = self.root / 'aaaaaaa-windows-x64.stage-lock'
+        code = ('import sys, errno\nfrom pathlib import Path\nimport stage_release as s\n'
+                'try:\n    s.stage(Path(sys.argv[1]), Path(sys.argv[2]), reserve=0)\n'
+                'except OSError as exc:\n'
+                '    if exc.errno in (errno.EACCES, errno.EAGAIN):\n'
+                '        sys.exit(73)\n'
+                '    raise\n')
+        with s.lease(lock):
+            result = subprocess.run([sys.executable, '-B', '-c', code,
+                                     str(self.source), str(self.root)],
+                                    capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 73,
+                             result.stderr.decode(errors='replace'))
+            self.assertFalse(self.final.exists())
+        self.assertEqual(self.run_stage()[0], 'staged and verified')
 
     def test_missing_final_entry_refused(self):
         self.run_stage()

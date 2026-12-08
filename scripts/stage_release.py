@@ -31,6 +31,8 @@ def ordinary(path: Path, directory: bool = False) -> None:
     check = stat.S_ISDIR if directory else stat.S_ISREG
     if not check(s.st_mode) or getattr(s, 'st_file_attributes', 0) & 0x400:
         raise StageError(f'Unexpected file type or reparse point: {path.name}')
+    if not directory and s.st_nlink != 1:
+        raise StageError(f'Unexpected hard-linked file: {path.name}')
 
 
 def exists(path: Path) -> bool:
