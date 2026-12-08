@@ -6,7 +6,42 @@ use std::sync::{
     Arc,
 };
 
+#[derive(Clone, Copy, Debug)]
+struct CameraPose {
+    yaw: f32,
+    pitch: f32,
+    pan: egui::Vec2,
+    zoom: f32,
+}
+#[derive(Clone, Copy, Debug)]
+struct CameraFlight {
+    from: CameraPose,
+    to: CameraPose,
+    start: f64,
+}
+impl CameraFlight {
+    fn sample(self, now: f64) -> (CameraPose, bool) {
+        let t = ((now - self.start) / 0.36).clamp(0., 1.) as f32;
+        if t >= 1. {
+            return (self.to, true);
+        }
+        let ease = t * t * (3. - 2. * t);
+        let angle = (self.to.yaw - self.from.yaw + std::f32::consts::PI).rem_euclid(TAU)
+            - std::f32::consts::PI;
+        (
+            CameraPose {
+                yaw: (self.from.yaw + angle * ease + std::f32::consts::PI).rem_euclid(TAU)
+                    - std::f32::consts::PI,
+                pitch: egui::lerp(self.from.pitch..=self.to.pitch, ease),
+                pan: self.from.pan + (self.to.pan - self.from.pan) * ease,
+                zoom: (egui::lerp(self.from.zoom.ln()..=self.to.zoom.ln(), ease)).exp(),
+            },
+            false,
+        )
+    }
+}
 pub(super) struct Spatial {
+    flight: Option<CameraFlight>,
     yaw: f32,
     pitch: f32,
     pan: egui::Vec2,
@@ -18,6 +53,7 @@ pub(super) struct Spatial {
 impl Default for Spatial {
     fn default() -> Self {
         Self {
+            flight: None,
             yaw: 0.35,
             pitch: -0.23,
             pan: egui::Vec2::ZERO,
@@ -148,7 +184,41 @@ fn sphere_hit(
 }
 
 impl Spatial {
+    fn pose(&self) -> CameraPose {
+        CameraPose {
+            yaw: self.yaw,
+            pitch: self.pitch,
+            pan: self.pan,
+            zoom: self.zoom,
+        }
+    }
+    fn apply_pose(&mut self, p: CameraPose) {
+        self.yaw = p.yaw;
+        self.pitch = p.pitch;
+        self.pan = p.pan;
+        self.zoom = p.zoom;
+    }
+    fn fly_to(&mut self, ctx: &egui::Context, to: CameraPose) {
+        self.flight = Some(CameraFlight {
+            from: self.pose(),
+            to,
+            start: ctx.input(|i| i.time),
+        });
+        ctx.request_repaint();
+    }
+    fn fit_animated(&mut self, ctx: &egui::Context) {
+        self.fly_to(
+            ctx,
+            CameraPose {
+                yaw: 0.35,
+                pitch: -0.23,
+                pan: egui::Vec2::ZERO,
+                zoom: 1.,
+            },
+        );
+    }
     pub(super) fn reset(&mut self) {
+        self.flight = None;
         self.yaw = 0.35;
         self.pitch = -0.23;
         self.pan = egui::Vec2::ZERO;
@@ -165,30 +235,69 @@ impl Spatial {
         direction: Direction,
         highlight: &HashSet<RelationshipId>,
     ) -> Option<PersonId> {
+        if let Some(flight) = self.flight {
+            let (pose, done) = flight.sample(ui.input(|i| i.time));
+            self.apply_pose(pose);
+            if done {
+                self.flight = None;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
         ui.collapsing("Camera controls", |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::Slider::new(&mut self.yaw, -std::f32::consts::PI..=std::f32::consts::PI)
+                if ui
+                    .add(
+                        egui::Slider::new(
+                            &mut self.yaw,
+                            -std::f32::consts::PI..=std::f32::consts::PI,
+                        )
                         .text("Orbit"),
-                );
-                ui.add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"));
-                ui.add(
-                    egui::Slider::new(&mut self.zoom, 0.35..=12.)
-                        .logarithmic(true)
-                        .text("3D zoom"),
-                );
+                    )
+                    .changed()
+                {
+                    self.flight = None;
+                }
+                if ui
+                    .add(egui::Slider::new(&mut self.pitch, -1.45..=1.45).text("Tilt"))
+                    .changed()
+                {
+                    self.flight = None;
+                }
+                if ui
+                    .add(
+                        egui::Slider::new(&mut self.zoom, 0.35..=12.)
+                            .logarithmic(true)
+                            .text("3D zoom"),
+                    )
+                    .changed()
+                {
+                    self.flight = None;
+                }
                 if ui.button("Front").clicked() {
-                    self.yaw = 0.;
-                    self.pitch = 0.;
-                    self.pan = egui::Vec2::ZERO;
+                    self.fly_to(
+                        ui.ctx(),
+                        CameraPose {
+                            yaw: 0.,
+                            pitch: 0.,
+                            pan: egui::Vec2::ZERO,
+                            zoom: self.zoom,
+                        },
+                    );
                 }
                 if ui.button("Oblique").clicked() {
-                    self.yaw = 0.6;
-                    self.pitch = -0.35;
-                    self.pan = egui::Vec2::ZERO;
+                    self.fly_to(
+                        ui.ctx(),
+                        CameraPose {
+                            yaw: 0.6,
+                            pitch: -0.35,
+                            pan: egui::Vec2::ZERO,
+                            zoom: self.zoom,
+                        },
+                    );
                 }
                 if ui.button("Reset camera").clicked() {
-                    self.reset();
+                    self.fit_animated(ui.ctx());
                 }
             });
         });
@@ -211,7 +320,7 @@ impl Spatial {
                 });
             }
             if ui.button("Fit tree").clicked() {
-                self.reset();
+                self.fit_animated(ui.ctx());
             }
             ui.small("Drag to orbit | Shift-drag to pan | Wheel to zoom");
         });
@@ -224,6 +333,7 @@ impl Spatial {
             egui::Sense::click_and_drag(),
         );
         if response.dragged() {
+            self.flight = None;
             let (delta, shift) = ui.input(|i| (i.pointer.delta(), i.modifiers.shift));
             if shift {
                 self.pan =
@@ -237,6 +347,7 @@ impl Spatial {
         if response.hovered() {
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
             if wheel != 0. {
+                self.flight = None;
                 self.zoom = (self.zoom * (wheel * 0.0015).exp()).clamp(0.35, 12.);
             }
         }
@@ -654,6 +765,31 @@ fn order_visible(g: &Graph, m: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flight_uses_shortest_orbit_and_exact_endpoints() {
+        let from = CameraPose {
+            yaw: 3.1,
+            pitch: 0.,
+            pan: egui::Vec2::ZERO,
+            zoom: 1.,
+        };
+        let to = CameraPose {
+            yaw: -3.1,
+            pitch: 1.,
+            pan: egui::vec2(50., 20.),
+            zoom: 4.,
+        };
+        let f = CameraFlight {
+            from,
+            to,
+            start: 10.,
+        };
+        let (mid, done) = f.sample(10.18);
+        assert!(!done && mid.yaw.abs() > 3. && (mid.zoom - 2.).abs() < 1e-4);
+        assert!((mid.pitch - 0.5).abs() < 1e-4);
+        let (end, done) = f.sample(10.5);
+        assert!(done && end.yaw == to.yaw && end.pan == to.pan && end.zoom == to.zoom);
+    }
     #[test]
     fn native_ray_picks_actual_front_surface_and_respects_pan() {
         let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));

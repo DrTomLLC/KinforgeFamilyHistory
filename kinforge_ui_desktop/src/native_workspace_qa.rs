@@ -6,6 +6,8 @@ const VIEWS: &[(&str, Tab)] = &[
     ("profile", Tab::People),
     ("family", Tab::FamilyTree),
     ("spatial", Tab::FamilyTree),
+    ("immersive-tree", Tab::FamilyTree),
+    ("immersive-globe", Tab::Geography),
     ("globe", Tab::Geography),
     ("map", Tab::Geography),
     ("globe-local", Tab::Geography),
@@ -35,10 +37,11 @@ impl Capture {
     fn select(&mut self) {
         let (name, tab) = VIEWS[self.index];
         self.app.current_tab = tab;
+        self.app.immersive_workspace = name.starts_with("immersive-");
         match name {
             "family" => self.app.family_tree.open_chart(),
-            "spatial" => self.app.family_tree.open_spatial(),
-            "globe" => self.app.geography.open_globe(),
+            "spatial" | "immersive-tree" => self.app.family_tree.open_spatial(),
+            "globe" | "immersive-globe" => self.app.geography.open_globe(),
             "map" => self.app.geography.open_map(),
             "globe-local" => self.app.geography.qa_local(true, 40.8098, -74.1869, 32768.),
             "map-local" => self

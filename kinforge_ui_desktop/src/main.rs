@@ -412,6 +412,7 @@ struct KinforgeApp {
     db_path_str: String,
 
     current_tab: Tab,
+    immersive_workspace: bool,
 
     // People
     people: Vec<Person>,
@@ -502,6 +503,7 @@ impl KinforgeApp {
             open_error: None,
             db_path_str: "kinforge.db".to_string(),
             current_tab: Tab::People,
+            immersive_workspace: false,
             people: Vec::new(),
             people_search: String::new(),
             family_tree: family_tree::Tree::default(),
@@ -766,6 +768,43 @@ impl KinforgeApp {
             });
         }
 
+        let visual_workspace = matches!(self.current_tab, Tab::FamilyTree | Tab::Geography);
+        if !visual_workspace
+            || (self.immersive_workspace
+                && !ctx.egui_wants_keyboard_input()
+                && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+        {
+            self.immersive_workspace = false;
+        }
+        if visual_workspace {
+            egui::Panel::top("visual_workspace_toolbar").show_inside(root, |ui| {
+                ui.horizontal(|ui| {
+                    if tracked_control(
+                        ui.button(if self.immersive_workspace {
+                            "Exit immersive view"
+                        } else {
+                            "Immersive view"
+                        }),
+                        "workspace:immersive",
+                    )
+                    .on_hover_text(
+                        "Expand the visual workspace; Escape returns to normal navigation",
+                    )
+                    .clicked()
+                    {
+                        self.immersive_workspace = !self.immersive_workspace;
+                    }
+                    if self.immersive_workspace {
+                        ui.strong(if self.current_tab == Tab::FamilyTree {
+                            "Family studio"
+                        } else {
+                            "Geographic studio"
+                        });
+                        ui.small("Esc to restore navigation");
+                    }
+                });
+            });
+        }
         egui::Panel::bottom("workspace_status").show_inside(root, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("{} people", self.people.len())).small());
@@ -777,111 +816,112 @@ impl KinforgeApp {
                 }
             });
         });
-        egui::Panel::left("workspace_navigation")
-            .resizable(false)
-            .default_size(180.0)
-            .show_inside(root, |ui| {
-                ui.add_space(5.0);
-                ui.label(egui::RichText::new("KINFORGE").size(20.0).strong());
-                ui.label(egui::RichText::new("Family history").small());
-                ui.add_space(6.0);
-                let library = std::path::Path::new(&self.db_path_str)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Research");
-                ui.label(
-                    egui::RichText::new(library)
-                        .strong()
-                        .color(egui::Color32::from_rgb(113, 198, 220)),
-                )
-                .on_hover_text(&self.db_path_str);
-                ui.separator();
-                for (group, tabs) in [
-                    (
-                        "FAMILY",
-                        &[
-                            (Tab::People, "People"),
-                            (Tab::FamilyTree, "Family tree"),
-                            (Tab::Geography, "World globe & map"),
-                            (Tab::Places, "Places"),
-                        ][..],
-                    ),
-                    (
-                        "RESEARCH",
-                        &[
-                            (Tab::Research, "Research overview"),
-                            (Tab::Evidence, "Evidence"),
-                            (Tab::Sources, "Sources"),
-                            (Tab::Media, "Documents"),
-                            (Tab::Tasks, "Research tasks"),
-                        ][..],
-                    ),
-                    (
-                        "LIBRARY",
-                        &[
-                            (Tab::Reports, "Reports"),
-                            (Tab::ImportExport, "Import / export"),
-                            (Tab::Settings, "Settings"),
-                        ][..],
-                    ),
-                ] {
-                    ui.add_space(3.0);
+        if !self.immersive_workspace {
+            egui::Panel::left("workspace_navigation")
+                .resizable(false)
+                .default_size(180.0)
+                .show_inside(root, |ui| {
+                    ui.add_space(5.0);
+                    ui.label(egui::RichText::new("KINFORGE").size(20.0).strong());
+                    ui.label(egui::RichText::new("Family history").small());
+                    ui.add_space(6.0);
+                    let library = std::path::Path::new(&self.db_path_str)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Research");
                     ui.label(
-                        egui::RichText::new(group)
-                            .size(10.0)
+                        egui::RichText::new(library)
                             .strong()
-                            .color(egui::Color32::from_rgb(151, 166, 185)),
-                    );
-                    for &(tab, label) in tabs {
-                        let active = self.current_tab == tab;
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 28.0),
-                            egui::Sense::click(),
+                            .color(egui::Color32::from_rgb(113, 198, 220)),
+                    )
+                    .on_hover_text(&self.db_path_str);
+                    ui.separator();
+                    for (group, tabs) in [
+                        (
+                            "FAMILY",
+                            &[
+                                (Tab::People, "People"),
+                                (Tab::FamilyTree, "Family tree"),
+                                (Tab::Geography, "World globe & map"),
+                                (Tab::Places, "Places"),
+                            ][..],
+                        ),
+                        (
+                            "RESEARCH",
+                            &[
+                                (Tab::Research, "Research overview"),
+                                (Tab::Evidence, "Evidence"),
+                                (Tab::Sources, "Sources"),
+                                (Tab::Media, "Documents"),
+                                (Tab::Tasks, "Research tasks"),
+                            ][..],
+                        ),
+                        (
+                            "LIBRARY",
+                            &[
+                                (Tab::Reports, "Reports"),
+                                (Tab::ImportExport, "Import / export"),
+                                (Tab::Settings, "Settings"),
+                            ][..],
+                        ),
+                    ] {
+                        ui.add_space(3.0);
+                        ui.label(
+                            egui::RichText::new(group)
+                                .size(10.0)
+                                .strong()
+                                .color(egui::Color32::from_rgb(151, 166, 185)),
                         );
-                        let painter = ui.painter();
-                        if active || response.hovered() {
-                            painter.rect_filled(
-                                rect,
-                                5.0,
+                        for &(tab, label) in tabs {
+                            let active = self.current_tab == tab;
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 28.0),
+                                egui::Sense::click(),
+                            );
+                            let painter = ui.painter();
+                            if active || response.hovered() {
+                                painter.rect_filled(
+                                    rect,
+                                    5.0,
+                                    if active {
+                                        egui::Color32::from_rgb(32, 81, 96)
+                                    } else {
+                                        egui::Color32::from_rgb(39, 49, 61)
+                                    },
+                                );
+                            }
+                            if active {
+                                painter.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        rect.min + egui::vec2(0., 4.),
+                                        egui::vec2(3., rect.height() - 8.),
+                                    ),
+                                    2.0,
+                                    egui::Color32::from_rgb(113, 198, 220),
+                                );
+                            }
+                            painter.text(
+                                rect.left_center() + egui::vec2(12., 0.),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                egui::FontId::proportional(14.0),
                                 if active {
-                                    egui::Color32::from_rgb(32, 81, 96)
+                                    egui::Color32::WHITE
                                 } else {
-                                    egui::Color32::from_rgb(39, 49, 61)
+                                    egui::Color32::from_rgb(200, 214, 226)
                                 },
                             );
+                            if response.clicked() {
+                                self.current_tab = tab;
+                            }
+                            #[cfg(test)]
+                            ACTION_RECTS.with(|r| {
+                                r.borrow_mut().insert(format!("tab:{tab:?}"), response.rect);
+                            });
                         }
-                        if active {
-                            painter.rect_filled(
-                                egui::Rect::from_min_size(
-                                    rect.min + egui::vec2(0., 4.),
-                                    egui::vec2(3., rect.height() - 8.),
-                                ),
-                                2.0,
-                                egui::Color32::from_rgb(113, 198, 220),
-                            );
-                        }
-                        painter.text(
-                            rect.left_center() + egui::vec2(12., 0.),
-                            egui::Align2::LEFT_CENTER,
-                            label,
-                            egui::FontId::proportional(14.0),
-                            if active {
-                                egui::Color32::WHITE
-                            } else {
-                                egui::Color32::from_rgb(200, 214, 226)
-                            },
-                        );
-                        if response.clicked() {
-                            self.current_tab = tab;
-                        }
-                        #[cfg(test)]
-                        ACTION_RECTS.with(|r| {
-                            r.borrow_mut().insert(format!("tab:{tab:?}"), response.rect);
-                        });
                     }
-                }
-            });
-
+                });
+        }
         if self.current_tab != Tab::Research {
             self.dashboard.invalidate();
         }
@@ -1513,7 +1553,7 @@ impl KinforgeApp {
             chosen = self.people.first().map(|p| p.id.clone());
         }
         // The inspector stays connected to the focal person rather than creating a second selection.
-        if root.available_width() >= 900.0 {
+        if !self.immersive_workspace && root.available_width() >= 900.0 {
             egui::Panel::right("tree_inspector")
                 .resizable(true)
                 .default_size(244.0)
@@ -4592,6 +4632,29 @@ mod full_window_acceptance {
         assert_eq!(ui.current_tab, Tab::People);
         assert_eq!(ui.selected_person_id, Some(person.id));
         assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn immersive_visual_workspace_can_enter_and_exit_at_minimum_size() {
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_in_memory().unwrap();
+        app.add_person(Some("Example"), None, Sex::Unknown, None)
+            .unwrap();
+        ui.app = Some(app);
+        ui.refresh_people();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        for tab in [Tab::FamilyTree, Tab::Geography] {
+            click(&ctx, &mut ui, size, &format!("tab:{tab:?}"));
+            click(&ctx, &mut ui, size, "workspace:immersive");
+            assert!(ui.immersive_workspace);
+            click(&ctx, &mut ui, size, "workspace:immersive");
+            assert!(!ui.immersive_workspace);
+        }
+        click(&ctx, &mut ui, size, "tab:People");
+        assert_eq!(ui.current_tab, Tab::People);
+        assert!(!ui.immersive_workspace);
     }
 
     #[test]
