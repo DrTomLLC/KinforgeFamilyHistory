@@ -842,3 +842,7 @@ Ctrl+Page Up and Ctrl+Page Down cycle the same twelve workspaces shown in the na
 
 ### Relationship-aware family space and profile cards (2026-12-08)
 Spatial person labels display the exact direct recorded role relative to the focal person when layout permits; competing direct link types show "Multiple recorded links". The native GPU path and projected fallback use matching solid/segmented relationship styles with a revised legend. Additional diagonal placement candidates preserve readable nonoverlapping cards, with compact fallback for tight scenes. Profile vital records distinguish labels, original date strings, locations and missing values; record counts are visually separated. The overlay text remains screen-aligned; the existing depth-tested nodes and ray picking remain intact.
+
+
+### Solid spatial person plaques (2026-12-08)
+The native family scene now renders camera-facing, chamfered, extruded portrait and name plaques with front, back and side faces in the same depth-tested GPU mesh as relationship tubes. The convex-plane intersection used for selection matches the plaque geometry. Nameplates are positioned in a safe foreground depth layer to prevent tubes from obscuring names and roles; when there is insufficient projection headroom, nameplates retain the readable projected fallback. Names, roles and explicitly linked photo thumbnails remain screen-aligned for legibility. Plaques are not modeled human likenesses. Collision-aware labels and direct recorded roles are preserved.

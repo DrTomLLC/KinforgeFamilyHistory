@@ -251,33 +251,57 @@ fn project(
     )
 }
 
-/// Intersect the same camera-space sphere used by the native mesh renderer.
-/// The ray is parameterized by positive camera depth, not normalized length.
-fn sphere_hit(
+/// Intersect the exact solid card used by the GPU renderer, in camera depth.
+fn card_hit(
     pointer: egui::Pos2,
     area: egui::Rect,
     scale: f32,
     camera: f32,
     pan: egui::Vec2,
-    center: [f32; 3],
-    radius: f32,
+    card: spatial_mesh::IdentityCard,
 ) -> Option<f32> {
-    if !area.contains(pointer) || scale <= 0. || camera <= 0. || radius <= 0. {
+    if !area.contains(pointer) || scale <= 0. || camera <= 0. {
         return None;
     }
     let delta = pointer - area.center() - pan;
-    let d = [delta.x / (scale * camera), -delta.y / (scale * camera), -1.];
-    let o = [-center[0], -center[1], camera - center[2]];
-    let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
-    let a = dot(d, d);
-    let b = dot(o, d);
-    let c = dot(o, o) - radius * radius;
-    let discriminant = b * b - a * c;
-    if discriminant < 0. {
+    let direction = [delta.x / (scale * camera), -delta.y / (scale * camera), -1.];
+    card.intersect([0., 0., camera], direction, camera * 0.15, camera * 2.5)
+}
+
+/// Keep labels in a foreground depth layer so relationship tubes cannot
+/// obscure their text. If no safe layer exists, retain readable 2D labels.
+fn foreground_label_z(camera: f32, scale: f32, nearest_front: f32) -> Option<f32> {
+    if !camera.is_finite()
+        || camera <= 0.
+        || !scale.is_finite()
+        || scale <= 0.
+        || !nearest_front.is_finite()
+    {
         return None;
     }
-    let t = (-b - discriminant.sqrt()) / a;
-    (t.is_finite() && t >= camera * 0.15 && t <= camera * 2.5).then_some(t)
+    let front = (nearest_front + 3. / scale + camera * 0.03).max(camera * 0.55);
+    (front <= camera * 0.74).then_some(front)
+}
+
+fn project_card_point(
+    p: [f32; 3],
+    area: egui::Rect,
+    scale: f32,
+    camera: f32,
+    pan: egui::Vec2,
+) -> egui::Pos2 {
+    project(
+        Point {
+            x: p[0],
+            y: p[1],
+            z: p[2],
+        },
+        area,
+        scale,
+        camera,
+        pan,
+    )
+    .0
 }
 
 impl Spatial {
@@ -618,6 +642,18 @@ impl Spatial {
                 painter.line_segment([a, b], egui::Stroke::new(1_f32, grid_color));
             }
         }
+        let cards: HashMap<_, _> = order
+            .iter()
+            .map(|(id, _)| {
+                let (_, m) = projected[id];
+                let radius =
+                    (base_radius * m * self.zoom.sqrt()).clamp(7., 30.) / (scale * m).max(0.001);
+                (
+                    id.clone(),
+                    spatial_mesh::IdentityCard::portrait(rotated[id], radius),
+                )
+            })
+            .collect();
         let mut mesh = spatial_mesh::Mesh::default();
         let rgb = |c: egui::Color32| {
             [
@@ -666,96 +702,80 @@ impl Spatial {
             }
         }
         if solid {
-            let detail = if order.len() > 150 {
-                8
-            } else if order.len() > 60 {
-                12
-            } else {
-                20
-            };
             for (id, _) in &order {
-                let (_, m) = projected[id];
-                let radius = (base_radius * m * self.zoom.sqrt()).clamp(7., 30.);
                 let color = if id == focal {
                     [0.95, 0.68, 0.27]
                 } else {
                     [0.23, 0.66, 0.79]
                 };
-                mesh.sphere(rotated[id], radius / (scale * m).max(0.001), color, detail);
+                mesh.identity_card(cards[id], color);
             }
-            painter.add(spatial_mesh::callback(
-                mesh,
-                spatial_mesh::Camera {
-                    scale,
-                    distance: camera,
-                    pan,
-                    size: area.size(),
-                },
-                area,
-                self.mesh_status.clone(),
-                ui.ctx().clone(),
-            ));
         }
+        let mesh_layer = solid.then(|| painter.add(egui::Shape::Noop));
         let click = response
             .clicked()
             .then(|| response.interact_pointer_pos())
             .flatten();
         let hover = response.hover_pos();
-        let sphere_rects: Vec<_> = order
+        let card_rects: Vec<_> = order
             .iter()
             .map(|(id, _)| {
-                let (at, m) = projected[id];
-                let radius = (base_radius * m * self.zoom.sqrt()).clamp(7., 30.);
-                (
-                    id.clone(),
-                    egui::Rect::from_center_size(at, egui::Vec2::splat(2. * radius)),
-                )
+                let card = cards[id];
+                let mut bounds = egui::Rect::NOTHING;
+                for corner in card.corners() {
+                    bounds.extend_with(project_card_point(corner, area, scale, camera, pan));
+                }
+                (id.clone(), bounds)
             })
             .collect();
         // Far-to-near fallback painting. Near-first hit tests avoid selecting
         // a hidden individual when two projected nodes coincide.
         if !solid {
-            for (id, rect) in &sphere_rects {
-                let at = rect.center();
-                let radius = rect.width() * 0.5;
+            for (id, rect) in &card_rects {
                 let color = if id == focal {
                     egui::Color32::from_rgb(255, 193, 87)
                 } else {
                     egui::Color32::from_rgb(78, 174, 196)
                 };
-                painter.circle_filled(at, radius, egui::Color32::from_rgb(8, 17, 25));
-                painter.circle_filled(
-                    at - egui::vec2(radius * 0.12, radius * 0.15),
-                    radius * 0.86,
-                    color,
+                painter.rect_filled(
+                    rect.translate(egui::vec2(1.5, 2.5)),
+                    4.,
+                    egui::Color32::from_black_alpha(140),
                 );
-                painter.circle_filled(
-                    at - egui::vec2(radius * 0.32, radius * 0.34),
-                    radius * 0.25,
-                    egui::Color32::from_rgb(219, 240, 245),
+                painter.rect(
+                    *rect,
+                    4.,
+                    egui::Color32::from_rgb(24, 40, 52),
+                    egui::Stroke::new(1.5_f32, color),
+                    egui::StrokeKind::Inside,
                 );
             }
         }
-        // Screen-aligned identity medallions sit on the front of the native
+        // Screen-aligned identity text and photographs sit on the front of the native
         // depth-tested nodes. Never paint a rear identity across a nearer node.
-        for (i, (id, rect)) in sphere_rects.iter().enumerate() {
-            let radius = rect.width() * 0.5;
+        for (i, (id, rect)) in card_rects.iter().enumerate() {
+            let radius = rect.width().min(rect.height()) * 0.5;
             if radius < 10.
                 || !area.contains(rect.center())
-                || sphere_rects[i + 1..]
+                || card_rects[i + 1..]
                     .iter()
                     .any(|(_, front)| front.intersects(*rect))
             {
                 continue;
             }
-            let at = rect.center();
+            let at = project_card_point(cards[id].front(), area, scale, camera, pan);
             let ring = if id == focal {
                 egui::Color32::from_rgb(239, 196, 109)
             } else {
                 egui::Color32::from_rgb(132, 201, 220)
             };
-            painter.circle_stroke(at, radius * 0.86, egui::Stroke::new(1.5_f32, ring));
-            painter.circle_filled(at, radius * 0.75, egui::Color32::from_rgb(24, 40, 52));
+            let face = egui::Rect::from_center_size(at, egui::vec2(radius * 1.72, radius * 1.45));
+            painter.rect_stroke(
+                face,
+                3.,
+                egui::Stroke::new(1_f32, ring),
+                egui::StrokeKind::Inside,
+            );
             if let Some(photo) = self.photos.get(id).and_then(Option::as_ref) {
                 // Square inset retains the entire linked photograph.
                 let inset = egui::Rect::from_center_size(at, egui::Vec2::splat(radius * 1.05));
@@ -775,15 +795,12 @@ impl Spatial {
                 );
             }
         }
-        let hit_sphere = |p: egui::Pos2| {
+        let hit_card = |p: egui::Pos2| {
             if solid {
                 return order
                     .iter()
                     .filter_map(|(id, _)| {
-                        let (_, m) = projected[id];
-                        let radius = (base_radius * m * self.zoom.sqrt()).clamp(7., 30.)
-                            / (scale * m).max(0.001);
-                        sphere_hit(p, area, scale, camera, pan, rotated[id], radius)
+                        card_hit(p, area, scale, camera, pan, cards[id])
                             .map(|distance| (id, distance))
                     })
                     .min_by(|a, b| {
@@ -792,20 +809,33 @@ impl Spatial {
                     })
                     .map(|(id, _)| id.clone());
             }
-            sphere_rects
+            card_rects
                 .iter()
                 .rev()
-                .find(|(_, r)| p.distance(r.center()) <= r.width() * 0.5 + 3.)
+                .find(|(_, r)| r.contains(p))
                 .map(|(id, _)| id.clone())
         };
-        let mut selected = click.and_then(hit_sphere);
-        let mut hovered = hover.and_then(hit_sphere);
+        let mut selected = click.and_then(hit_card);
+        let mut hovered = hover.and_then(hit_card);
         // Give the focal individual priority, then nearest visible nodes.
-        // Labels may move around a node but never cover another label or sphere.
-        let mut priority: Vec<_> = sphere_rects.iter().rev().collect();
+        // Labels may move around a node but never cover another label or card.
+        let mut priority: Vec<_> = card_rects.iter().rev().collect();
         priority.sort_by_key(|(id, _)| id != focal);
         let mut labels = Vec::new();
         let mut label_hits = Vec::new();
+        let mut label_solids = Vec::new();
+        let label_depth = solid
+            .then(|| {
+                foreground_label_z(
+                    camera,
+                    scale,
+                    cards
+                        .values()
+                        .map(|card| card.front()[2])
+                        .fold(-camera, f32::max),
+                )
+            })
+            .flatten();
         for (id, rect) in priority {
             if !area.intersects(*rect) {
                 continue;
@@ -847,10 +877,10 @@ impl Spatial {
                 .as_ref()
                 .map(|d| egui::vec2(compact.x.max(d.size().x + 28.), compact.y + d.size().y + 5.));
             let (label, show_detail) = if let Some(label) =
-                rich.and_then(|size| place_label(*rect, size, area, &labels, &sphere_rects))
+                rich.and_then(|size| place_label(*rect, size, area, &labels, &card_rects))
             {
                 (label, true)
-            } else if let Some(label) = place_label(*rect, compact, area, &labels, &sphere_rects) {
+            } else if let Some(label) = place_label(*rect, compact, area, &labels, &card_rects) {
                 (label, false)
             } else {
                 continue;
@@ -879,25 +909,50 @@ impl Spatial {
             } else {
                 egui::Color32::from_rgb(23, 36, 49)
             };
-            painter.rect_filled(
-                label.translate(egui::vec2(2., 4.)),
-                8.,
-                egui::Color32::from_black_alpha(90),
-            );
-            painter.rect(
-                label,
-                8.,
-                fill,
-                egui::Stroke::new(
-                    1_f32,
-                    if focused {
-                        egui::Color32::from_rgb(220, 177, 99)
-                    } else {
-                        accent.gamma_multiply(0.75)
-                    },
-                ),
-                egui::StrokeKind::Inside,
-            );
+            let edge = if focused {
+                egui::Color32::from_rgb(220, 177, 99)
+            } else {
+                accent.gamma_multiply(0.75)
+            };
+            if let Some(front_z) = label_depth {
+                let m = (camera / (camera - front_z).max(camera * 0.25)).clamp(0.25, 4.);
+                let pixels_per_unit = (scale * m).max(0.001);
+                let delta = label.center() - area.center() - pan;
+                let front = [
+                    delta.x / pixels_per_unit,
+                    -delta.y / pixels_per_unit,
+                    front_z,
+                ];
+                let plate = spatial_mesh::IdentityCard::nameplate(
+                    front,
+                    label.width() * 0.5 / pixels_per_unit,
+                    label.height() * 0.5 / pixels_per_unit,
+                    2. / pixels_per_unit,
+                    5. / pixels_per_unit,
+                );
+                mesh.plaque(plate, rgb(fill), rgb(edge));
+                label_solids.push((id.clone(), plate));
+                // Readable type remains a screen-aligned overlay on the solid front.
+                painter.rect_stroke(
+                    label,
+                    5.,
+                    egui::Stroke::new(1_f32, edge),
+                    egui::StrokeKind::Inside,
+                );
+            } else {
+                painter.rect_filled(
+                    label.translate(egui::vec2(2., 4.)),
+                    8.,
+                    egui::Color32::from_black_alpha(90),
+                );
+                painter.rect(
+                    label,
+                    8.,
+                    fill,
+                    egui::Stroke::new(1_f32, edge),
+                    egui::StrokeKind::Inside,
+                );
+            }
             painter.rect_filled(
                 egui::Rect::from_min_size(
                     label.min + egui::vec2(2., 5.),
@@ -918,21 +973,44 @@ impl Spatial {
                 }
             }
         }
-        if selected.is_none() {
-            selected = click.and_then(|p| {
+        if let Some(layer) = mesh_layer {
+            painter.set(
+                layer,
+                spatial_mesh::callback(
+                    mesh,
+                    spatial_mesh::Camera {
+                        scale,
+                        distance: camera,
+                        pan,
+                        size: area.size(),
+                    },
+                    area,
+                    self.mesh_status.clone(),
+                    ui.ctx().clone(),
+                ),
+            );
+        }
+        let hit_label = |p: egui::Pos2| {
+            if label_depth.is_some() {
+                label_solids
+                    .iter()
+                    .filter_map(|(id, plate)| {
+                        card_hit(p, area, scale, camera, pan, *plate).map(|depth| (id, depth))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(id, _)| id.clone())
+            } else {
                 label_hits
                     .iter()
                     .find(|(_, r)| r.contains(p))
                     .map(|(id, _)| id.clone())
-            });
+            }
+        };
+        if selected.is_none() {
+            selected = click.and_then(hit_label);
         }
         if hovered.is_none() {
-            hovered = hover.and_then(|p| {
-                label_hits
-                    .iter()
-                    .find(|(_, r)| r.contains(p))
-                    .map(|(id, _)| id.clone())
-            });
+            hovered = hover.and_then(hit_label);
         }
         painter.text(
             area.left_bottom() + egui::vec2(12., -10.),
@@ -1226,31 +1304,28 @@ mod tests {
         assert!(done && end.yaw == to.yaw && end.pan == to.pan && end.zoom == to.zoom);
     }
     #[test]
+    fn foreground_labels_clear_scene_depth_or_use_readable_fallback() {
+        let front = foreground_label_z(8., 100., 2.).unwrap();
+        assert!(front > 2.03 && front <= 8. * 0.74);
+        assert!(foreground_label_z(8., 100., 5.9).is_none());
+        assert!(foreground_label_z(8., 0., 2.).is_none());
+    }
+
+    #[test]
     fn native_ray_picks_actual_front_surface_and_respects_pan() {
         let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
         let pan = egui::vec2(35., -20.);
         let pointer = area.center() + pan;
-        let near = sphere_hit(pointer, area, 100., 8., pan, [0., 0., 2.], 0.6).unwrap();
-        let far = sphere_hit(pointer, area, 100., 8., pan, [0., 0., 0.], 0.8).unwrap();
-        assert!((near - 5.4).abs() < 0.0001);
-        assert!(near < far);
-        assert!(sphere_hit(
-            pointer + egui::vec2(130., 0.),
-            area,
-            100.,
-            8.,
-            pan,
-            [0., 0., 2.],
-            0.6
-        )
-        .is_none());
-        let off = Point {
-            x: 1.5,
-            y: -0.8,
-            z: 1.,
-        };
-        let projected = project(off, area, 100., 8., pan).0;
-        assert!(sphere_hit(projected, area, 100., 8., pan, [off.x, off.y, off.z], 0.35).is_some());
+        let near = spatial_mesh::IdentityCard::portrait([0., 0., 2.], 0.6);
+        let far = spatial_mesh::IdentityCard::portrait([0., 0., 0.], 0.8);
+        let a = card_hit(pointer, area, 100., 8., pan, near).unwrap();
+        let b = card_hit(pointer, area, 100., 8., pan, far).unwrap();
+        assert!((a - 5.88).abs() < 1e-5);
+        assert!(a < b);
+        assert!(card_hit(pointer + egui::vec2(130., 0.), area, 100., 8., pan, near).is_none());
+        let off = spatial_mesh::IdentityCard::portrait([1.5, -0.8, 1.], 0.35);
+        let projected = project_card_point(off.front(), area, 100., 8., pan);
+        assert!(card_hit(projected, area, 100., 8., pan, off).is_some());
     }
     #[test]
     fn label_placement_avoids_nodes_and_existing_labels() {

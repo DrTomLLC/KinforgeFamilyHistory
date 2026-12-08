@@ -32,6 +32,105 @@ fn length(a: V) -> f32 {
 fn unit(a: V) -> V {
     mul(a, 1. / length(a).max(0.000001))
 }
+/// Camera-facing solid portrait plaque. The same convex planes are used for
+/// GPU geometry and hit testing; dimensions are in camera-space units.
+#[derive(Clone, Copy)]
+pub(super) struct IdentityCard {
+    center: V,
+    dimensions: (f32, f32, f32, f32),
+}
+impl IdentityCard {
+    pub(super) fn portrait(center: V, radius: f32) -> Self {
+        Self {
+            center,
+            dimensions: (radius * 1.05, radius * 0.90, radius * 0.20, radius * 0.23),
+        }
+    }
+    /// A nameplate's front is at its projected anchor; the body extrudes away.
+    pub(super) fn nameplate(
+        front: V,
+        half_width: f32,
+        half_height: f32,
+        half_depth: f32,
+        chamfer: f32,
+    ) -> Self {
+        Self {
+            center: sub(front, [0., 0., half_depth]),
+            dimensions: (
+                half_width,
+                half_height,
+                half_depth,
+                chamfer.min(half_width).min(half_height),
+            ),
+        }
+    }
+    fn dimensions(self) -> (f32, f32, f32, f32) {
+        self.dimensions
+    }
+    pub(super) fn front(self) -> V {
+        add(self.center, [0., 0., self.dimensions().2])
+    }
+    fn outline(self) -> [[f32; 2]; 8] {
+        let (x, y, _, c) = self.dimensions();
+        [
+            [x - c, y],
+            [-x + c, y],
+            [-x, y - c],
+            [-x, -y + c],
+            [-x + c, -y],
+            [x - c, -y],
+            [x, -y + c],
+            [x, y - c],
+        ]
+    }
+    pub(super) fn corners(self) -> impl Iterator<Item = V> {
+        let z = self.dimensions().2;
+        self.outline()
+            .into_iter()
+            .flat_map(move |p| [-z, z].map(|z| add(self.center, [p[0], p[1], z])))
+    }
+    /// Ray is parameterized in camera depth, with origin at the camera.
+    pub(super) fn intersect(self, origin: V, direction: V, near: f32, far: f32) -> Option<f32> {
+        let (x, y, z, c) = self.dimensions();
+        if [x, y, z, c].iter().any(|v| !v.is_finite() || *v <= 0.) {
+            return None;
+        }
+        let o = sub(origin, self.center);
+
+        let planes = [
+            ([1., 0., 0.], x),
+            ([-1., 0., 0.], x),
+            ([0., 1., 0.], y),
+            ([0., -1., 0.], y),
+            ([0., 0., 1.], z),
+            ([0., 0., -1.], z),
+            ([1., 1., 0.], x + y - c),
+            ([-1., 1., 0.], x + y - c),
+            ([1., -1., 0.], x + y - c),
+            ([-1., -1., 0.], x + y - c),
+        ];
+        let dot = |a: V, b: V| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        let (mut entry, mut exit) = (near, far);
+        for (n, limit) in planes {
+            let remain = limit - dot(n, o);
+            let slope = dot(n, direction);
+            if slope.abs() < 1e-7 {
+                if remain < 0. {
+                    return None;
+                }
+            } else if slope < 0. {
+                entry = entry.max(remain / slope);
+            } else {
+                exit = exit.min(remain / slope);
+            }
+            if entry > exit {
+                return None;
+            }
+        }
+        entry.is_finite().then_some(entry)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Mesh {
     vertices: Vec<f32>,
@@ -62,6 +161,35 @@ impl Mesh {
             }
         }
     }
+    pub(super) fn identity_card(&mut self, card: IdentityCard, accent: V) {
+        self.plaque(card, [0.10, 0.17, 0.23], accent);
+    }
+    pub(super) fn plaque(&mut self, card: IdentityCard, face: V, accent: V) {
+        let outline = card.outline();
+        let z = card.dimensions().2;
+        let front = card.front();
+        let back = add(card.center, [0., 0., -z]);
+
+        for i in 0..8 {
+            let a = outline[i];
+            let b = outline[(i + 1) % 8];
+            let af = add(front, [a[0], a[1], 0.]);
+            let bf = add(front, [b[0], b[1], 0.]);
+            let ab = add(back, [a[0], a[1], 0.]);
+            let bb = add(back, [b[0], b[1], 0.]);
+            for p in [front, af, bf] {
+                self.vertex(p, [0., 0., 1.], face);
+            }
+            for p in [back, bb, ab] {
+                self.vertex(p, [0., 0., -1.], accent);
+            }
+            let n = unit([b[1] - a[1], a[0] - b[0], 0.]);
+            for p in [af, ab, bb, af, bb, bf] {
+                self.vertex(p, n, accent);
+            }
+        }
+    }
+
     pub(super) fn link(&mut self, a: V, b: V, r: f32, color: V) {
         let d = sub(b, a);
         if length(d) < 0.00001 {
@@ -430,6 +558,56 @@ fn callback_surface(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn solid_identity_card_geometry_and_pick_agree() {
+        let card = IdentityCard::portrait([0., 0., 1.], 1.);
+        let mut mesh = Mesh::default();
+        mesh.identity_card(card, [0.2, 0.6, 0.8]);
+        assert_eq!(mesh.vertices.len() / 9, 96);
+        assert_eq!(card.corners().count(), 16);
+        for v in mesh.vertices.as_chunks::<9>().0 {
+            assert!(v.iter().all(|v| v.is_finite()));
+            assert!((length([v[3], v[4], v[5]]) - 1.).abs() < 1e-5);
+        }
+        assert!(
+            (card
+                .intersect([0., 0., 8.], [0., 0., -1.], 1., 20.)
+                .unwrap()
+                - 6.8)
+                .abs()
+                < 1e-5
+        );
+        assert!(card
+            .intersect([1.04, 0.89, 8.], [0., 0., -1.], 1., 20.)
+            .is_none());
+        assert!(card
+            .intersect([0.8, 0., 8.], [0., 0., -1.], 1., 20.)
+            .is_some());
+        assert!(card
+            .intersect([2., 0., 8.], [0., 0., -1.], 1., 20.)
+            .is_none());
+    }
+
+    #[test]
+    fn nameplate_has_independent_dimensions_and_exact_pick() {
+        let plate = IdentityCard::nameplate([0., 0., 2.], 1.8, 0.45, 0.06, 0.08);
+        assert_eq!(plate.front(), [0., 0., 2.]);
+        assert!(
+            (plate
+                .intersect([1.7, 0., 8.], [0., 0., -1.], 1., 20.)
+                .unwrap()
+                - 6.)
+                .abs()
+                < 1e-5
+        );
+        assert!(plate
+            .intersect([1.79, 0.44, 8.], [0., 0., -1.], 1., 20.)
+            .is_none());
+        assert!(plate
+            .intersect([0., 0.6, 8.], [0., 0., -1.], 1., 20.)
+            .is_none());
+    }
+
     #[test]
     fn solid_geometry_has_finite_unit_normals_and_bounded_size() {
         let mut mesh = Mesh::default();

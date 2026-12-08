@@ -55,7 +55,15 @@ impl eframe::App for Qa {
         // pixel must remain gold; draw order alone would make it teal.
         mesh.sphere([0., 0., 0.85], 0.55, [0.95, 0.64, 0.14], 24);
         mesh.sphere([0., 0., -0.65], 0.78, [0.12, 0.62, 0.78], 24);
-        mesh.sphere([-1.6, 0.6, 0.], 0.37, [0.12, 0.62, 0.78], 20);
+        let portrait = spatial_mesh::IdentityCard::portrait([-1.6, 0.6, 0.], 0.37);
+        assert_eq!(portrait.corners().count(), 16);
+        assert!(portrait
+            .intersect([0., 0., 5.], [-1.6 / 5., 0.6 / 5., -1.], 0.75, 12.5)
+            .is_some());
+        mesh.identity_card(portrait, [0.12, 0.62, 0.78]);
+        let nameplate =
+            spatial_mesh::IdentityCard::nameplate([-1.6, 0.05, 0.09], 0.55, 0.16, 0.035, 0.05);
+        mesh.plaque(nameplate, [0.10, 0.17, 0.23], [0.12, 0.62, 0.78]);
         mesh.sphere([1.6, -0.6, 0.], 0.37, [0.12, 0.62, 0.78], 20);
         mesh.link([-1.6, 0.6, 0.], [1.6, -0.6, 0.], 0.09, [0.67, 0.53, 0.32]);
         painter.add(spatial_mesh::callback(

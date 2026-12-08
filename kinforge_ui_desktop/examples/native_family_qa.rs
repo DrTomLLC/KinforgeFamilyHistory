@@ -16,6 +16,9 @@ mod family_tree;
 #[allow(dead_code)]
 #[path = "../src/print_report.rs"]
 mod print_report;
+// This family-only executable does not include the globe; its shared renderer
+// retains the sphere implementation for globe rendering and mesh unit tests.
+#[allow(dead_code)]
 #[path = "../src/spatial_mesh.rs"]
 mod spatial_mesh;
 fn tracked_control(response: egui::Response, _key: &str) -> egui::Response {
