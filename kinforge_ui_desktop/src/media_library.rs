@@ -132,21 +132,41 @@ pub(super) fn decode_managed_image(bytes: &[u8]) -> Result<egui::ColorImage, Str
         Err("Unsupported image format; extract verified original".into())
     }
 }
+const MAX_SCAN_SIDE: u32 = 8192;
+const MAX_SCAN_PIXELS: u64 = 64 * 1024 * 1024;
+const MAX_SCAN_PREVIEW_SIDE: u32 = 4096;
+fn scan_dimensions_allowed(w: u32, h: u32) -> bool {
+    w > 0
+        && h > 0
+        && w <= MAX_SCAN_SIDE
+        && h <= MAX_SCAN_SIDE
+        && u64::from(w) * u64::from(h) <= MAX_SCAN_PIXELS
+}
 fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorImage, String> {
-    // Explicit dimension and allocation limits before decoding untrusted scans.
+    // Check dimensions before allocation, including formats whose decoders
+    // treat allocation limits as non-strict. Large archival scans remain bounded.
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(|e| e.to_string())?;
+    if !scan_dimensions_allowed(w, h) {
+        return Err(format!(
+            "Scan {w} x {h} exceeds bounded preview size; extract the verified original."
+        ));
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(96 * 1024 * 1024);
+    limits.max_image_width = Some(MAX_SCAN_SIDE);
+    limits.max_image_height = Some(MAX_SCAN_SIDE);
+    limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
     let decoded = reader.decode().map_err(|e| e.to_string())?;
-    let decoded = if decoded.width() > 1400 || decoded.height() > 1400 {
-        decoded.thumbnail(1400, 1400)
-    } else {
-        decoded
-    }
-    .to_rgba8();
+    let decoded =
+        if decoded.width() > MAX_SCAN_PREVIEW_SIDE || decoded.height() > MAX_SCAN_PREVIEW_SIDE {
+            decoded.thumbnail(MAX_SCAN_PREVIEW_SIDE, MAX_SCAN_PREVIEW_SIDE)
+        } else {
+            decoded
+        }
+        .to_rgba8();
     let size = [decoded.width() as usize, decoded.height() as usize];
     Ok(egui::ColorImage::from_rgba_unmultiplied(
         size,
@@ -357,10 +377,18 @@ fn path_field(ui: &mut egui::Ui, title: &str, path: &mut String) {
 }
 /// Independent, explicitly selected, verified-original previews.
 struct DocumentComparison {
+    layout: ComparisonLayout,
     left: ComparisonPane,
     right: ComparisonPane,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComparisonLayout {
+    Split,
+    Left,
+    Right,
+}
 struct ComparisonPane {
+    fit: PageFit,
     source: SourceId,
     selected: Option<MediaId>,
     preview: Option<Result<ComparisonPreview, String>>,
@@ -383,6 +411,7 @@ fn comparison_size_allowed(size: u64) -> bool {
 impl ComparisonPane {
     fn new(source: SourceId) -> Self {
         Self {
+            fit: PageFit::Page,
             source,
             selected: None,
             preview: None,
@@ -472,7 +501,7 @@ impl ComparisonPane {
             if candidates.is_empty() {ui.label("No preserved originals linked to this source. External references are not opened automatically.");return;}
             if selected != self.selected {
                 self.selected = selected;
-                self.preview = None; self.zoom = 1.; self.rotation = 0;
+                self.preview = None; self.zoom = 1.; self.rotation = 0; self.fit=PageFit::Page;
             }
             if let Some(id) = self.selected.as_ref() {
                 if self.preview.is_none() || ui.button("Reload verified original").clicked() {
@@ -483,7 +512,7 @@ impl ComparisonPane {
                 None => {ui.label("Choose an original independently in each pane.");}
                 Some(Err(e)) => {ui.colored_label(egui::Color32::LIGHT_RED, e.as_str());}
                 Some(Ok(p)) => {
-                    ui.add(egui::Label::new(&p.header).wrap());
+                    ui.collapsing("Verified original metadata",|ui|{ui.add(egui::Label::new(&p.header).wrap());});
                     p.poll(ui.ctx());
                     if p.pdf.is_some() {
                         ui.horizontal_wrapped(|ui| {
@@ -497,13 +526,23 @@ impl ComparisonPane {
                     if p.job.is_some() {ui.spinner();}
                     if let Some(e) = &p.error {ui.colored_label(egui::Color32::LIGHT_RED,e);}
                     if let Some(t) = &p.image {
-                        let fit_width = ui.available_width().max(1.);
+                        let fit_width = (ui.available_width()-18.).max(1.);
                         ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::Slider::new(&mut self.zoom,0.1..=3.).text("Zoom"));
-                            if ui.button("Fit width").clicked(){let size=t.size_vec2(); let width=if self.rotation % 2 == 1 {size.y} else {size.x}; self.zoom=(fit_width/width.max(1.)).clamp(0.1,3.);}
+                            ui.selectable_value(&mut self.fit,PageFit::Page,"Fit page");
+                            ui.selectable_value(&mut self.fit,PageFit::Width,"Fit width");
+                            if ui.add(egui::Slider::new(&mut self.zoom,0.05..=8.).logarithmic(true).text("Zoom")).changed(){self.fit=PageFit::Manual;}
                             if ui.button("Rotate").clicked(){self.rotation=(self.rotation+1)%4;}
                         });
-                        egui::ScrollArea::both().id_salt("image").max_height(420.).show(ui, |ui| draw_rotated_image(ui,t,self.zoom,self.rotation));
+                        let height=(ui.ctx().content_rect().height()-230.).clamp(120.,800.);
+                        let zoom=fitted_zoom(t.size_vec2(),self.rotation,egui::vec2(fit_width,height-12.),self.fit,self.zoom);
+                        ui.small(format!("Display scale: {:.0}%",zoom*100.));
+                        egui::Frame::new().fill(egui::Color32::from_rgb(12,20,28)).inner_margin(6.).corner_radius(6.).show(ui,|ui|{
+                            ui.set_min_width(fit_width);
+                            egui::ScrollArea::both().id_salt("image").max_height(height).show(ui,|ui|{
+                                let w=if self.rotation%2==1{t.size_vec2().y}else{t.size_vec2().x}*zoom;
+                                ui.horizontal(|ui|{ui.add_space(((fit_width-w)*0.5).max(0.));draw_rotated_image(ui,t,zoom,self.rotation);});
+                            });
+                        });
                     } else if !p.text.is_empty() {
                         egui::ScrollArea::vertical().id_salt("text").max_height(420.).show(ui, |ui| {ui.add(egui::Label::new(&p.text).wrap());});
                     }
@@ -575,6 +614,7 @@ impl ComparisonPreview {
 impl Library {
     pub(super) fn compare_originals(&mut self, left: SourceId, right: SourceId) {
         self.comparison = Some(DocumentComparison {
+            layout: ComparisonLayout::Split,
             left: ComparisonPane::new(left),
             right: ComparisonPane::new(right),
         });
@@ -626,7 +666,47 @@ impl Library {
         }
     }
     #[cfg(feature = "native-qa")]
+    pub(super) fn qa_compare(&mut self, app: &Application, full: bool) {
+        let Ok(infos) = app.list_original_info() else {
+            return;
+        };
+        let Ok(sources) = app.list_sources() else {
+            return;
+        };
+        let mut pair = Vec::new();
+        for source in sources {
+            if let Ok(media) = app.list_media_for_source(&source.id) {
+                if let Some(m) = media.iter().find(|m| {
+                    infos.iter().any(|o| {
+                        o.media_id == m.id
+                            && [".jpg", ".jpeg", ".png"]
+                                .iter()
+                                .any(|ext| o.filename.to_lowercase().ends_with(ext))
+                    }) && !pair.iter().any(|(_, id)| id == &m.id)
+                }) {
+                    pair.push((source.id, m.id.clone()));
+                    if pair.len() == 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        if pair.len() == 2 {
+            self.compare_originals(pair[0].0.clone(), pair[1].0.clone());
+            if let Some(c) = self.comparison.as_mut() {
+                c.left.selected = Some(pair[0].1.clone());
+                c.right.selected = Some(pair[1].1.clone());
+                c.layout = if full {
+                    ComparisonLayout::Left
+                } else {
+                    ComparisonLayout::Split
+                };
+            }
+        }
+    }
+    #[cfg(feature = "native-qa")]
     pub(super) fn qa_close_preview(&mut self) {
+        self.comparison = None;
         self.preview = None;
         self.qa_full_width = false;
     }
@@ -824,13 +904,18 @@ impl Library {
         self.bulk.show(ctx, app, status);
         if let Some(mut comparison) = self.comparison.take() {
             let mut open = true;
-            egui::Window::new("Compare preserved originals").open(&mut open).default_size([1100., 720.]).show(ctx, |ui| {
+            egui::Window::new("Compare preserved originals").open(&mut open).default_size([(ctx.content_rect().width()-44.).clamp(300.,1350.),(ctx.content_rect().height()-60.).clamp(240.,850.)]).show(ctx, |ui| {
                 ui.small("Read-only, source-linked originals. Verify the exact page and locator independently; matching files are not independent evidence.");
+                ui.horizontal_wrapped(|ui|{
+                    ui.selectable_value(&mut comparison.layout,ComparisonLayout::Split,"Side by side");
+                    ui.selectable_value(&mut comparison.layout,ComparisonLayout::Left,"Left full width");
+                    ui.selectable_value(&mut comparison.layout,ComparisonLayout::Right,"Right full width");
+                });
                 egui::ScrollArea::vertical().id_salt("comparison-window").show(ui, |ui| {
-                    if ui.available_width() >= 760. {
-                        ui.columns(2, |cols| { comparison.left.show(&mut cols[0], app, "Left source"); comparison.right.show(&mut cols[1], app, "Right source"); });
-                    } else {
-                        comparison.left.show(ui,app,"Left source"); ui.separator(); comparison.right.show(ui,app,"Right source");
+                    match comparison.layout{
+                        ComparisonLayout::Split=>ui.columns(2, |cols| { comparison.left.show(&mut cols[0], app, "Left source"); comparison.right.show(&mut cols[1], app, "Right source"); }),
+                        ComparisonLayout::Left=>comparison.left.show(ui,app,"Left source"),
+                        ComparisonLayout::Right=>comparison.right.show(ui,app,"Right source"),
                     }
                 });
             });
@@ -1791,12 +1876,25 @@ mod tests {
         assert_eq!(preview.size, [1, 1]);
         assert_eq!(preview.pixels[0], egui::Color32::RED);
         assert!(decode_png(b"not an image").is_err());
-        // Modify the IHDR dimensions and CRC using a real encoded oversized
-        // image with minimal pixel data, so dimension validation is exercised.
+        // A real encoded oversized image exercises dimension validation.
         let mut wide = Vec::new();
         image::codecs::png::PngEncoder::new(&mut wide)
-            .write_image(&vec![0; 4097 * 4], 4097, 1, image::ExtendedColorType::Rgba8)
+            .write_image(&vec![0; 8193 * 4], 8193, 1, image::ExtendedColorType::Rgba8)
             .unwrap();
         assert!(decode_png(&wide).is_err());
+        assert!(scan_dimensions_allowed(7496, 7785));
+        assert!(!scan_dimensions_allowed(8193, 1));
+        assert!(!scan_dimensions_allowed(8192, 8193));
+    }
+    #[test]
+    fn large_archival_jpeg_is_decoded_with_higher_resolution_bounded_preview() {
+        let pixels = vec![128u8; 5100 * 1200];
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&pixels, 5100, 1200, image::ExtendedColorType::L8)
+            .unwrap();
+        let preview = decode_managed_image(&jpeg).unwrap();
+        assert_eq!(preview.size[0], 4096);
+        assert!(preview.size[1] > 900);
     }
 }

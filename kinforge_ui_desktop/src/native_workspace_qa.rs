@@ -26,6 +26,8 @@ const VIEWS: &[(&str, Tab)] = &[
     ("documents", Tab::Media),
     ("document-reading", Tab::Media),
     ("document-research", Tab::Media),
+    ("compare-split", Tab::Media),
+    ("compare-full", Tab::Media),
     ("tasks", Tab::Tasks),
     ("reports", Tab::Reports),
     ("exchange", Tab::ImportExport),
@@ -56,6 +58,13 @@ impl Capture {
             name == "tree-camera",
         );
         self.app.media_library.qa_close_preview();
+        if matches!(name, "compare-split" | "compare-full") {
+            if let Some(app) = self.app.app.as_ref() {
+                self.app
+                    .media_library
+                    .qa_compare(app, name == "compare-full");
+            }
+        }
         if matches!(name, "document-reading" | "document-research") {
             if let Some(app) = self.app.app.as_ref() {
                 self.app
