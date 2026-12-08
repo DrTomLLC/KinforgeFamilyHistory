@@ -159,6 +159,9 @@ pub(super) struct Bulk {
     failed: usize,
 }
 impl Bulk {
+    pub(super) fn blocks_workspace_shortcuts(&self) -> bool {
+        self.open || self.worker.is_some() || !self.queue.is_empty()
+    }
     pub(super) fn open(&mut self, target: Option<(MediaEntityType, String)>) {
         if !self.open && self.queue.is_empty() && self.worker.is_none() {
             self.target = target;

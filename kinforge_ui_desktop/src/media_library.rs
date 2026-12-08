@@ -800,6 +800,16 @@ impl ComparisonPreview {
     }
 }
 impl Library {
+    pub(super) fn blocks_workspace_shortcuts(&self) -> bool {
+        self.editor.is_some()
+            || self.attachment.is_some()
+            || self.deletion.is_some()
+            || self.detach.is_some()
+            || self.preserve.is_some()
+            || self.extract.is_some()
+            || self.new_assertion.is_some()
+            || self.bulk.blocks_workspace_shortcuts()
+    }
     pub(super) fn compare_originals(&mut self, left: SourceId, right: SourceId) {
         self.comparison = Some(DocumentComparison {
             layout: ComparisonLayout::Split,

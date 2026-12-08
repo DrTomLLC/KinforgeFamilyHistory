@@ -229,6 +229,9 @@ fn edit_revision(ui: &mut egui::Ui, r: &mut ProofRevision) {
     });
 }
 impl Workspace {
+    pub(super) fn blocks_workspace_shortcuts(&self) -> bool {
+        self.open || self.editor.is_some()
+    }
     pub(super) fn open(&mut self) {
         self.open = true;
     }

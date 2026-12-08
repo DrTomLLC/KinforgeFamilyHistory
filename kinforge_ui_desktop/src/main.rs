@@ -88,6 +88,60 @@ enum Tab {
     Settings,
 }
 
+const WORKSPACE_GROUPS: &[(&str, &[(Tab, &str)])] = &[
+    (
+        "FAMILY",
+        &[
+            (Tab::People, "People"),
+            (Tab::FamilyTree, "Family tree"),
+            (Tab::Geography, "World globe & map"),
+            (Tab::Places, "Places"),
+        ],
+    ),
+    (
+        "RESEARCH",
+        &[
+            (Tab::Research, "Research overview"),
+            (Tab::Evidence, "Evidence"),
+            (Tab::Sources, "Sources"),
+            (Tab::Media, "Documents"),
+            (Tab::Tasks, "Research tasks"),
+        ],
+    ),
+    (
+        "LIBRARY",
+        &[
+            (Tab::Reports, "Reports"),
+            (Tab::ImportExport, "Import / export"),
+            (Tab::Settings, "Settings"),
+        ],
+    ),
+];
+
+impl Tab {
+    /// Keyboard and pointer navigation use the same visible workspace order.
+    fn adjacent(self, reverse: bool) -> Self {
+        let count = WORKSPACE_GROUPS
+            .iter()
+            .map(|(_, tabs)| tabs.len())
+            .sum::<usize>();
+        let tabs = || {
+            WORKSPACE_GROUPS
+                .iter()
+                .flat_map(|(_, tabs)| tabs.iter().map(|(tab, _)| *tab))
+        };
+        let index = tabs()
+            .position(|tab| tab == self)
+            .expect("every workspace must be in navigation");
+        let next = if reverse {
+            (index + count - 1) % count
+        } else {
+            (index + 1) % count
+        };
+        tabs().nth(next).expect("wrapped workspace index")
+    }
+}
+
 #[derive(Debug)]
 struct Startup {
     database: Option<String>,
@@ -406,6 +460,11 @@ impl BackupWork {
 }
 type BackupJob = std::thread::JoinHandle<Result<BackupOutcome, String>>;
 
+fn format_elapsed_backup(elapsed: std::time::Duration) -> String {
+    let seconds = elapsed.as_secs();
+    format!("Elapsed: {}:{:02}", seconds / 60, seconds % 60)
+}
+
 fn source_matches(source: &Source, query: &str) -> bool {
     let fields = [
         Some(source.title.as_str()),
@@ -509,6 +568,7 @@ struct KinforgeApp {
     settings_saving: bool,
     backup_next_check: std::time::Instant,
     backup_job: Option<BackupJob>,
+    backup_started_at: Option<std::time::Instant>,
     backup_on_open_pending: bool,
     closing_for_backup: bool,
     backup_error: Option<String>,
@@ -591,6 +651,7 @@ impl KinforgeApp {
             settings_saving: false,
             backup_next_check: std::time::Instant::now(),
             backup_job: None,
+            backup_started_at: None,
             backup_on_open_pending: false,
             closing_for_backup: false,
             backup_error: None,
@@ -779,7 +840,10 @@ impl KinforgeApp {
             egui::Panel::bottom("backup_progress").show_inside(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Verified backup or restore running — you may continue working.");
+                    ui.label("Backup verification in progress — you may continue working.");
+                    if let Some(started) = self.backup_started_at {
+                        ui.small(format_elapsed_backup(started.elapsed()));
+                    }
                 });
             });
         }
@@ -788,6 +852,44 @@ impl KinforgeApp {
                 ui.colored_label(egui::Color32::RED,error);
                 ui.label("Database changes remain saved locally. Check the reported backup or restore error and retry.");
             });
+        }
+
+        // Do not navigate away while a form or a destructive confirmation is open.
+        let editing = self.confirm_delete_person.is_some()
+            || self.merge_dialog.is_some()
+            || self.edit_person.is_some()
+            || self.edit_event.is_some()
+            || self.edit_relationship.is_some()
+            || self.delete_relationship.is_some()
+            || self.show_add_person
+            || self.show_add_event
+            || self.show_add_relationship
+            || self.place_edit.is_some()
+            || self.source_edit.is_some()
+            || self.citation_event.is_some()
+            || self.citation_edit.is_some()
+            || self.original_import.is_some()
+            || self.original_export.is_some()
+            || self.task_edit.is_some()
+            || self.claim_edit.is_some()
+            || self.backup_settings.is_some()
+            || self.backup_close_prompt
+            || self.media_library.blocks_workspace_shortcuts()
+            || self.proof_workspace.blocks_workspace_shortcuts();
+        if !editing && !ctx.egui_wants_keyboard_input() {
+            let direction = ctx.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::CTRL, egui::Key::PageDown) {
+                    Some(false)
+                } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp) {
+                    Some(true)
+                } else {
+                    None
+                }
+            });
+            if let Some(reverse) = direction {
+                self.current_tab = self.current_tab.adjacent(reverse);
+                self.immersive_workspace = false;
+            }
         }
 
         let visual_workspace = matches!(self.current_tab, Tab::FamilyTree | Tab::Geography);
@@ -857,7 +959,10 @@ impl KinforgeApp {
                         );
                         ui.label(egui::RichText::new("Kinforge").size(21.).strong());
                     });
-                    ui.label(egui::RichText::new("Family history").small());
+                    ui.label(egui::RichText::new("Family history").small())
+                        .on_hover_text(
+                        "Switch workspaces with Ctrl+Page Up / Ctrl+Page Down when not editing.",
+                    );
                     ui.add_space(6.0);
                     let library = std::path::Path::new(&self.db_path_str)
                         .file_stem()
@@ -875,35 +980,7 @@ impl KinforgeApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             let mut symbol = 0;
-                            for (group, tabs) in [
-                                (
-                                    "FAMILY",
-                                    &[
-                                        (Tab::People, "People"),
-                                        (Tab::FamilyTree, "Family tree"),
-                                        (Tab::Geography, "World globe & map"),
-                                        (Tab::Places, "Places"),
-                                    ][..],
-                                ),
-                                (
-                                    "RESEARCH",
-                                    &[
-                                        (Tab::Research, "Research overview"),
-                                        (Tab::Evidence, "Evidence"),
-                                        (Tab::Sources, "Sources"),
-                                        (Tab::Media, "Documents"),
-                                        (Tab::Tasks, "Research tasks"),
-                                    ][..],
-                                ),
-                                (
-                                    "LIBRARY",
-                                    &[
-                                        (Tab::Reports, "Reports"),
-                                        (Tab::ImportExport, "Import / export"),
-                                        (Tab::Settings, "Settings"),
-                                    ][..],
-                                ),
-                            ] {
+                            for &(group, tabs) in WORKSPACE_GROUPS {
                                 ui.add_space(3.0);
                                 ui.label(
                                     egui::RichText::new(group)
@@ -1063,6 +1140,7 @@ impl KinforgeApp {
             .name("kinforge-backup".into())
             .spawn(move || work.execute())
             .map_err(|e| e.to_string())?;
+        self.backup_started_at = Some(std::time::Instant::now());
         self.backup_job = Some(job);
         self.backup_status = "Backup or restore running…".into();
         Ok(())
@@ -1093,6 +1171,7 @@ impl KinforgeApp {
             return None;
         }
         let job = self.backup_job.take().expect("finished job");
+        self.backup_started_at = None;
         let settings = std::mem::take(&mut self.settings_saving);
         let result = match job.join() {
             Ok(Ok(BackupOutcome::Settings(policy))) => {
@@ -1224,6 +1303,10 @@ impl KinforgeApp {
                 if self.backup_job.is_some() {
                     ui.spinner();
                     ui.label("Waiting for verified backup or restore to finish.");
+                    if let Some(started) = self.backup_started_at {
+                        ui.label(format_elapsed_backup(started.elapsed()));
+                    }
+                    ui.small("Independent network backups can take longer. Kinforge will close after verification succeeds.");
                 }
                 if self.backup_job.is_some() && ui.button("Keep working").clicked() {
                     self.closing_for_backup = false;
@@ -4718,6 +4801,79 @@ mod full_window_acceptance {
             .list_claims()
             .unwrap()
             .contains(&second));
+    }
+
+    #[test]
+    fn elapsed_backup_label_uses_actual_duration_without_a_deadline() {
+        use std::time::Duration;
+        assert_eq!(format_elapsed_backup(Duration::ZERO), "Elapsed: 0:00");
+        assert_eq!(
+            format_elapsed_backup(Duration::from_secs(41)),
+            "Elapsed: 0:41"
+        );
+        assert_eq!(
+            format_elapsed_backup(Duration::from_secs(65)),
+            "Elapsed: 1:05"
+        );
+        assert_eq!(
+            format_elapsed_backup(Duration::from_secs(3601)),
+            "Elapsed: 60:01"
+        );
+    }
+
+    #[test]
+    fn workspace_shortcuts_use_real_input_events_and_respect_editors() {
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(Application::open_in_memory().unwrap());
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        frame(&ctx, &mut ui, size, vec![]);
+        assert_eq!(ui.current_tab, Tab::People);
+        frame(&ctx, &mut ui, size, vec![key(egui::Key::PageDown)]);
+        assert_eq!(ui.current_tab, Tab::FamilyTree);
+        frame(&ctx, &mut ui, size, vec![key(egui::Key::PageUp)]);
+        assert_eq!(ui.current_tab, Tab::People);
+        ui.show_add_person = true;
+        frame(&ctx, &mut ui, size, vec![key(egui::Key::PageDown)]);
+        assert_eq!(ui.current_tab, Tab::People);
+        assert!(ui.show_add_person);
+        ui.show_add_person = false;
+        ui.proof_workspace.open();
+        frame(&ctx, &mut ui, size, vec![key(egui::Key::PageDown)]);
+        assert_eq!(ui.current_tab, Tab::People);
+    }
+
+    #[test]
+    fn workspace_navigation_cycles_in_visible_order_without_duplicates() {
+        let expected = [
+            Tab::People,
+            Tab::FamilyTree,
+            Tab::Geography,
+            Tab::Places,
+            Tab::Research,
+            Tab::Evidence,
+            Tab::Sources,
+            Tab::Media,
+            Tab::Tasks,
+            Tab::Reports,
+            Tab::ImportExport,
+            Tab::Settings,
+        ];
+        for (index, &tab) in expected.iter().enumerate() {
+            assert_eq!(tab.adjacent(false), expected[(index + 1) % expected.len()]);
+            assert_eq!(
+                tab.adjacent(true),
+                expected[(index + expected.len() - 1) % expected.len()]
+            );
+        }
     }
 
     #[test]

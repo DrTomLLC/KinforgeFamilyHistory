@@ -834,3 +834,7 @@ Desktop shared design: original vector navigation symbols, visible selected/focu
 Profiles show grouped recorded relatives at all widths, with direct navigation and no inferred relationships. Research overview displays separate evidence review and task queue cards, with a two-column layout above 850 logical pixels of available workspace and a stacked layout below it. Duplicate review uses names instead of technical IDs in visible labels.
 
 Individual profiles have a persistent section toolbar for Overview, Evidence, Family, Timeline and Manage. Section jumps use immediate scroll positioning; selecting a different person through the people list or family overview returns to that profile overview. Life-event cards wrap text and actions, retain exact recorded dates and participants, provide direct location navigation, expandable notes and edit/media/citation actions. Family overview uses the main profile scroll rather than a competing nested scroll.
+
+
+### Workspace navigation and backup visibility (2026-12-08)
+Ctrl+Page Up and Ctrl+Page Down cycle the same twelve workspaces shown in the navigation rail. Navigation is suppressed during text input, active editing or confirmation workflows, including media, bulk-review and proof editors. Switching workspaces exits immersive mode. During backup/restore and protected shutdown, elapsed duration is displayed from a monotonic clock; it is not a completion estimate and does not bypass verification.
