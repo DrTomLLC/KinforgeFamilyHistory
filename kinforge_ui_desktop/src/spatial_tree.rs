@@ -117,6 +117,7 @@ pub(super) struct Spatial {
     zoom: f32,
     solid_mesh: bool,
     camera_open: bool,
+    layered_family: bool,
     mesh_status: Arc<AtomicU8>,
 }
 
@@ -131,6 +132,7 @@ impl Default for Spatial {
             zoom: 1.0,
             solid_mesh: true,
             camera_open: false,
+            layered_family: true,
             mesh_status: Arc::new(AtomicU8::new(0)),
         }
     }
@@ -143,7 +145,25 @@ struct Point {
     z: f32,
 }
 
-fn layout(g: &Graph, direction: Direction) -> HashMap<PersonId, Point> {
+/// Two staggered rows are purely spatial packing, not additional generations.
+fn child_position(i: usize, count: usize, layered: bool) -> Point {
+    if !layered || count <= 5 {
+        return Point {
+            x: (i as f32 - (count.saturating_sub(1) as f32) * 0.5) * 1.3,
+            y: -1.65,
+            z: 0.,
+        };
+    }
+    let cols = count.div_ceil(2);
+    let row = i / cols;
+    let n = if row == 0 { cols } else { count - cols };
+    Point {
+        x: ((i % cols) as f32 - (n.saturating_sub(1) as f32) * 0.5) * 1.65,
+        y: -1.65 - row as f32 * 1.60,
+        z: if row == 0 { -0.35 } else { 0.70 },
+    }
+}
+fn layout(g: &Graph, direction: Direction, layered: bool) -> HashMap<PersonId, Point> {
     let mut points = HashMap::new();
     if direction == Direction::Family {
         for (label, row) in chart_rows(g, direction) {
@@ -153,14 +173,19 @@ fn layout(g: &Graph, direction: Direction) -> HashMap<PersonId, Point> {
                 "Children" => (-1.65, 0.0),
                 _ => (0.0, -1.8),
             };
-            let middle = (row.len().saturating_sub(1)) as f32 * 0.5;
+            let count = row.len();
+            let middle = (count.saturating_sub(1)) as f32 * 0.5;
             for (i, id) in row.into_iter().enumerate() {
                 points.insert(
                     id,
-                    Point {
-                        x: (i as f32 - middle) * 1.3,
-                        y,
-                        z,
+                    if label == "Children" {
+                        child_position(i, count, layered)
+                    } else {
+                        Point {
+                            x: (i as f32 - middle) * 1.3,
+                            y,
+                            z,
+                        }
                     },
                 );
             }
@@ -435,6 +460,12 @@ impl Spatial {
                     _ => "Initializing native 3D",
                 });
             }
+            if direction == Direction::Family {
+                ui.checkbox(&mut self.layered_family, "Adaptive layout")
+                    .on_hover_text(
+                    "Automatically stagger large sibling groups when the canvas is large enough. Both rows represent the same generation. Uncheck for classic rows.",
+                );
+            }
             if ui.selectable_label(self.camera_open, "Camera").clicked() {
                 self.camera_open = !self.camera_open;
             }
@@ -470,7 +501,8 @@ impl Spatial {
                 self.zoom = (self.zoom * (wheel * 0.0015).exp()).clamp(0.35, 12.);
             }
         }
-        let points = layout(g, direction);
+        let layered = self.layered_family && area.width() >= 900. && area.height() >= 450.;
+        let points = layout(g, direction, layered);
         let extent = points
             .values()
             .map(|p| (p.x * p.x + p.y * p.y + p.z * p.z).sqrt())
@@ -497,7 +529,11 @@ impl Spatial {
             .min(area.width().min(area.height()) * 0.25)
             * self.zoom;
         let pan = self.pan - egui::vec2((min_x + max_x) * 0.5, -(min_y + max_y) * 0.5) * scale;
-        let base_radius = (area.width().min(area.height()) * 0.031).clamp(12., 25.);
+        let base_radius = if layered {
+            (area.width().min(area.height()) * 0.037).clamp(12., 29.)
+        } else {
+            (area.width().min(area.height()) * 0.031).clamp(12., 25.)
+        };
         let mut rotated = HashMap::new();
         let mut projected = HashMap::new();
         let mut order = Vec::new();
@@ -513,7 +549,38 @@ impl Spatial {
                 .then_with(|| a.0.as_str().cmp(&b.0.as_str()))
         });
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 8.0, egui::Color32::from_rgb(18, 31, 43));
+        // A low-cost, smoothly shaded studio background, independent of GPU mesh
+        // availability. The mesh is only a visual surface, never evidence.
+        let mut backdrop = egui::Mesh::default();
+        let rings = 12usize;
+        let spokes = 40usize;
+        let c = area.center();
+        let radius = area.size().length() * 0.55;
+        for i in 0..=rings {
+            let t = i as f32 / rings as f32;
+            let fade = t.sqrt();
+            let color = egui::Color32::from_rgb(
+                (27. - 15. * fade) as u8,
+                (46. - 25. * fade) as u8,
+                (62. - 34. * fade) as u8,
+            );
+            for j in 0..spokes {
+                let angle = TAU * j as f32 / spokes as f32;
+                backdrop
+                    .colored_vertex(c + egui::vec2(angle.cos(), angle.sin()) * radius * t, color);
+            }
+        }
+        for i in 0..rings {
+            for j in 0..spokes {
+                let a = (i * spokes + j) as u32;
+                let b = (i * spokes + (j + 1) % spokes) as u32;
+                let d = ((i + 1) * spokes + j) as u32;
+                let e = ((i + 1) * spokes + (j + 1) % spokes) as u32;
+                backdrop.add_triangle(a, b, d);
+                backdrop.add_triangle(b, e, d);
+            }
+        }
+        painter.add(egui::Shape::mesh(backdrop));
         // A subtle camera-aligned spatial reference grid is drawn behind meshes.
         // It is a coordinate aid, not historical geography or additional family data.
         let grid_color = egui::Color32::from_rgb(29, 45, 59);
@@ -574,9 +641,11 @@ impl Spatial {
                         rotated[&relationship.person1_id],
                         rotated[&relationship.person2_id],
                         (if highlight.contains(&relationship.id) {
-                            2.2
+                            2.6
+                        } else if relationship.rel_type == RelationshipType::Spouse {
+                            1.8
                         } else {
-                            1.2
+                            1.45
                         }) / scale.max(0.001),
                         rgb(color),
                     );
@@ -586,8 +655,10 @@ impl Spatial {
                         egui::Stroke::new(
                             if highlight.contains(&relationship.id) {
                                 3.5_f32
+                            } else if relationship.rel_type == RelationshipType::Spouse {
+                                2.4_f32
                             } else {
-                                1.5_f32
+                                1.8_f32
                             },
                             color,
                         ),
@@ -750,7 +821,10 @@ impl Spatial {
                 .unwrap_or("Missing record");
             let text = painter.layout(
                 name.to_owned(),
-                egui::FontId::proportional((15. * m).clamp(12., 18.)),
+                egui::FontId::proportional(
+                    (if layered { 16. } else { 15. } * m)
+                        .clamp(12., if layered { 19. } else { 18. }),
+                ),
                 egui::Color32::WHITE,
                 178.,
             );
@@ -983,6 +1057,23 @@ mod tests {
         let photo = linked_photo(&app, &person.id, &ctx).unwrap();
         assert_eq!(photo.title, "Explicitly linked photograph");
         assert_eq!(photo.texture.size(), [128, 128]);
+    }
+    #[test]
+    fn large_sibling_groups_pack_in_two_spatial_rows_without_dropping_nodes() {
+        for count in 6..=300 {
+            let pts: Vec<_> = (0..count).map(|i| child_position(i, count, true)).collect();
+            for i in 0..count {
+                assert!(pts[i].x.is_finite() && pts[i].y.is_finite() && pts[i].z.is_finite());
+                assert!(pts[..i]
+                    .iter()
+                    .all(|p| p.x != pts[i].x || p.y != pts[i].y || p.z != pts[i].z));
+            }
+            assert!(pts[0].z != pts[count - 1].z);
+            let classic = child_position(count - 1, count, false);
+            assert_eq!(classic.y, -1.65);
+            assert_eq!(classic.z, 0.);
+            assert!(pts.iter().map(|p| p.x.abs()).fold(0., f32::max) < classic.x.abs());
+        }
     }
     #[test]
     fn flight_uses_shortest_orbit_and_exact_endpoints() {
