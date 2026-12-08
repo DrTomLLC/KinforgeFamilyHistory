@@ -10,6 +10,7 @@ pub(super) struct Library {
     #[cfg(feature = "native-qa")]
     qa_full_width: bool,
     comparison: Option<DocumentComparison>,
+    detail: Option<Result<ScanDetail, String>>,
     bulk: bulk_media::Bulk,
     selected: Option<MediaId>,
     filter: Option<Target>,
@@ -142,7 +143,7 @@ fn scan_dimensions_allowed(w: u32, h: u32) -> bool {
         && h <= MAX_SCAN_SIDE
         && u64::from(w) * u64::from(h) <= MAX_SCAN_PIXELS
 }
-fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorImage, String> {
+fn decode_scan(bytes: &[u8], format: image::ImageFormat) -> Result<image::DynamicImage, String> {
     // Check dimensions before allocation, including formats whose decoders
     // treat allocation limits as non-strict. Large archival scans remain bounded.
     let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
@@ -159,7 +160,10 @@ fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorI
     limits.max_image_height = Some(MAX_SCAN_SIDE);
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
-    let decoded = reader.decode().map_err(|e| e.to_string())?;
+    reader.decode().map_err(|e| e.to_string())
+}
+fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorImage, String> {
+    let decoded = decode_scan(bytes, format)?;
     let decoded =
         if decoded.width() > MAX_SCAN_PREVIEW_SIDE || decoded.height() > MAX_SCAN_PREVIEW_SIDE {
             decoded.thumbnail(MAX_SCAN_PREVIEW_SIDE, MAX_SCAN_PREVIEW_SIDE)
@@ -172,6 +176,187 @@ fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Result<egui::ColorI
         size,
         decoded.as_raw(),
     ))
+}
+
+const DETAIL_SIDE: u32 = 1024;
+fn detail_origin(center: u32, length: u32) -> u32 {
+    center
+        .saturating_sub(DETAIL_SIDE / 2)
+        .min(length.saturating_sub(DETAIL_SIDE))
+}
+fn detail_region(image: &image::DynamicImage, x: u32, y: u32) -> image::RgbaImage {
+    let x = x.min(image.width().saturating_sub(DETAIL_SIDE));
+    let y = y.min(image.height().saturating_sub(DETAIL_SIDE));
+    image
+        .crop_imm(
+            x,
+            y,
+            DETAIL_SIDE.min(image.width()),
+            DETAIL_SIDE.min(image.height()),
+        )
+        .to_rgba8()
+}
+struct ScanDetail {
+    filename: String,
+    image: image::DynamicImage,
+    overview: egui::TextureHandle,
+    tile: egui::TextureHandle,
+    origin: [u32; 2],
+    loaded: [u32; 2],
+    zoom: f32,
+    rotation: u8,
+}
+fn rgba_texture(ctx: &egui::Context, name: &str, img: &image::RgbaImage) -> egui::TextureHandle {
+    ctx.load_texture(
+        name,
+        egui::ColorImage::from_rgba_unmultiplied(
+            [img.width() as usize, img.height() as usize],
+            img.as_raw(),
+        ),
+        egui::TextureOptions::LINEAR,
+    )
+}
+impl ScanDetail {
+    fn load(app: &Application, id: &MediaId, ctx: &egui::Context) -> Result<Self, String> {
+        let original = app.database().get_original(id).map_err(|e| e.to_string())?;
+        let bytes = &original.bytes;
+        let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            image::ImageFormat::Png
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            image::ImageFormat::Jpeg
+        } else {
+            return Err("Original-pixel detail supports preserved PNG/JPEG scans.".into());
+        };
+        let image = decode_scan(bytes, format)?;
+        let origin = [
+            detail_origin(image.width() / 2, image.width()),
+            detail_origin(image.height() / 2, image.height()),
+        ];
+        let overview = rgba_texture(
+            ctx,
+            "scan-detail-overview",
+            &image.thumbnail(360, 360).to_rgba8(),
+        );
+        let tile = rgba_texture(
+            ctx,
+            "scan-detail-native",
+            &detail_region(&image, origin[0], origin[1]),
+        );
+        Ok(Self {
+            filename: original.filename,
+            image,
+            overview,
+            tile,
+            origin,
+            loaded: origin,
+            zoom: 1.,
+            rotation: 0,
+        })
+    }
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let (w, h) = (self.image.width(), self.image.height());
+        ui.strong(&self.filename);
+        ui.small(format!(
+            "Original scan: {w} x {h} pixels. Read-only native-pixel region; overview is reduced."
+        ));
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Slider::new(&mut self.zoom, 0.25..=4.)
+                    .logarithmic(true)
+                    .text("Display zoom"),
+            );
+            if ui.button("100%").clicked() {
+                self.zoom = 1.;
+            }
+            if ui.button("Rotate region").clicked() {
+                self.rotation = (self.rotation + 1) % 4;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Region X");
+            ui.add(
+                egui::DragValue::new(&mut self.origin[0])
+                    .range(0..=w.saturating_sub(DETAIL_SIDE))
+                    .speed(16),
+            );
+            ui.label("Y");
+            ui.add(
+                egui::DragValue::new(&mut self.origin[1])
+                    .range(0..=h.saturating_sub(DETAIL_SIDE))
+                    .speed(16),
+            );
+            if ui.button("Center").clicked() {
+                self.origin = [detail_origin(w / 2, w), detail_origin(h / 2, h)];
+            }
+        });
+        let height = (ui.ctx().content_rect().height() - 210.).clamp(120., 750.);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(180.);
+                ui.small("Select or drag on the page");
+                let size = self.overview.size_vec2();
+                let size = size * (176. / size.x.max(size.y));
+                let r = ui.add(
+                    egui::Image::new((self.overview.id(), size))
+                        .sense(egui::Sense::click_and_drag()),
+                );
+                if let Some(p) = r
+                    .interact_pointer_pos()
+                    .filter(|_| r.clicked() || r.dragged())
+                {
+                    let d = p - r.rect.min;
+                    let uv = egui::vec2(d.x / r.rect.width(), d.y / r.rect.height());
+                    self.origin = [
+                        detail_origin((uv.x.clamp(0., 1.) * w as f32) as u32, w),
+                        detail_origin((uv.y.clamp(0., 1.) * h as f32) as u32, h),
+                    ];
+                }
+                let pos = |x: u32, y: u32| {
+                    r.rect.min
+                        + egui::vec2(
+                            x as f32 / w as f32 * r.rect.width(),
+                            y as f32 / h as f32 * r.rect.height(),
+                        )
+                };
+                let region = egui::Rect::from_min_max(
+                    pos(self.origin[0], self.origin[1]),
+                    pos(
+                        self.origin[0] + DETAIL_SIDE.min(w),
+                        self.origin[1] + DETAIL_SIDE.min(h),
+                    ),
+                );
+                ui.painter().rect_stroke(
+                    region,
+                    0.,
+                    egui::Stroke::new(2_f32, egui::Color32::GOLD),
+                    egui::StrokeKind::Inside,
+                );
+                ui.small(format!(
+                    "Region: {} x {} pixels",
+                    DETAIL_SIDE.min(w),
+                    DETAIL_SIDE.min(h)
+                ));
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                if self.loaded != self.origin {
+                    let region = detail_region(&self.image, self.origin[0], self.origin[1]);
+                    self.tile = rgba_texture(ui.ctx(), "scan-detail-native", &region);
+                    self.loaded = self.origin;
+                }
+                ui.small(format!(
+                    "{:.0}% of original pixels; scroll to inspect region",
+                    self.zoom * 100.
+                ));
+                egui::ScrollArea::both()
+                    .id_salt("native-scan-region")
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        draw_rotated_image(ui, &self.tile, self.zoom, self.rotation);
+                    });
+            });
+        });
+    }
 }
 
 struct NewAssertion {
@@ -388,6 +573,7 @@ enum ComparisonLayout {
     Right,
 }
 struct ComparisonPane {
+    detail_requested: bool,
     fit: PageFit,
     source: SourceId,
     selected: Option<MediaId>,
@@ -411,6 +597,7 @@ fn comparison_size_allowed(size: u64) -> bool {
 impl ComparisonPane {
     fn new(source: SourceId) -> Self {
         Self {
+            detail_requested: false,
             fit: PageFit::Page,
             source,
             selected: None,
@@ -526,6 +713,7 @@ impl ComparisonPane {
                     if p.job.is_some() {ui.spinner();}
                     if let Some(e) = &p.error {ui.colored_label(egui::Color32::LIGHT_RED,e);}
                     if let Some(t) = &p.image {
+                        if p.pdf.is_none()&&ui.button("Original-pixel detail").clicked(){self.detail_requested=true;}
                         let fit_width = (ui.available_width()-18.).max(1.);
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.fit,PageFit::Page,"Fit page");
@@ -705,7 +893,23 @@ impl Library {
         }
     }
     #[cfg(feature = "native-qa")]
+    pub(super) fn qa_detail(&mut self, app: &Application, ctx: &egui::Context) {
+        if let Ok(records) = app.list_original_info() {
+            if let Some(info) = records
+                .iter()
+                .find(|o| o.filename.starts_with("1900_NJ_Essex"))
+            {
+                self.detail = Some(ScanDetail::load(app, &info.media_id, ctx));
+            }
+        }
+    }
+    #[cfg(feature = "native-qa")]
+    pub(super) fn qa_detail_ready(&self) -> bool {
+        matches!(&self.detail,Some(Ok(view)) if view.image.width()>4096&&view.tile.size()==[1024,1024])
+    }
+    #[cfg(feature = "native-qa")]
     pub(super) fn qa_close_preview(&mut self) {
+        self.detail = None;
         self.comparison = None;
         self.preview = None;
         self.qa_full_width = false;
@@ -919,6 +1123,13 @@ impl Library {
                     }
                 });
             });
+            for pane in [&mut comparison.left, &mut comparison.right] {
+                if std::mem::take(&mut pane.detail_requested) {
+                    if let Some(id) = pane.selected.as_ref() {
+                        self.detail = Some(ScanDetail::load(app, id, ctx));
+                    }
+                }
+            }
             if open {
                 self.comparison = Some(comparison);
             }
@@ -1004,6 +1215,7 @@ impl Library {
                         if ui.button("Rotate left").clicked(){preview.rotation=(preview.rotation+3)%4;}
                         if ui.button("Rotate right").clicked(){preview.rotation=(preview.rotation+1)%4;}
                         if ui.button("Reset view").clicked(){preview.rotation=0;preview.zoom=1.0;preview.fit=PageFit::Page;}
+                        if preview.pdf.is_none()&&preview.image.is_some()&&ui.button("Original-pixel detail").clicked(){self.detail=Some(ScanDetail::load(app,&id,ctx));}
                         if let Some(pdf)=preview.pdf.as_mut(){
                             let busy=self.pdf_job.is_some()||pdf.requested.is_some();
                             if ui.add_enabled(!busy&&pdf.index>0,egui::Button::new("Previous page")).clicked(){pdf.requested=Some(pdf.index-1);}
@@ -1079,6 +1291,22 @@ impl Library {
             });
             if open {
                 self.preview = Some((id, result));
+            }
+        }
+        if let Some(mut detail) = self.detail.take() {
+            let mut open = true;
+            egui::Window::new("Original-pixel scan detail")
+                .open(&mut open)
+                .default_size([
+                    (ctx.content_rect().width() - 30.).clamp(300., 1350.),
+                    (ctx.content_rect().height() - 50.).clamp(220., 850.),
+                ])
+                .show(ctx, |ui| match &mut detail {
+                    Ok(view) => view.show(ui),
+                    Err(e) => error(ui, e),
+                });
+            if open {
+                self.detail = Some(detail);
             }
         }
         if let Some(mut request) = self.new_assertion.take() {
@@ -1885,6 +2113,21 @@ mod tests {
         assert!(scan_dimensions_allowed(7496, 7785));
         assert!(!scan_dimensions_allowed(8193, 1));
         assert!(!scan_dimensions_allowed(8192, 8193));
+    }
+    #[test]
+    fn native_scan_region_retains_pixels_and_clamps_at_edges() {
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(1500, 1300, |x, y| {
+            image::Rgba([(x % 251) as u8, (y % 251) as u8, 91, 255])
+        }));
+        assert_eq!(detail_origin(1499, 1500), 476);
+        assert_eq!(detail_origin(0, 1500), 0);
+        let region = detail_region(&img, 9000, 9000);
+        assert_eq!(region.dimensions(), (1024, 1024));
+        assert_eq!(region.get_pixel(0, 0).0, [225, 25, 91, 255]);
+        assert_eq!(
+            detail_region(&image::DynamicImage::new_rgba8(15, 17), 10, 10).dimensions(),
+            (15, 17)
+        );
     }
     #[test]
     fn large_archival_jpeg_is_decoded_with_higher_resolution_bounded_preview() {

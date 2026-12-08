@@ -28,6 +28,7 @@ const VIEWS: &[(&str, Tab)] = &[
     ("document-research", Tab::Media),
     ("compare-split", Tab::Media),
     ("compare-full", Tab::Media),
+    ("original-detail", Tab::Media),
     ("tasks", Tab::Tasks),
     ("reports", Tab::Reports),
     ("exchange", Tab::ImportExport),
@@ -112,6 +113,15 @@ impl eframe::App for Capture {
             self.finished = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
+        }
+        if self.frames == 0 && VIEWS[self.index].0 == "original-detail" {
+            if let Some(app) = self.app.app.as_ref() {
+                self.app.media_library.qa_detail(app, &ctx);
+            }
+            assert!(
+                self.app.media_library.qa_detail_ready(),
+                "Actual census original-pixel view unavailable"
+            );
         }
         self.app.render(root);
         self.frames += 1;
