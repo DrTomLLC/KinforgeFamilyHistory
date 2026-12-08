@@ -443,6 +443,7 @@ struct KinforgeApp {
     dashboard: research_dashboard::Dashboard,
     geography: geography::Geography,
     selected_person_id: Option<PersonId>,
+    profile_jump: Option<&'static str>,
     confirm_delete_person: Option<PersonId>,
     merge_dialog: Option<person_merge::Dialog>,
     edit_person: Option<(Person, Person)>,
@@ -532,6 +533,7 @@ impl KinforgeApp {
             dashboard: research_dashboard::Dashboard::default(),
             geography: geography::Geography::default(),
             selected_person_id: None,
+            profile_jump: None,
             confirm_delete_person: None,
             merge_dialog: None,
             edit_person: None,
@@ -1871,6 +1873,7 @@ impl KinforgeApp {
                             if resp.clicked() {
                                 self.confirm_delete_person = None;
                                 self.selected_person_id = Some(person.id.clone());
+                                self.profile_jump = Some("overview");
                                 self.refresh_selected_person();
                                 self.status_msg = format!("Selected: {}", name);
                             }
@@ -1882,12 +1885,22 @@ impl KinforgeApp {
             });
 
         egui::CentralPanel::default().show_inside(root, |ui| {
+            let mut jump=self.profile_jump.take();
+            if self.selected_person_id.is_some(){
+                ui.horizontal_wrapped(|ui|{
+                    for (key,label) in [("overview","Overview"),("research","Evidence"),("family","Family"),("timeline","Timeline"),("manage","Manage") ]{
+                        if tracked_control(ui.button(label),&format!("profile:jump:{key}")).clicked(){jump=Some(key);}
+                    }
+                });
+                ui.separator();
+            }
             egui::ScrollArea::vertical().id_salt("individual_profile_scroll").auto_shrink([false,false]).show(ui, |ui| {
             let selected_id = self.selected_person_id.clone();
             if let Some(pid) = &selected_id {
                 let person_opt = self.people.iter().find(|p| &p.id == pid).cloned();
                 if let Some(person) = person_opt {
-                    ui.label(egui::RichText::new("INDIVIDUAL PROFILE").size(11.0).color(egui::Color32::from_rgb(144,171,186)).strong());
+                    let header=ui.label(egui::RichText::new("INDIVIDUAL PROFILE").size(11.0).color(egui::Color32::from_rgb(144,171,186)).strong());
+                    if jump==Some("overview"){header.scroll_to_me_animation(Some(egui::Align::TOP),egui::style::ScrollAnimation::none());}
                     ui.label(egui::RichText::new(person.display_name()).size(31.0).strong());
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Family tree").clicked() { self.current_tab=Tab::FamilyTree; }
@@ -1930,6 +1943,7 @@ impl KinforgeApp {
                         }).collect();
 
                     let mut show_dossier=|ui:&mut egui::Ui|{
+                    if jump==Some("research"){ui.scroll_to_cursor_animation(Some(egui::Align::TOP),egui::style::ScrollAnimation::none());}
                     if let Some(app)=self.app.as_ref(){
                         match self.profile_research.show(ui,app,&person.id){
                             Some(profile::ResearchAction::Claim(claim)) if self.claim_edit.is_none()=>self.claim_edit=Some((Some(claim.clone()),claim)),
@@ -1951,6 +1965,7 @@ impl KinforgeApp {
                     }
                     };
                     let mut show_family=|ui:&mut egui::Ui|{
+                        if jump==Some("family"){ui.scroll_to_cursor_animation(Some(egui::Align::TOP),egui::style::ScrollAnimation::none());}
                         egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.).inner_margin(12).show(ui,|ui|{
                             ui.set_min_width(ui.available_width());
                             ui.label(egui::RichText::new("Family overview").size(21.).strong());
@@ -1961,7 +1976,7 @@ impl KinforgeApp {
                             // Group labels describe the stored relationship; never infer missing links.
                             let mut roles:Vec<_>=groups.keys().copied().collect();
                             roles.sort_by_key(|role|match *role{"Parent"=>0,"Spouse"=>1,"Child"=>2,_=>3});
-                            egui::ScrollArea::vertical().id_salt(("family-overview",pid.as_str())).max_height(360.).show(ui,|ui|{
+                            ui.push_id(("family-overview",pid.as_str()),|ui|{
                                 for role in roles{
                                     let rows=&groups[role];
                                     ui.add_space(5.);
@@ -1988,6 +2003,7 @@ impl KinforgeApp {
                     }
                     if let Some(id)=requested_relative{
                         self.selected_person_id=Some(id);
+                        self.profile_jump=Some("overview");
                         self.confirm_delete_person=None;
                         self.refresh_selected_person();
                         return;
@@ -2019,7 +2035,8 @@ impl KinforgeApp {
                     }
 
                     // Events
-                    ui.horizontal(|ui| {
+                    if jump==Some("timeline"){ui.scroll_to_cursor_animation(Some(egui::Align::TOP),egui::style::ScrollAnimation::none());}
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(format!("Life timeline ({})", self.person_events.len())).strong());
                         if tracked_control(ui.small_button("➕ Add"), "event:add").clicked()
                             && !self.show_add_event {
@@ -2028,66 +2045,43 @@ impl KinforgeApp {
                                 self.event_form = EventForm::default();
                             }
                     });
-                    egui::Grid::new("events_grid")
-                        .num_columns(5)
-                        .striped(true)
-                        .spacing([12.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new("Type").strong());
-                            ui.label(egui::RichText::new("Date").strong());
-                            ui.label(egui::RichText::new("Place").strong());
-                            ui.label(egui::RichText::new("Notes").strong());
-                            ui.label("Actions");
-                            ui.end_row();
-                            for ev in &self.person_events.clone() {
-                                let type_col = event_type_color(&ev.event_type);
-                                ui.label(
-                                    egui::RichText::new({
-                                        let others = std::iter::once(&ev.person_id).chain(ev.partner_id.iter()).chain(ev.additional_parent_id.iter()).filter(|id| *id != pid).map(|id| self.person_label(id)).collect::<Vec<_>>();
-                                        if others.is_empty() { ev.event_type.to_string() } else { format!("{} with {}",ev.event_type,others.join(" and ")) }
-                                    })
-                                        .color(type_col),
-                                );
-                                let date_str = ev
-                                    .date
-                                    .as_ref()
-                                    .map(|d| d.to_string())
-                                    .unwrap_or_else(|| "—".to_string());
-                                ui.label(&date_str);
-                                let place=ev.place_id.as_ref().map(|id|match self.app.as_ref().map(|a|a.get_place(id)){
-                                    Some(Ok(p))=>p.name,Some(Err(e))=>format!("Place error: {e}"),None=>id.to_string()
-                                }).unwrap_or_else(||"—".into());
-                                if let Some(id)=&ev.place_id {
-                                    if ui.link(&place).clicked(){
-                                        if let Some(Ok(location))=self.app.as_ref().map(|a|a.get_place(id)){
-                                            self.geography.focus_location(&location);
-                                            self.current_tab=Tab::Geography;
+                    if self.person_events.is_empty(){ui.small("No recorded life events.");}
+                    for ev in self.person_events.clone(){
+                        let others=std::iter::once(&ev.person_id).chain(ev.partner_id.iter()).chain(ev.additional_parent_id.iter()).filter(|id|*id!=pid).map(|id|self.person_label(id)).collect::<Vec<_>>();
+                        let title=if others.is_empty(){ev.event_type.to_string()}else{format!("{} with {}",ev.event_type,others.join(" and "))};
+                        egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.).inner_margin(10.).show(ui,|ui|{
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui|{
+                                ui.label(egui::RichText::new(title).strong().size(16.).color(event_type_color(&ev.event_type)));
+                                ui.label(egui::RichText::new(ev.date.as_ref().map(ToString::to_string).unwrap_or_else(||"Undated".into())).strong());
+                            });
+                            if let Some(id)=&ev.place_id{
+                                match self.app.as_ref().map(|a|a.get_place(id)){
+                                    Some(Ok(location))=>{
+                                        if ui.link(&location.name).clicked(){
+                                            self.geography.focus_location(&location);self.current_tab=Tab::Geography;
                                         }
                                     }
-                                }else{ui.label(place);}
-                                let details=[ev.description.as_deref(),ev.notes.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
-                                if details.is_empty(){ui.label("-");}else{
-                                    if ui.link("View notes").on_hover_text(&details).clicked() && self.edit_event.is_none(){self.edit_event=Some(EventEdit::new(ev.clone()));}
+                                    Some(Err(e))=>{ui.small(format!("Place unavailable: {e}"));}
+                                    None=>{}
                                 }
-                                ui.horizontal(|ui| {
-                                    if ui.small_button("Edit").clicked() && self.edit_event.is_none() {
-                                        self.edit_event = Some(EventEdit::new(ev.clone()));
-                                    }
-                                    if ui.small_button("Media").clicked(){self.media_library.scope(MediaEntityType::Event,ev.id.as_str());self.current_tab=Tab::Media;}
-                                    if ui.small_button("Citations").clicked() {
-                                        self.citation_event = Some(ev.id.clone());
-                                    }
-                                });
-                                ui.end_row();
                             }
+                            let details=[ev.description.as_deref(),ev.notes.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                            if !details.is_empty(){egui::CollapsingHeader::new("Recorded notes").id_salt(ev.id.as_str()).show(ui,|ui|{ui.label(details);});}
+                            ui.horizontal_wrapped(|ui|{
+                                if tracked_control(ui.small_button("Edit"),&format!("event:edit:{}",ev.id)).clicked()&&self.edit_event.is_none(){self.edit_event=Some(EventEdit::new(ev.clone()));}
+                                if ui.small_button("Media").clicked(){self.media_library.scope(MediaEntityType::Event,ev.id.as_str());self.current_tab=Tab::Media;}
+                                if ui.small_button("Citations").clicked(){self.citation_event=Some(ev.id.clone());}
+                            });
                         });
-
+                    }
                     ui.add_space(8.0);
 
                     if ui.button("Manage person media").clicked(){self.media_library.scope(MediaEntityType::Person,pid.as_str());self.current_tab=Tab::Media;}
 
                     // Relationships
-                    ui.horizontal(|ui| {
+                    if jump==Some("manage"){ui.scroll_to_cursor_animation(Some(egui::Align::TOP),egui::style::ScrollAnimation::none());}
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(format!("Manage family relationships ({})", self.person_relationships.len())).size(20.0).strong());
                         if ui.small_button("➕ Add").clicked()
                             && !self.show_add_relationship {
@@ -5125,6 +5119,7 @@ mod full_window_acceptance {
             .contains("Original evidence"));
         // Cancellation is nondestructive, then confirmation requires a verified snapshot.
         let prior_points = ui.app.as_ref().unwrap().recovery_details().unwrap().points;
+        click(&ctx, &mut ui, size, "profile:jump:manage");
         click(&ctx, &mut ui, size, "person:delete");
         click(&ctx, &mut ui, size, "person:cancel-delete");
         assert!(ui.confirm_delete_person.is_none());

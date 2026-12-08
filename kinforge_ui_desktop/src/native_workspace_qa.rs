@@ -4,6 +4,8 @@ use super::*;
 use std::time::{Duration, Instant};
 const VIEWS: &[(&str, Tab)] = &[
     ("profile", Tab::People),
+    ("profile-timeline", Tab::People),
+    ("profile-family", Tab::People),
     ("family", Tab::FamilyTree),
     ("spatial", Tab::FamilyTree),
     ("immersive-tree", Tab::FamilyTree),
@@ -48,6 +50,11 @@ impl Capture {
     fn select(&mut self) {
         let (name, tab) = VIEWS[self.index];
         self.app.current_tab = tab;
+        self.app.profile_jump = match name {
+            "profile-timeline" => Some("timeline"),
+            "profile-family" => Some("family"),
+            _ => None,
+        };
         self.app.immersive_workspace = name.starts_with("immersive-");
         self.app
             .geography
