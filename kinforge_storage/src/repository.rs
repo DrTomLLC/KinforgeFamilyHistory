@@ -1474,8 +1474,12 @@ impl Database {
 
     // ── Full-text search (FTS5) ──────────────────────────────────────────────
 
-    /// Rebuild the FTS5 index from all current data. Fast for typical databases.
+    /// Rebuild the derived index atomically, including its clean marker.
     pub fn rebuild_fts_index(&self) -> KinforgeResult<()> {
+        self.atomic(|| self.rebuild_fts_index_inner())
+    }
+
+    fn rebuild_fts_index_inner(&self) -> KinforgeResult<()> {
         self.conn
             .execute("DELETE FROM fts_index", [])
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -1532,14 +1536,35 @@ impl Database {
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
 
+        let updated = self
+            .conn
+            .execute("UPDATE fts_state SET dirty=0 WHERE id=1", [])
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if updated != 1 {
+            return Err(KinforgeError::Storage(
+                "Missing full-text index state".into(),
+            ));
+        }
         Ok(())
     }
 
-    /// Search all indexed text using FTS5. Rebuilds index before querying.
-    /// Returns results ordered by relevance (best match first).
+    /// Reuse a clean index. Rebuild only after authoritative indexed records
+    /// change; invalidation, refresh and query share a transactional snapshot.
+    /// Returns the first 100 relevance-ranked matching text fragments.
     pub fn search_fulltext(&self, query: &str) -> KinforgeResult<Vec<FtsResult>> {
-        self.rebuild_fts_index()?;
+        self.atomic(|| {
+            let dirty: bool = self
+                .conn
+                .query_row("SELECT dirty FROM fts_state WHERE id=1", [], |r| r.get(0))
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if dirty {
+                self.rebuild_fts_index_inner()?;
+            }
+            self.query_fulltext(query)
+        })
+    }
 
+    fn query_fulltext(&self, query: &str) -> KinforgeResult<Vec<FtsResult>> {
         let mut stmt = self
             .conn
             .prepare(
@@ -2420,6 +2445,125 @@ mod tests {
         println!("25000 people; 50000 recorded names; database files {bytes} bytes; previous hydration only {old_ms:.2} ms; broad search including scan and hydration {broad_ms:.2} ms; selective search {selective_ms:.2} ms; exact equality");
         drop(db);
         std::fs::remove_dir_all(&cleanup.0).unwrap();
+    }
+
+    #[test]
+    fn fulltext_index_reuses_clean_snapshot_and_invalidates_transactionally() {
+        let db = make_db();
+        let mut person = make_person("Ada", "West", Sex::Unknown);
+        person.notes = Some("oldtoken".into());
+        db.insert_person(&person).unwrap();
+        assert_eq!(db.search_fulltext("oldtoken").unwrap().len(), 1);
+        let changes = db.conn.total_changes();
+        assert_eq!(db.search_fulltext("West").unwrap().len(), 1);
+        assert_eq!(
+            db.conn.total_changes(),
+            changes,
+            "clean search wrote to database"
+        );
+        let original = person.clone();
+        person.notes = Some("newtoken".into());
+        let rolled_back: KinforgeResult<()> = db.atomic(|| {
+            db.update_person(&person)?;
+            assert_eq!(db.search_fulltext("newtoken")?.len(), 1);
+            Err(KinforgeError::Validation("synthetic rollback".into()))
+        });
+        assert!(rolled_back.is_err());
+        assert_eq!(db.get_person(&person.id).unwrap(), original);
+        assert_eq!(db.search_fulltext("oldtoken").unwrap().len(), 1);
+        assert!(db.search_fulltext("newtoken").unwrap().is_empty());
+        db.update_person(&person).unwrap();
+        // A bad FTS expression must not commit the partial refresh.
+        assert!(db.search_fulltext("\"").is_err());
+        let dirty: bool = db
+            .conn
+            .query_row("SELECT dirty FROM fts_state WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert!(dirty);
+        assert_eq!(db.search_fulltext("newtoken").unwrap().len(), 1);
+        assert!(db.search_fulltext("oldtoken").unwrap().is_empty());
+        db.delete_person(&person.id).unwrap();
+        assert!(db.search_fulltext("West").unwrap().is_empty());
+        assert!(db.search_fulltext("newtoken").unwrap().is_empty());
+    }
+
+    #[test]
+    fn fulltext_invalidation_covers_each_indexed_entity() {
+        let db = make_db();
+        let mut person = make_person("oldname", "Surname", Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let mut event = Event::new(EventType::Birth, person.id.clone());
+        event.notes = Some("oldevent".into());
+        event.description = Some("olddescription".into());
+        let mut source = Source::new("oldsource");
+        source.author = Some("oldauthor".into());
+        source.notes = Some("oldnote".into());
+        let mut place = Place::new("oldplace");
+        db.insert_event(&event).unwrap();
+        db.insert_source(&source).unwrap();
+        db.insert_place(&place).unwrap();
+        for token in [
+            "oldname",
+            "oldevent",
+            "olddescription",
+            "oldsource",
+            "oldauthor",
+            "oldnote",
+            "oldplace",
+        ] {
+            assert_eq!(db.search_fulltext(token).unwrap().len(), 1, "{token}");
+        }
+        person.names[0].given = Some("newname".into());
+        db.update_person(&person).unwrap();
+        assert!(db.search_fulltext("oldname").unwrap().is_empty());
+        assert_eq!(db.search_fulltext("newname").unwrap().len(), 1);
+        event.notes = Some("newevent".into());
+        event.description = Some("newdescription".into());
+        db.update_event(&event).unwrap();
+        assert!(db.search_fulltext("oldevent").unwrap().is_empty());
+        assert!(db.search_fulltext("olddescription").unwrap().is_empty());
+        assert_eq!(db.search_fulltext("newdescription").unwrap().len(), 1);
+        source.title = "newsource".into();
+        source.author = Some("newauthor".into());
+        source.notes = Some("newnote".into());
+        db.update_source(&source).unwrap();
+        assert!(db.search_fulltext("oldauthor").unwrap().is_empty());
+        assert!(db.search_fulltext("oldnote").unwrap().is_empty());
+        assert_eq!(db.search_fulltext("newsource").unwrap().len(), 1);
+        place.name = "newplace".into();
+        db.update_place(&place).unwrap();
+        assert!(db.search_fulltext("oldplace").unwrap().is_empty());
+        assert_eq!(db.search_fulltext("newplace").unwrap().len(), 1);
+        db.delete_person(&person.id).unwrap();
+        assert!(db.search_fulltext("newevent").unwrap().is_empty());
+        assert!(db.search_fulltext("newname").unwrap().is_empty());
+        db.delete_source(&source.id).unwrap();
+        assert!(db.search_fulltext("newsource").unwrap().is_empty());
+        db.delete_place(&place.id).unwrap();
+        assert!(db.search_fulltext("newplace").unwrap().is_empty());
+    }
+
+    #[test]
+    fn fulltext_schema_sixteen_upgrade_rebuilds_stale_derived_data() {
+        let db = make_db();
+        let person = make_person("actualname", "Surname", Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        // Construct the exact prior schema by removing only the v17 additions.
+        for table in ["people", "person_names", "events", "sources", "places"] {
+            for operation in ["INSERT", "UPDATE", "DELETE"] {
+                db.conn
+                    .execute_batch(&format!("DROP TRIGGER fts_dirty_{table}_{operation}"))
+                    .unwrap();
+            }
+        }
+        db.conn.execute_batch("DROP TABLE fts_state; DELETE FROM schema_version WHERE version=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
+        run_migrations(&db.conn).unwrap();
+        assert!(db.search_fulltext("staletoken").unwrap().is_empty());
+        assert_eq!(
+            db.search_fulltext("actualname").unwrap()[0].entity_id,
+            person.id.as_str()
+        );
+        assert_eq!(db.get_person(&person.id).unwrap(), person);
     }
 
     #[test]
