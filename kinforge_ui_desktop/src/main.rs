@@ -534,6 +534,9 @@ struct KinforgeApp {
     show_fulltext: bool,
     geography: geography::Geography,
     selected_person_id: Option<PersonId>,
+    history_current: Option<PersonId>,
+    person_back: Vec<PersonId>,
+    person_forward: Vec<PersonId>,
     profile_jump: Option<&'static str>,
     confirm_delete_person: Option<PersonId>,
     merge_dialog: Option<person_merge::Dialog>,
@@ -634,6 +637,9 @@ impl KinforgeApp {
             show_fulltext: false,
             geography: geography::Geography::default(),
             selected_person_id: None,
+            history_current: None,
+            person_back: Vec::new(),
+            person_forward: Vec::new(),
             profile_jump: None,
             confirm_delete_person: None,
             merge_dialog: None,
@@ -778,6 +784,12 @@ impl KinforgeApp {
                 self.settings_saving = false;
                 self.family_tree.invalidate_portraits();
                 self.fulltext = fulltext_workspace::Workspace::default();
+                self.selected_person_id = None;
+                self.history_current = None;
+                self.person_back.clear();
+                self.person_forward.clear();
+                self.person_events.clear();
+                self.person_relationships.clear();
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -792,7 +804,20 @@ impl KinforgeApp {
     fn refresh_people(&mut self) {
         if let Some(app) = &self.app {
             match app.list_people() {
-                Ok(records) => self.people = records,
+                Ok(records) => {
+                    self.people = records;
+                    let valid: std::collections::HashSet<_> =
+                        self.people.iter().map(|person| &person.id).collect();
+                    self.person_back.retain(|id| valid.contains(id));
+                    self.person_forward.retain(|id| valid.contains(id));
+                    if self
+                        .history_current
+                        .as_ref()
+                        .is_some_and(|id| !valid.contains(id))
+                    {
+                        self.history_current = None;
+                    }
+                }
                 Err(e) => self.status_msg = format!("Cannot read people: {e}"),
             }
         }
@@ -804,6 +829,95 @@ impl KinforgeApp {
                 Ok(records) => self.sources = records,
                 Err(e) => self.status_msg = format!("Cannot read sources: {e}"),
             }
+        }
+    }
+
+    // Record the final exact-ID selection from any workspace. History is
+    // session-local, bounded, and never touches the genealogy database.
+    fn observe_person_selection(&mut self) {
+        let next = self.selected_person_id.clone();
+        if next == self.history_current {
+            return;
+        }
+        if let Some(previous) = self.history_current.take() {
+            if self.people.iter().any(|person| person.id == previous)
+                && self.person_back.last() != Some(&previous)
+            {
+                self.person_back.push(previous);
+                if self.person_back.len() > 100 {
+                    self.person_back.remove(0);
+                }
+            }
+        }
+        self.history_current = next;
+        self.person_forward.clear();
+    }
+
+    fn person_history_controls(&mut self, ui: &mut egui::Ui, editing: bool) {
+        let back = self.person_back.last().map(|id| self.person_label(id));
+        let forward = self.person_forward.last().map(|id| self.person_label(id));
+        if tracked_control(
+            ui.add_enabled(!editing && back.is_some(), egui::Button::new("Back")),
+            "person-history:back",
+        )
+        .on_hover_text(
+            back.map(|name| format!("Previous individual: {name}"))
+                .unwrap_or_else(|| "No previous individual".into()),
+        )
+        .clicked()
+        {
+            self.step_person_history(false);
+        }
+        if tracked_control(
+            ui.add_enabled(!editing && forward.is_some(), egui::Button::new("Forward")),
+            "person-history:forward",
+        )
+        .on_hover_text(
+            forward
+                .map(|name| format!("Next individual: {name}"))
+                .unwrap_or_else(|| "No next individual".into()),
+        )
+        .clicked()
+        {
+            self.step_person_history(true);
+        }
+    }
+
+    fn step_person_history(&mut self, forward: bool) {
+        let stack = if forward {
+            &mut self.person_forward
+        } else {
+            &mut self.person_back
+        };
+        while let Some(target) = stack.pop() {
+            if self.selected_person_id.as_ref() == Some(&target)
+                || !self.people.iter().any(|person| person.id == target)
+            {
+                continue;
+            }
+            let opposite = if forward {
+                &mut self.person_back
+            } else {
+                &mut self.person_forward
+            };
+            if let Some(current) = self.selected_person_id.clone() {
+                if self.people.iter().any(|person| person.id == current)
+                    && opposite.last() != Some(&current)
+                {
+                    opposite.push(current);
+                    if opposite.len() > 100 {
+                        opposite.remove(0);
+                    }
+                }
+            }
+            self.selected_person_id = Some(target.clone());
+            self.history_current = Some(target);
+            self.people_search.clear();
+            self.tree_search.clear();
+            self.confirm_delete_person = None;
+            self.profile_jump = Some("overview");
+            self.refresh_selected_person();
+            return;
         }
     }
 
@@ -936,6 +1050,18 @@ impl KinforgeApp {
             }
         }
 
+        self.observe_person_selection();
+        if self.current_tab == Tab::People {
+            egui::Panel::top("person_history_toolbar").show_inside(root, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.person_history_controls(ui, editing);
+                    if let Some(id) = &self.selected_person_id {
+                        ui.label(self.person_label(id));
+                    }
+                });
+            });
+        }
+
         let visual_workspace = matches!(self.current_tab, Tab::FamilyTree | Tab::Geography);
         if !visual_workspace
             || (self.immersive_workspace
@@ -946,7 +1072,11 @@ impl KinforgeApp {
         }
         if visual_workspace {
             egui::Panel::top("visual_workspace_toolbar").show_inside(root, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if self.current_tab == Tab::FamilyTree {
+                        self.person_history_controls(ui, editing);
+                        ui.separator();
+                    }
                     if tracked_control(
                         ui.button(if self.immersive_workspace {
                             "Exit immersive view"
@@ -5979,6 +6109,48 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn exact_person_history_back_forward_branch_and_deleted_record() {
+        let app = Application::open_in_memory().unwrap();
+        let a = app
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let b = app
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let c = app
+            .add_person(Some("Other"), Some("Relative"), Sex::Unknown, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, &format!("person:{}", b.id));
+        click(&ctx, &mut ui, size, &format!("person:{}", c.id));
+        click(&ctx, &mut ui, size, "person-history:back");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        click(&ctx, &mut ui, size, "person-history:back");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&a.id));
+        click(&ctx, &mut ui, size, "person-history:forward");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        ui.edit_person = Some((b.clone(), b.clone()));
+        click(&ctx, &mut ui, size, "person-history:forward");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        assert!(ui.edit_person.is_some());
+        ui.edit_person = None;
+        click(&ctx, &mut ui, size, &format!("person:{}", a.id));
+        frame(&ctx, &mut ui, size, vec![]);
+        assert!(ui.person_forward.is_empty());
+        ui.app.as_ref().unwrap().delete_person(&b.id).unwrap();
+        ui.refresh_people();
+        assert!(!ui.person_back.contains(&b.id));
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 2);
+    }
+
+    #[test]
     fn profile_relative_card_navigates_without_mutating_relationships() {
         let app = Application::open_in_memory().unwrap();
         let parent = app
@@ -6094,6 +6266,17 @@ mod full_window_acceptance {
         click(&ctx, &mut ui, size, "Open profile");
         assert_eq!(ui.current_tab, Tab::People);
         assert_eq!(ui.selected_person_id, Some(parent.id.clone()));
+        click(&ctx, &mut ui, size, "person-history:back");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&child.id));
+        click(&ctx, &mut ui, size, "tab:FamilyTree");
+        click(&ctx, &mut ui, size, "workspace:immersive");
+        assert!(ui.immersive_workspace);
+        click(&ctx, &mut ui, size, "person-history:forward");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&parent.id));
+        assert_eq!(ui.current_tab, Tab::FamilyTree);
+        assert!(ui.immersive_workspace);
+        click(&ctx, &mut ui, size, "person-history:back");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&child.id));
         let db = ui.app.as_ref().unwrap().database();
         assert_eq!(db.list_people().unwrap().len(), 2);
         assert_eq!(db.list_all_relationships().unwrap().len(), 1);

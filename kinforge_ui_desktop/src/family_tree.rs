@@ -18,7 +18,6 @@ pub(crate) struct Tree {
     pub direction: Direction,
     pub depth: usize,
     all_connected: bool,
-    focus_history: Vec<PersonId>,
     display_budget: usize,
     pub zoom: f32,
     export_path: String,
@@ -42,7 +41,6 @@ impl Default for Tree {
             direction: Direction::Family,
             depth: 4,
             all_connected: true,
-            focus_history: Vec::new(),
             display_budget: MAX_NODES,
             zoom: 1.0,
             export_path: String::new(),
@@ -654,28 +652,9 @@ impl Tree {
         let mut action = None;
         let focus_changed = self.last_focal.as_ref() != Some(focal);
         let mut center_chart = focus_changed;
-        if center_chart {
-            if let Some(previous) = self.last_focal.take() {
-                self.focus_history.push(previous);
-                if self.focus_history.len() > 128 {
-                    self.focus_history.remove(0);
-                }
-            }
-        }
+
         self.last_focal = Some(focal.clone());
         ui.horizontal_wrapped(|ui| {
-            // The focal picker directly above already identifies the individual.
-            self.focus_history
-                .retain(|id| names.contains_key(id) && id != focal);
-            if ui
-                .add_enabled(!self.focus_history.is_empty(), egui::Button::new("Back"))
-                .clicked()
-            {
-                if let Some(id) = self.focus_history.pop() {
-                    self.last_focal = None;
-                    action = Some(Action::Focus(id));
-                }
-            }
             if crate::tracked_control(
                 ui.selectable_label(self.path_open, "Relationship path"),
                 "tree:path",
