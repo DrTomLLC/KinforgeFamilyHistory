@@ -894,3 +894,6 @@ Independent theme and size reset controls persist defaults even when the active 
 
 ### Reviewed relationship editing and removal (2026-12-09)
 Both edit endpoints support recorded-name search, identity disambiguation and a virtualized picker, with the opposite endpoint excluded. Save requires two distinct existing people. Long evidence notes remain scrollable without obscuring the action buttons. Reviewed removal compares the expected record within the same reserved transaction as deletion, preserving newer changes and requiring the normal protected recovery point. Restoration is non-destructive to the original library.
+
+### Complex-family chart and exact navigation (2026-12-09)
+Generation and node boundaries retain recorded eligible parental links between visible individuals. The 2D chart centers on the selected card when focus or scope changes using explicit scroll offsets before painting; manual panning remains available. Library search preserves an open event, source or place editor and clears the old navigation error on successful retry.

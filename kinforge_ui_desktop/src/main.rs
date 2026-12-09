@@ -1705,6 +1705,52 @@ impl KinforgeApp {
         }
     }
 
+    fn navigate_fulltext(&mut self, action: fulltext_workspace::Action) {
+        use fulltext_workspace::Action;
+        self.fulltext.error = None;
+        match action {
+            Action::Person(id) => {
+                self.people_search.clear();
+                self.selected_person_id = Some(id);
+                self.confirm_delete_person = None;
+                self.refresh_selected_person();
+                self.current_tab = Tab::People;
+            }
+            Action::Event(event) if self.edit_event.is_none() => {
+                self.people_search.clear();
+                self.selected_person_id = Some(event.person_id.clone());
+                self.confirm_delete_person = None;
+                self.refresh_selected_person();
+                self.edit_event = Some(EventEdit::new(event));
+                self.current_tab = Tab::People;
+            }
+            Action::Event(_) => {
+                self.fulltext.error = Some(
+                    "Finish or cancel the open event editor before opening another event.".into(),
+                );
+            }
+            Action::Source(id) if self.source_edit.is_none() => {
+                self.sources_search.clear();
+                self.selected_source = Some(id);
+                self.current_tab = Tab::Sources;
+            }
+            Action::Source(_) => {
+                self.fulltext.error = Some(
+                    "Finish or cancel the open source editor before opening another source.".into(),
+                );
+            }
+            Action::Place(place) if self.place_edit.is_none() => {
+                self.place_edit = Some(PlaceEdit::new(Some(place)));
+                self.current_tab = Tab::Places;
+            }
+            Action::Place(_) => {
+                self.fulltext.error = Some(
+                    "Finish or cancel the open place editor before opening another place.".into(),
+                );
+            }
+        }
+    }
+
     fn tab_research_dashboard(&mut self, root: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(root, |ui| {
             let Some(app) = self.app.as_ref() else {
@@ -1719,41 +1765,8 @@ impl KinforgeApp {
             });
             ui.separator();
             if self.show_fulltext {
-                match self.fulltext.show(ui, app) {
-                    Some(fulltext_workspace::Action::Person(id)) => {
-                        self.people_search.clear();
-                        self.selected_person_id = Some(id);
-                        self.confirm_delete_person = None;
-                        self.refresh_selected_person();
-                        self.current_tab = Tab::People;
-                    }
-                    Some(fulltext_workspace::Action::Event(event)) if self.edit_event.is_none() => {
-                        self.people_search.clear();
-                        self.selected_person_id = Some(event.person_id.clone());
-                        self.confirm_delete_person = None;
-                        self.refresh_selected_person();
-                        self.edit_event = Some(EventEdit::new(event));
-                        self.current_tab = Tab::People;
-                    }
-                    Some(fulltext_workspace::Action::Event(_)) => {
-                        self.fulltext.error = Some("Finish or cancel the open event editor before opening another event.".into());
-                    }
-                    Some(fulltext_workspace::Action::Source(id)) if self.source_edit.is_none() => {
-                        self.sources_search.clear();
-                        self.selected_source = Some(id);
-                        self.current_tab = Tab::Sources;
-                    }
-                    Some(fulltext_workspace::Action::Source(_)) => {
-                        self.fulltext.error = Some("Finish or cancel the open source editor before opening another source.".into());
-                    }
-                    Some(fulltext_workspace::Action::Place(place)) if self.place_edit.is_none() => {
-                        self.place_edit = Some(PlaceEdit::new(Some(place)));
-                        self.current_tab = Tab::Places;
-                    }
-                    Some(fulltext_workspace::Action::Place(_)) => {
-                        self.fulltext.error = Some("Finish or cancel the open place editor before opening another place.".into());
-                    }
-                    None => {}
+                if let Some(action) = self.fulltext.show(ui, app) {
+                    self.navigate_fulltext(action);
                 }
                 return;
             }
@@ -5129,6 +5142,121 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn library_navigation_preserves_all_blocked_editor_drafts_and_clears_recovered_error() {
+        use fulltext_workspace::Action;
+        let mut ui = KinforgeApp::new();
+        let library = Application::open_in_memory().unwrap();
+        let a = library
+            .add_person(Some("Synthetic"), Some("Alpha"), Sex::Unknown, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Synthetic"), Some("Beta"), Sex::Unknown, None)
+            .unwrap();
+        let ea = library
+            .add_event(a.id.clone(), EventType::Birth, None, None, None)
+            .unwrap();
+        let eb = library
+            .add_event(b.id.clone(), EventType::Death, None, None, None)
+            .unwrap();
+        let sa = library
+            .add_source("Synthetic first", None, None, None, None, None)
+            .unwrap();
+        let sb = library
+            .add_source("Synthetic second", None, None, None, None, None)
+            .unwrap();
+        let pa = library
+            .add_place("Synthetic first place", None, None, None)
+            .unwrap();
+        let pb = library
+            .add_place("Synthetic second place", None, None, None)
+            .unwrap();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.refresh_sources();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.current_tab = Tab::Research;
+
+        ui.edit_event = Some(EventEdit::new(ea.clone()));
+        ui.edit_event.as_mut().unwrap().draft.notes = Some("Unsaved event draft".into());
+        ui.navigate_fulltext(Action::Event(eb.clone()));
+        assert_eq!(ui.current_tab, Tab::Research);
+        assert_eq!(ui.selected_person_id, Some(a.id.clone()));
+        assert_eq!(ui.edit_event.as_ref().unwrap().original, ea);
+        assert_eq!(
+            ui.edit_event.as_ref().unwrap().draft.notes.as_deref(),
+            Some("Unsaved event draft")
+        );
+        assert!(ui
+            .fulltext
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("event editor"));
+        ui.edit_event = None;
+        ui.navigate_fulltext(Action::Event(eb.clone()));
+        assert_eq!(ui.current_tab, Tab::People);
+        assert_eq!(ui.selected_person_id, Some(b.id));
+        assert_eq!(ui.edit_event.as_ref().unwrap().original, eb);
+        assert!(ui.fulltext.error.is_none());
+        ui.edit_event = None;
+
+        ui.current_tab = Tab::Research;
+        ui.selected_source = Some(sa.id.clone());
+        ui.source_edit = Some(SourceEdit::new(Some(sa.clone())));
+        ui.source_edit.as_mut().unwrap().draft.title = "Unsaved source draft".into();
+        ui.navigate_fulltext(Action::Source(sb.id.clone()));
+        assert_eq!(ui.current_tab, Tab::Research);
+        assert_eq!(ui.selected_source, Some(sa.id.clone()));
+        assert_eq!(
+            ui.source_edit.as_ref().unwrap().original.as_ref(),
+            Some(&sa)
+        );
+        assert_eq!(
+            ui.source_edit.as_ref().unwrap().draft.title,
+            "Unsaved source draft"
+        );
+        assert!(ui
+            .fulltext
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("source editor"));
+        ui.source_edit = None;
+        ui.navigate_fulltext(Action::Source(sb.id.clone()));
+        assert_eq!(ui.current_tab, Tab::Sources);
+        assert_eq!(ui.selected_source, Some(sb.id));
+        assert!(ui.fulltext.error.is_none());
+
+        ui.current_tab = Tab::Research;
+        ui.place_edit = Some(PlaceEdit::new(Some(pa.clone())));
+        ui.place_edit.as_mut().unwrap().draft.name = "Unsaved place draft".into();
+        ui.navigate_fulltext(Action::Place(pb.clone()));
+        assert_eq!(ui.current_tab, Tab::Research);
+        assert_eq!(ui.place_edit.as_ref().unwrap().original.as_ref(), Some(&pa));
+        assert_eq!(
+            ui.place_edit.as_ref().unwrap().draft.name,
+            "Unsaved place draft"
+        );
+        assert!(ui
+            .fulltext
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("place editor"));
+        ui.place_edit = None;
+        ui.navigate_fulltext(Action::Place(pb.clone()));
+        assert_eq!(ui.current_tab, Tab::Places);
+        assert_eq!(ui.place_edit.as_ref().unwrap().original.as_ref(), Some(&pb));
+        assert!(ui.fulltext.error.is_none());
+
+        let library = ui.app.as_ref().unwrap();
+        assert_eq!(library.get_event(&ea.id).unwrap(), ea);
+        assert_eq!(library.get_event(&eb.id).unwrap(), eb);
+        assert_eq!(library.get_source(&sa.id).unwrap(), sa);
+        assert_eq!(library.get_place(&pa.id).unwrap(), pa);
+    }
+
+    #[test]
     fn relationship_edit_picker_and_removal_preserve_exact_record_identity() {
         let mut app = KinforgeApp::new();
         let library = Application::open_in_memory().unwrap();
@@ -5787,6 +5915,55 @@ mod full_window_acceptance {
         assert_eq!(ui.person_relationships.len(), 1);
         assert_eq!(ui.person_relationships[0].id, relationship.id);
     }
+    #[test]
+    fn compact_wide_descendant_chart_keeps_focal_card_visible_after_scope_change() {
+        let library = Application::open_in_memory().unwrap();
+        let root = library
+            .add_person(Some("Synthetic"), Some("Root"), Sex::Unknown, None)
+            .unwrap();
+        for i in 0..8 {
+            let child = library
+                .add_person(
+                    Some(&format!("Child {i}")),
+                    Some("Synthetic"),
+                    Sex::Unknown,
+                    None,
+                )
+                .unwrap();
+            library
+                .database()
+                .insert_relationship(&Relationship::new(
+                    RelationshipType::ParentChild,
+                    root.id.clone(),
+                    child.id,
+                ))
+                .unwrap();
+        }
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.selected_person_id = Some(root.id.clone());
+        ui.refresh_selected_person();
+        ui.current_tab = Tab::FamilyTree;
+        ui.family_tree.open_chart();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        for _ in 0..24 {
+            frame(&ctx, &mut ui, size, vec![]);
+        }
+        ui.family_tree.direction = family_tree::Direction::Descendants;
+        for _ in 0..60 {
+            frame(&ctx, &mut ui, size, vec![]);
+        }
+        let key = format!("tree:{}", root.id);
+        let rect = ACTION_RECTS
+            .with(|r| r.borrow().get(&key).copied())
+            .expect("focal card must be visible");
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(rect.center()));
+        assert_eq!(ui.selected_person_id, Some(root.id));
+    }
+
     #[test]
     fn tree_card_selection_opens_the_correct_person_profile_without_mutation() {
         let app = Application::open_in_memory().unwrap();

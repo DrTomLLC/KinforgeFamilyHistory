@@ -24,6 +24,7 @@ pub(crate) struct Tree {
     export_path: String,
     export_status: String,
     last_focal: Option<PersonId>,
+    last_chart_scope: Option<(Direction, usize, bool, bool)>,
     biological_only: bool,
     spatial: spatial_tree::Spatial,
     show_spatial: bool,
@@ -47,6 +48,7 @@ impl Default for Tree {
             export_path: String::new(),
             export_status: String::new(),
             last_focal: None,
+            last_chart_scope: None,
             biological_only: false,
             spatial: spatial_tree::Spatial::default(),
             show_spatial: true,
@@ -195,14 +197,20 @@ fn graph_with_budget(
             }
         }
     }
-    if direction == Direction::Family || direction == Direction::Extended {
-        for r in relationships {
-            if seen.contains(&r.person1_id)
-                && seen.contains(&r.person2_id)
-                && used.insert(r.id.clone())
-            {
-                edges.push(r.clone());
-            }
+    // A depth or node budget controls which people are visible, not which
+    // recorded links between those people survive. This also preserves
+    // uneven-depth pedigree collapse at the boundary of the chart.
+    for r in relationships {
+        let eligible = match direction {
+            Direction::Family | Direction::Extended => true,
+            Direction::Ancestors | Direction::Descendants => parental(&r.rel_type),
+        };
+        if eligible
+            && seen.contains(&r.person1_id)
+            && seen.contains(&r.person2_id)
+            && used.insert(r.id.clone())
+        {
+            edges.push(r.clone());
         }
     }
     // Keep relatives adjacent to the previous generation where possible. Identity
@@ -759,6 +767,7 @@ impl Tree {
             if self.direction != Direction::Ancestors {
                 self.show_pedigree = false;
             } else {
+                self.last_chart_scope = None;
                 self.depth = self.depth.clamp(1, 5);
                 if let Some(id) =
                     pedigree::show(ui, focal, people, relationships, self.depth, self.zoom)
@@ -956,6 +965,7 @@ impl Tree {
             }
         };
         if self.show_spatial {
+            self.last_chart_scope = None;
             if center_chart {
                 self.spatial.reset();
             }
@@ -974,6 +984,14 @@ impl Tree {
             }
             return action;
         }
+        let scope = (
+            self.direction,
+            depth,
+            self.all_connected,
+            self.biological_only,
+        );
+        center_chart |= self.last_chart_scope != Some(scope);
+        self.last_chart_scope = Some(scope);
         let mut rows = chart_rows(&g, self.direction);
         let vitals = vital_labels(events);
         let available = ui.available_width();
@@ -1047,218 +1065,223 @@ impl Tree {
         if count == 1 {
             ui.small("No recorded relatives in this scope.");
         }
-        egui::ScrollArea::both()
+        let viewport = ui.available_size();
+        let w = (cols as f32 * step.x + 38.0).max(viewport.x);
+        let h = (rows.len() as f32 * step.y + 20.0).max(viewport.y);
+        let mut scroll = egui::ScrollArea::both()
             .id_salt(("family_chart", compact))
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let w = (cols as f32 * step.x + 38.0).max(ui.available_width());
-                let h = (rows.len() as f32 * step.y + 20.0).max(ui.available_height());
-                let (area, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
-                let painter = ui.painter_at(area);
-                painter.rect_filled(
-                    area,
-                    5.0,
-                    crate::desktop_style::tone(ui, [17, 27, 36], [237, 240, 240]),
+            .animated(false);
+        if center_chart {
+            if let Some((i, j, n)) = rows.iter().enumerate().find_map(|(i, (_, row))| {
+                row.iter()
+                    .position(|id| id == focal)
+                    .map(|j| (i, j, row.len()))
+            }) {
+                let center = egui::vec2(
+                    w / 2. + (j as f32 - (n as f32 - 1.) / 2.) * step.x,
+                    39. + i as f32 * step.y + card.y / 2.,
                 );
-                let mut rects = HashMap::new();
-                let mut row_index = HashMap::new();
-                for (i, (label, row)) in rows.iter().enumerate() {
-                    let top = area.top() + 10. + i as f32 * step.y;
-                    let band = egui::Rect::from_min_size(
-                        egui::pos2(area.left() + 6., top),
-                        egui::vec2(w - 12., step.y - 6.),
+                // Apply both axes before painting, independent of the previous
+                // scope's persisted offset or animation timing.
+                scroll = scroll.scroll_offset((center - viewport / 2.).max(egui::Vec2::ZERO));
+            }
+        }
+        scroll.show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+            let painter = ui.painter_at(area);
+            painter.rect_filled(
+                area,
+                5.0,
+                crate::desktop_style::tone(ui, [17, 27, 36], [237, 240, 240]),
+            );
+            let mut rects = HashMap::new();
+            let mut row_index = HashMap::new();
+            for (i, (label, row)) in rows.iter().enumerate() {
+                let top = area.top() + 10. + i as f32 * step.y;
+                let band = egui::Rect::from_min_size(
+                    egui::pos2(area.left() + 6., top),
+                    egui::vec2(w - 12., step.y - 6.),
+                );
+                if i % 2 == 0 {
+                    painter.rect_filled(
+                        band,
+                        7.0,
+                        crate::desktop_style::tone(ui, [24, 38, 48], [229, 233, 233]),
                     );
-                    if i % 2 == 0 {
-                        painter.rect_filled(
-                            band,
-                            7.0,
-                            crate::desktop_style::tone(ui, [24, 38, 48], [229, 233, 233]),
+                }
+                painter.text(
+                    band.left_top() + egui::vec2(21., 7.),
+                    egui::Align2::LEFT_TOP,
+                    label,
+                    egui::FontId::proportional(12.0),
+                    secondary,
+                );
+                let start = area.center().x - (row.len() as f32 * step.x - step.x + card.x) / 2.;
+                for (j, id) in row.iter().enumerate() {
+                    row_index.insert(id.clone(), i);
+                    rects.insert(
+                        id.clone(),
+                        egui::Rect::from_min_size(
+                            egui::pos2(start + j as f32 * step.x, top + 29.),
+                            card,
+                        ),
+                    );
+                }
+            }
+            if let Some(app) = app {
+                let visible: Vec<_> = rows
+                    .iter()
+                    .flat_map(|(_, row)| row)
+                    .filter(|id| ui.is_rect_visible(rects[*id]))
+                    .collect();
+                self.spatial.load_photos_for_ids(&visible, app, ui.ctx());
+            }
+            let painter = ui.painter_at(area);
+            for r in &g.edges {
+                if let (Some(a), Some(b)) = (rects.get(&r.person1_id), rects.get(&r.person2_id)) {
+                    if !ui.clip_rect().intersects(a.union(*b).expand(20.)) {
+                        continue;
+                    }
+                    let color = if highlight.contains(&r.id) {
+                        egui::Color32::from_rgb(175, 105, 18)
+                    } else {
+                        let [r, g, b, _] = relationship_color(&r.rel_type).to_array();
+                        egui::Color32::from_rgb(
+                            (r as f32 * 0.62) as u8,
+                            (g as f32 * 0.62) as u8,
+                            (b as f32 * 0.62) as u8,
+                        )
+                    };
+                    painter.add(egui::Shape::line(
+                        if compact
+                            && row_index[&r.person1_id].abs_diff(row_index[&r.person2_id]) > 1
+                        {
+                            let (start, end) = if a.center().y < b.center().y {
+                                (a.center_bottom(), b.center_top())
+                            } else {
+                                (b.center_bottom(), a.center_top())
+                            };
+                            let gutter = area.left() + 16.;
+                            vec![
+                                start,
+                                egui::pos2(start.x, start.y + 8.),
+                                egui::pos2(gutter, start.y + 8.),
+                                egui::pos2(gutter, end.y - 8.),
+                                egui::pos2(end.x, end.y - 8.),
+                                end,
+                            ]
+                        } else {
+                            connector_points(*a, *b)
+                        },
+                        egui::Stroke::new(
+                            if highlight.contains(&r.id) {
+                                2.8_f32
+                            } else {
+                                1.6_f32
+                            },
+                            color,
+                        ),
+                    ));
+                }
+            }
+            for (_, row) in &rows {
+                for id in row {
+                    let rect = rects[id];
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    let focused = id == focal;
+                    let response = super::tracked_control(
+                        ui.interact(
+                            rect,
+                            ui.id().with(("family-person", id.as_str())),
+                            egui::Sense::click(),
+                        ),
+                        &format!("tree:{}", id),
+                    );
+                    if response.clicked() {
+                        action = Some(Action::Focus(id.clone()));
+                    }
+                    if response.double_clicked() {
+                        action = Some(Action::Profile(id.clone()));
+                    }
+                    let accent = if focused {
+                        egui::Color32::from_rgb(16, 115, 123)
+                    } else {
+                        egui::Color32::from_rgb(165, 183, 188)
+                    };
+                    let fill = if focused {
+                        crate::desktop_style::tone(ui, [33, 65, 76], [219, 240, 238])
+                    } else if response.hovered() {
+                        crate::desktop_style::tone(ui, [41, 57, 69], [230, 244, 245])
+                    } else {
+                        crate::desktop_style::tone(ui, [30, 44, 55], [255, 255, 255])
+                    };
+                    painter.rect(
+                        rect,
+                        8.,
+                        fill,
+                        egui::Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    let clipped = painter.with_clip_rect(rect.shrink(5.));
+                    let z = self.zoom;
+                    let avatar = rect.left_top() + egui::vec2(39. * z, 45. * z);
+                    if let Some(texture) = self.spatial.photo_texture(id) {
+                        clipped.image(
+                            texture,
+                            egui::Rect::from_center_size(avatar, egui::vec2(62. * z, 62. * z)),
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                            egui::Color32::WHITE,
+                        );
+                    } else {
+                        clipped.circle_filled(
+                            avatar,
+                            25. * z,
+                            egui::Color32::from_rgb(48, 104, 113),
+                        );
+                        clipped.text(
+                            avatar,
+                            egui::Align2::CENTER_CENTER,
+                            initials(name(id)),
+                            egui::FontId::proportional(17. * z),
+                            egui::Color32::WHITE,
                         );
                     }
-                    painter.text(
-                        band.left_top() + egui::vec2(21., 7.),
-                        egui::Align2::LEFT_TOP,
-                        label,
-                        egui::FontId::proportional(12.0),
+                    let (label, detail) = &card_text[id];
+                    let origin = rect.left_top() + egui::vec2(78. * z, 12. * z);
+                    clipped.galley(origin, label.clone(), primary);
+                    clipped.galley(
+                        origin + egui::vec2(0., label.size().y + 6. * z),
+                        detail.clone(),
                         secondary,
                     );
-                    let start =
-                        area.center().x - (row.len() as f32 * step.x - step.x + card.x) / 2.;
-                    for (j, id) in row.iter().enumerate() {
-                        row_index.insert(id.clone(), i);
-                        rects.insert(
-                            id.clone(),
-                            egui::Rect::from_min_size(
-                                egui::pos2(start + j as f32 * step.x, top + 29.),
-                                card,
-                            ),
-                        );
-                    }
-                }
-                if center_chart {
-                    if focus_changed && compact {
-                        ui.scroll_to_rect(
-                            egui::Rect::from_min_size(area.min, egui::vec2(1., 1.)),
-                            Some(egui::Align::Min),
-                        );
-                    } else if let Some(rect) = rects.get(focal) {
-                        ui.scroll_to_rect(*rect, Some(egui::Align::Center));
-                    }
-                }
-                if let Some(app) = app {
-                    let visible: Vec<_> = rows
+                    let roles = g
+                        .edges
                         .iter()
-                        .flat_map(|(_, row)| row)
-                        .filter(|id| ui.is_rect_visible(rects[*id]))
-                        .collect();
-                    self.spatial.load_photos_for_ids(&visible, app, ui.ctx());
-                }
-                let painter = ui.painter_at(area);
-                for r in &g.edges {
-                    if let (Some(a), Some(b)) = (rects.get(&r.person1_id), rects.get(&r.person2_id))
-                    {
-                        if !ui.clip_rect().intersects(a.union(*b).expand(20.)) {
-                            continue;
-                        }
-                        let color = if highlight.contains(&r.id) {
-                            egui::Color32::from_rgb(175, 105, 18)
-                        } else {
-                            let [r, g, b, _] = relationship_color(&r.rel_type).to_array();
-                            egui::Color32::from_rgb(
-                                (r as f32 * 0.62) as u8,
-                                (g as f32 * 0.62) as u8,
-                                (b as f32 * 0.62) as u8,
+                        .filter(|r| &r.person1_id == id || &r.person2_id == id)
+                        .map(|r| {
+                            format!(
+                                "{}: {}",
+                                relation_label(r, id),
+                                name(if &r.person1_id == id {
+                                    &r.person2_id
+                                } else {
+                                    &r.person1_id
+                                })
                             )
-                        };
-                        painter.add(egui::Shape::line(
-                            if compact
-                                && row_index[&r.person1_id].abs_diff(row_index[&r.person2_id]) > 1
-                            {
-                                let (start, end) = if a.center().y < b.center().y {
-                                    (a.center_bottom(), b.center_top())
-                                } else {
-                                    (b.center_bottom(), a.center_top())
-                                };
-                                let gutter = area.left() + 16.;
-                                vec![
-                                    start,
-                                    egui::pos2(start.x, start.y + 8.),
-                                    egui::pos2(gutter, start.y + 8.),
-                                    egui::pos2(gutter, end.y - 8.),
-                                    egui::pos2(end.x, end.y - 8.),
-                                    end,
-                                ]
-                            } else {
-                                connector_points(*a, *b)
-                            },
-                            egui::Stroke::new(
-                                if highlight.contains(&r.id) {
-                                    2.8_f32
-                                } else {
-                                    1.6_f32
-                                },
-                                color,
-                            ),
-                        ));
-                    }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    response.on_hover_text(if roles.is_empty() {
+                        name(id).into()
+                    } else {
+                        roles
+                    });
                 }
-                for (_, row) in &rows {
-                    for id in row {
-                        let rect = rects[id];
-                        if !ui.is_rect_visible(rect) {
-                            continue;
-                        }
-                        let focused = id == focal;
-                        let response = super::tracked_control(
-                            ui.interact(
-                                rect,
-                                ui.id().with(("family-person", id.as_str())),
-                                egui::Sense::click(),
-                            ),
-                            &format!("tree:{}", id),
-                        );
-                        if response.clicked() {
-                            action = Some(Action::Focus(id.clone()));
-                        }
-                        if response.double_clicked() {
-                            action = Some(Action::Profile(id.clone()));
-                        }
-                        let accent = if focused {
-                            egui::Color32::from_rgb(16, 115, 123)
-                        } else {
-                            egui::Color32::from_rgb(165, 183, 188)
-                        };
-                        let fill = if focused {
-                            crate::desktop_style::tone(ui, [33, 65, 76], [219, 240, 238])
-                        } else if response.hovered() {
-                            crate::desktop_style::tone(ui, [41, 57, 69], [230, 244, 245])
-                        } else {
-                            crate::desktop_style::tone(ui, [30, 44, 55], [255, 255, 255])
-                        };
-                        painter.rect(
-                            rect,
-                            8.,
-                            fill,
-                            egui::Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, accent),
-                            egui::StrokeKind::Inside,
-                        );
-                        let clipped = painter.with_clip_rect(rect.shrink(5.));
-                        let z = self.zoom;
-                        let avatar = rect.left_top() + egui::vec2(39. * z, 45. * z);
-                        if let Some(texture) = self.spatial.photo_texture(id) {
-                            clipped.image(
-                                texture,
-                                egui::Rect::from_center_size(avatar, egui::vec2(62. * z, 62. * z)),
-                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                                egui::Color32::WHITE,
-                            );
-                        } else {
-                            clipped.circle_filled(
-                                avatar,
-                                25. * z,
-                                egui::Color32::from_rgb(48, 104, 113),
-                            );
-                            clipped.text(
-                                avatar,
-                                egui::Align2::CENTER_CENTER,
-                                initials(name(id)),
-                                egui::FontId::proportional(17. * z),
-                                egui::Color32::WHITE,
-                            );
-                        }
-                        let (label, detail) = &card_text[id];
-                        let origin = rect.left_top() + egui::vec2(78. * z, 12. * z);
-                        clipped.galley(origin, label.clone(), primary);
-                        clipped.galley(
-                            origin + egui::vec2(0., label.size().y + 6. * z),
-                            detail.clone(),
-                            secondary,
-                        );
-                        let roles = g
-                            .edges
-                            .iter()
-                            .filter(|r| &r.person1_id == id || &r.person2_id == id)
-                            .map(|r| {
-                                format!(
-                                    "{}: {}",
-                                    relation_label(r, id),
-                                    name(if &r.person1_id == id {
-                                        &r.person2_id
-                                    } else {
-                                        &r.person1_id
-                                    })
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        response.on_hover_text(if roles.is_empty() {
-                            name(id).into()
-                        } else {
-                            roles
-                        });
-                    }
-                }
-            });
+            }
+        });
         action
     }
 }
@@ -1678,6 +1701,59 @@ mod tests {
         assert_eq!(g.levels[1], vec![d.id.clone()]);
         assert_eq!(g.edges[0].rel_type, RelationshipType::AdoptiveParent);
         assert_eq!(relation_label(&g.edges[0], &b.id), "Adoptive parent");
+    }
+
+    #[test]
+    fn parental_links_at_depth_boundary_are_not_lost() {
+        let people: Vec<_> = (0..5).map(|_| Person::new(Sex::Unknown)).collect();
+        let (root, a, b, partner, hidden) =
+            (&people[0], &people[1], &people[2], &people[3], &people[4]);
+        let rs = vec![
+            rel(RelationshipType::ParentChild, a, root),
+            rel(RelationshipType::AdoptiveParent, b, root),
+            rel(RelationshipType::StepParent, b, a),
+            rel(RelationshipType::Spouse, a, b),
+            rel(RelationshipType::Spouse, root, partner),
+            rel(RelationshipType::ParentChild, hidden, b),
+        ];
+        let g = graph(&root.id, &rs, &people, Direction::Ancestors, 1);
+        assert_eq!(
+            g.levels.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        let actual: HashSet<_> = g.edges.iter().map(|r| r.id.clone()).collect();
+        let expected: HashSet<_> = rs[..3].iter().map(|r| r.id.clone()).collect();
+        assert_eq!(actual, expected);
+        let g = graph(&b.id, &rs, &people, Direction::Descendants, 1);
+        let actual: HashSet<_> = g.edges.iter().map(|r| r.id.clone()).collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn multiple_partners_and_parental_types_preserve_exact_family_edges() {
+        let people: Vec<_> = (0..8).map(|_| Person::new(Sex::Unknown)).collect();
+        let (root, first, second, child, adopted, step, foster, outsider) = (
+            &people[0], &people[1], &people[2], &people[3], &people[4], &people[5], &people[6],
+            &people[7],
+        );
+        let rs = vec![
+            rel(RelationshipType::Spouse, root, first),
+            rel(RelationshipType::Spouse, second, root),
+            rel(RelationshipType::ParentChild, root, child),
+            rel(RelationshipType::ParentChild, first, child),
+            rel(RelationshipType::AdoptiveParent, root, adopted),
+            rel(RelationshipType::StepParent, second, adopted),
+            rel(RelationshipType::ParentChild, second, step),
+            rel(RelationshipType::Foster, root, foster),
+        ];
+        let g = graph(&root.id, &rs, &people, Direction::Family, 4);
+        let visible: HashSet<_> = g.levels.iter().flatten().cloned().collect();
+        assert_eq!(visible.len(), 7);
+        assert!(!visible.contains(&outsider.id));
+        let actual: HashSet<_> = g.edges.iter().map(|r| r.id.clone()).collect();
+        let expected: HashSet<_> = rs.iter().map(|r| r.id.clone()).collect();
+        assert_eq!(actual, expected);
+        assert_eq!(g.edges.len(), rs.len());
     }
 
     #[test]
