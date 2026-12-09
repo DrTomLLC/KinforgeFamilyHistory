@@ -298,24 +298,45 @@ impl Database {
             .collect()
     }
 
-    /// Search people by name substring (case-insensitive, given or surname).
+    /// Search literal name terms within a single recorded name variant.
+    /// Scan only the name columns, then hydrate matching people. SQLite LOWER
+    /// is ASCII-only by default; use Rust's Unicode lowercase instead.
     pub fn search_people(&self, query: &str) -> KinforgeResult<Vec<Person>> {
-        let pattern = format!("%{}%", query.to_lowercase());
+        let search = RecordedNameSearch::new(query);
+        if search.is_empty() {
+            return self.list_people();
+        }
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT DISTINCT p.id FROM people p
+                "SELECT p.id, n.prefix, n.given, n.surname, n.suffix FROM people p
                  JOIN person_names n ON n.person_id = p.id
-                 WHERE LOWER(n.given) LIKE ?1 OR LOWER(n.surname) LIKE ?1
-                 ORDER BY p.rowid",
+                 ORDER BY p.rowid, n.sort_order",
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
 
-        let ids: Vec<String> = stmt
-            .query_map(params![pattern], |row| row.get(0))
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    [
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ],
+                ))
+            })
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let (id, parts) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if ids.last() != Some(&id)
+                && search.matches_parts(parts.each_ref().map(Option::as_deref))
+            {
+                ids.push(id);
+            }
+        }
 
         ids.iter()
             .map(|id| {
@@ -2249,6 +2270,41 @@ mod tests {
 
         let results = db.search_people("Anderson").unwrap();
         assert_eq!(results.len(), 1);
+    }
+
+    #[test]
+    fn search_literal_unicode_full_names_and_recorded_variants() {
+        let db = make_db();
+        let mut person = make_person("\u{00c9}lodie", "\u{00d6}berg", Sex::Female);
+        person.names.push(PersonName {
+            given: Some("Ada".into()),
+            surname: Some("O'Neil".into()),
+            name_type: NameType::AlsoKnownAs,
+            prefix: Some("Dr".into()),
+            suffix: Some("Jr".into()),
+        });
+        person.names.push(person.names[0].clone());
+        db.insert_person(&person).unwrap();
+        let literal = make_person("A_100%", "Jones", Sex::Unknown);
+        db.insert_person(&literal).unwrap();
+        let unnamed = Person::new(Sex::Unknown);
+        db.insert_person(&unnamed).unwrap();
+
+        for text in [
+            "\u{00e9}LODIE \u{00f6}BERG",
+            "\u{00d6}BERG \u{00c9}LODIE",
+            "Dr Ada O'Neil Jr",
+        ] {
+            let hits = db.search_people(text).unwrap();
+            assert_eq!(hits.len(), 1, "{text}");
+            assert_eq!(hits[0].id, person.id);
+        }
+        assert!(db.search_people("Elodie").unwrap().is_empty());
+        assert!(db.search_people("Ada \u{00d6}berg").unwrap().is_empty());
+        assert_eq!(db.search_people("%").unwrap()[0].id, literal.id);
+        assert_eq!(db.search_people("_").unwrap()[0].id, literal.id);
+        assert_eq!(db.search_people("  ").unwrap().len(), 3);
+        assert_eq!(db.get_person(&person.id).unwrap(), person);
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub use ids::{
     CitationId, EventId, MediaId, MediaLinkId, PersonId, PlaceId, RelationshipId, SourceId, TaskId,
 };
 pub use media::{Media, MediaEntityType, MediaLink, MediaType};
-pub use person::{NameType, Person, PersonName, Sex};
+pub use person::{NameType, Person, PersonName, RecordedNameSearch, Sex};
 pub use place::Place;
 pub use relationship::{Relationship, RelationshipType};
 pub use source::Source;

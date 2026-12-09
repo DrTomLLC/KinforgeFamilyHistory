@@ -46,38 +46,43 @@ impl PersonQuery {
             db.list_people()?
         };
 
-        Ok(candidates.into_iter().filter(|p| self.matches(p)).collect())
-    }
-
-    fn matches(&self, person: &Person) -> bool {
-        if let Some(ref s) = self.sex {
-            if &person.sex != s {
-                return false;
-            }
-        }
-        if let Some(ref f) = self.surname_contains {
-            let found = person.names.iter().any(|n| {
-                n.surname
-                    .as_deref()
-                    .map(|s| s.to_lowercase().contains(f.as_str()))
-                    .unwrap_or(false)
-            });
-            if !found {
-                return false;
-            }
-        }
-        if let Some(ref f) = self.given_contains {
-            let found = person.names.iter().any(|n| {
-                n.given
-                    .as_deref()
-                    .map(|s| s.to_lowercase().contains(f.as_str()))
-                    .unwrap_or(false)
-            });
-            if !found {
-                return false;
-            }
-        }
-        true
+        let search = RecordedNameSearch::new(self.name_contains.as_deref().unwrap_or(""));
+        let given = self
+            .given_contains
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        let surname = self
+            .surname_contains
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        Ok(candidates
+            .into_iter()
+            .filter(|person| {
+                if self.sex.as_ref().is_some_and(|sex| sex != &person.sex) {
+                    return false;
+                }
+                if search.is_empty() && given.is_empty() && surname.is_empty() {
+                    return true;
+                }
+                person.names.iter().any(|name| {
+                    search.matches(name)
+                        && (given.is_empty()
+                            || name
+                                .given
+                                .as_ref()
+                                .is_some_and(|part| part.to_lowercase().contains(&given)))
+                        && (surname.is_empty()
+                            || name
+                                .surname
+                                .as_ref()
+                                .is_some_and(|part| part.to_lowercase().contains(&surname)))
+                })
+            })
+            .collect())
     }
 }
 
@@ -271,6 +276,48 @@ mod tests {
             .run(&db)
             .unwrap();
         assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn combined_name_filters_require_one_recorded_variant() {
+        let db = Database::open_in_memory().unwrap();
+        let mut p = Person::new(Sex::Female);
+        p.names.push(PersonName {
+            given: Some("Ada".into()),
+            surname: Some("West".into()),
+            name_type: NameType::Birth,
+            prefix: None,
+            suffix: None,
+        });
+        p.names.push(PersonName {
+            given: Some("Eve".into()),
+            surname: Some("North".into()),
+            name_type: NameType::AlsoKnownAs,
+            prefix: None,
+            suffix: None,
+        });
+        db.insert_person(&p).unwrap();
+        assert!(PersonQuery::new()
+            .given_contains("Ada")
+            .surname_contains("North")
+            .run(&db)
+            .unwrap()
+            .is_empty());
+        assert!(PersonQuery::new()
+            .name_contains("Ada")
+            .surname_contains("North")
+            .run(&db)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            PersonQuery::new()
+                .name_contains("North Eve")
+                .given_contains("EVE")
+                .surname_contains("north")
+                .run(&db)
+                .unwrap(),
+            vec![p]
+        );
     }
 
     #[test]

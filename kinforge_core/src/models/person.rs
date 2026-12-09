@@ -41,6 +41,49 @@ pub struct PersonName {
     pub suffix: Option<String>,
 }
 
+/// Literal, Unicode-lowercased name terms. Every term must occur in one
+/// recorded name variant; matching is not an identity determination.
+/// This deliberately does not transliterate, remove diacritics or perform
+/// Unicode normalization, and preserves punctuation as literal text.
+#[derive(Debug, Clone, Default)]
+pub struct RecordedNameSearch {
+    terms: Vec<String>,
+}
+
+impl RecordedNameSearch {
+    pub fn new(query: &str) -> Self {
+        Self {
+            terms: query.split_whitespace().map(str::to_lowercase).collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+    }
+
+    pub fn matches_parts(&self, parts: [Option<&str>; 4]) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let full = parts
+            .into_iter()
+            .flatten()
+            .map(str::to_lowercase)
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.terms.iter().all(|term| full.contains(term))
+    }
+
+    pub fn matches(&self, name: &PersonName) -> bool {
+        self.matches_parts([
+            name.prefix.as_deref(),
+            name.given.as_deref(),
+            name.surname.as_deref(),
+            name.suffix.as_deref(),
+        ])
+    }
+}
+
 impl PersonName {
     pub fn full_name(&self) -> String {
         let mut parts = Vec::new();

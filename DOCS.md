@@ -850,3 +850,7 @@ The native family scene now renders camera-facing, chamfered, extruded portrait 
 
 ### Desktop appearance (2026-12-08)
 Settings > Appearance offers Dark and Light. The desktop preference is saved independently of the genealogy library and backup configuration, with a synchronized temporary file and replacement; invalid or unavailable preferences are reported, and the default is Dark. Custom navigation, profile, research summary tiles, person rows and evidence/backup warning colors adapt to the theme. Spatial, map and archival visualization canvases retain their specialist palettes.
+
+
+### Literal recorded-name searching (2026-12-08)
+The desktop people list, storage search and CLI PersonQuery share the RecordedNameSearch matcher. Whitespace separates literal substring terms; terms may occur in any order but must all occur within one recorded name variant. Prefixes and suffixes are included. Given/surname constraints must match that same variant. Unicode lowercase is used instead of SQLite ASCII LOWER; punctuation is literal, not a SQL wildcard. No transliteration, diacritic removal, Unicode canonical normalization, fuzzy identity assertion or automatic merging. Empty or whitespace-only searches include unnamed people. Storage scans name columns and hydrates matching people; the desktop list borrows matching rows and applies selection after rendering. Large-library search latency remains to be benchmarked.

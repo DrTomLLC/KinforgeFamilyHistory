@@ -1930,25 +1930,12 @@ impl KinforgeApp {
                 }
                 ui.separator();
 
-                let search_lower = self.people_search.to_lowercase();
+                let search = kinforge_core::models::RecordedNameSearch::new(&self.people_search);
                 let total = self.people.len();
-                let filtered: Vec<Person> = self
+                let filtered: Vec<&Person> = self
                     .people
                     .iter()
-                    .filter(|p| {
-                        search_lower.is_empty()
-                            || p.display_name().to_lowercase().contains(&search_lower)
-                            || p.names.iter().any(|n| {
-                                format!(
-                                    "{} {}",
-                                    n.given.as_deref().unwrap_or(""),
-                                    n.surname.as_deref().unwrap_or("")
-                                )
-                                .to_lowercase()
-                                .contains(&search_lower)
-                            })
-                    })
-                    .cloned()
+                    .filter(|p| search.is_empty() || p.names.iter().any(|n| search.matches(n)))
                     .collect();
 
                 ui.label(
@@ -1958,6 +1945,7 @@ impl KinforgeApp {
                 );
                 ui.add_space(2.0);
 
+                let mut chosen = None;
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1980,17 +1968,20 @@ impl KinforgeApp {
                                     .insert(format!("person:{}", person.id), resp.rect)
                             });
                             if resp.clicked() {
-                                self.confirm_delete_person = None;
-                                self.selected_person_id = Some(person.id.clone());
-                                self.profile_jump = Some("overview");
-                                self.refresh_selected_person();
-                                self.status_msg = format!("Selected: {}", name);
+                                chosen = Some((person.id.clone(), name));
                             }
                             // sex dot
                             let dot = egui::pos2(resp.rect.right() - 10.0, resp.rect.center().y);
                             ui.painter().circle_filled(dot, 4.0, sex_col);
                         }
                     });
+                if let Some((id, name)) = chosen {
+                    self.confirm_delete_person = None;
+                    self.selected_person_id = Some(id);
+                    self.profile_jump = Some("overview");
+                    self.refresh_selected_person();
+                    self.status_msg = format!("Selected: {}", name);
+                }
             });
 
         egui::CentralPanel::default().show_inside(root, |ui| {
