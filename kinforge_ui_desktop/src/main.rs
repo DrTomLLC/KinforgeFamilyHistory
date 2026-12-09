@@ -1948,8 +1948,8 @@ impl KinforgeApp {
                 let mut chosen = None;
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for person in &filtered {
+                    .show_rows(ui, 28.0, filtered.len(), |ui, visible| {
+                        for person in &filtered[visible] {
                             let name = person.display_name();
                             let selected = self.selected_person_id.as_ref() == Some(&person.id);
                             let sex_col = sex_color(&person.sex);
@@ -1960,8 +1960,9 @@ impl KinforgeApp {
                             });
                             let resp = ui.add_sized(
                                 [ui.available_width(), 28.0],
-                                egui::Button::selectable(selected, label),
+                                egui::Button::selectable(selected, label).truncate(),
                             );
+                            let resp = resp.on_hover_text(&name);
                             #[cfg(test)]
                             ACTION_RECTS.with(|r| {
                                 r.borrow_mut()
@@ -4898,6 +4899,54 @@ mod full_window_acceptance {
         ui.proof_workspace.open();
         frame(&ctx, &mut ui, size, vec![key(egui::Key::PageDown)]);
         assert_eq!(ui.current_tab, Tab::People);
+    }
+
+    #[test]
+    fn large_people_list_renders_only_visible_rows_and_searches_entire_library() {
+        let mut app = KinforgeApp::new();
+        app.app = Some(Application::open_in_memory().unwrap());
+        app.current_tab = Tab::People;
+        app.people = (0..10_000)
+            .map(|i| {
+                let mut person = Person::new(Sex::Unknown);
+                person.names.push(PersonName {
+                    given: Some(format!("Given{i:05}")),
+                    surname: Some("Synthetic long surname for viewport testing".into()),
+                    name_type: NameType::Birth,
+                    prefix: None,
+                    suffix: None,
+                });
+                person
+            })
+            .collect();
+        let last = app.people.last().unwrap().id.clone();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, vec![]);
+        }
+        let rendered = ACTION_RECTS.with(|r| {
+            r.borrow()
+                .keys()
+                .filter(|k| k.starts_with("person:"))
+                .count()
+        });
+        assert!(rendered > 0 && rendered < 50, "rendered {rendered} rows");
+        assert!(!ACTION_RECTS.with(|r| r.borrow().contains_key(&format!("person:{last}"))));
+        app.people_search = "Given09999".into();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, vec![]);
+        }
+        assert!(ACTION_RECTS.with(|r| r.borrow().contains_key(&format!("person:{last}"))));
+        assert_eq!(
+            ACTION_RECTS.with(|r| r
+                .borrow()
+                .keys()
+                .filter(|k| k.starts_with("person:"))
+                .count()),
+            1
+        );
     }
 
     #[test]

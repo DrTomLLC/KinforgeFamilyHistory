@@ -277,25 +277,56 @@ impl Database {
         Ok(names)
     }
 
+    /// Hydrate the ordered library in one query, preserving unnamed people and
+    /// every name variant. Avoid the previous two additional queries per person.
     pub fn list_people(&self) -> KinforgeResult<Vec<Person>> {
+        let storage = |e: rusqlite::Error| KinforgeError::Storage(e.to_string());
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM people ORDER BY rowid")
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        let ids: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        ids.iter()
-            .map(|id| {
-                let pid =
-                    PersonId::from_str(id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-                self.get_person(&pid)
-            })
-            .collect()
+            .prepare(
+                "SELECT p.id, p.sex, p.notes, n.name_type, n.given, n.surname, n.prefix, n.suffix
+             FROM people p LEFT JOIN person_names n ON n.person_id = p.id
+             ORDER BY p.rowid, n.sort_order, n.rowid",
+            )
+            .map_err(storage)?;
+        let mut rows = stmt.query([]).map_err(storage)?;
+        let mut people: Vec<Person> = Vec::new();
+        let mut previous = String::new();
+        while let Some(row) = rows.next().map_err(storage)? {
+            let id: String = row.get(0).map_err(storage)?;
+            if people.is_empty() || id != previous {
+                let person_id =
+                    PersonId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                let sex: String = row.get(1).map_err(storage)?;
+                people.push(Person {
+                    id: person_id,
+                    sex: sex
+                        .parse::<Sex>()
+                        .map_err(|e| KinforgeError::Storage(e.to_string()))?,
+                    notes: row.get(2).map_err(storage)?,
+                    names: Vec::new(),
+                });
+                previous = id;
+            }
+            let kind: Option<String> = row.get(3).map_err(storage)?;
+            if let Some(kind) = kind {
+                let name = PersonName {
+                    name_type: kind
+                        .parse::<NameType>()
+                        .map_err(|e| KinforgeError::Storage(e.to_string()))?,
+                    given: row.get(4).map_err(storage)?,
+                    surname: row.get(5).map_err(storage)?,
+                    prefix: row.get(6).map_err(storage)?,
+                    suffix: row.get(7).map_err(storage)?,
+                };
+                people
+                    .last_mut()
+                    .expect("person initialized for row")
+                    .names
+                    .push(name);
+            }
+        }
+        Ok(people)
     }
 
     /// Search literal name terms within a single recorded name variant.
@@ -2203,6 +2234,87 @@ mod tests {
             suffix: None,
         });
         p
+    }
+
+    #[test]
+    fn bulk_people_hydration_preserves_order_variants_notes_and_unnamed() {
+        let db = make_db();
+        let mut p = make_person("Ada", "West", Sex::Female);
+        p.notes = Some("Original notes".into());
+        let mut variant = p.names[0].clone();
+        variant.name_type = NameType::Married;
+        variant.surname = Some("North".into());
+        variant.prefix = Some("Dr".into());
+        p.names.push(variant);
+        let unnamed = Person::new(Sex::Unknown);
+        let q = make_person("John", "West", Sex::Male);
+        let expected = vec![p, unnamed, q];
+        for person in &expected {
+            db.insert_person(person).unwrap();
+        }
+        assert_eq!(db.list_people().unwrap(), expected);
+        for person in &expected {
+            assert_eq!(db.get_person(&person.id).unwrap(), *person);
+        }
+        let mut changed = expected[0].clone();
+        changed.names.reverse();
+        db.update_person(&changed).unwrap();
+        assert_eq!(db.list_people().unwrap()[0], changed);
+        db.delete_person(&expected[1].id).unwrap();
+        assert_eq!(
+            db.list_people().unwrap(),
+            vec![changed, expected[2].clone()]
+        );
+    }
+
+    #[test]
+    #[ignore = "Synthetic 10000-person performance qualification; run explicitly"]
+    fn benchmark_people_hydration_and_literal_search() {
+        use std::time::Instant;
+        let db = make_db();
+        let expected: Vec<_> = (0..10_000)
+            .map(|i| {
+                let mut p = make_person(&format!("Given{i:05}"), "Common", Sex::Unknown);
+                let mut alias = p.names[0].clone();
+                alias.name_type = NameType::AlsoKnownAs;
+                alias.surname = Some(format!("Alias{i:05}"));
+                p.names.push(alias);
+                p
+            })
+            .collect();
+        db.atomic(|| {
+            for person in &expected {
+                db.insert_person(person)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Compare with the old path using the same ordered ids and get_person.
+        let mut stmt = db
+            .conn
+            .prepare("SELECT id FROM people ORDER BY rowid")
+            .unwrap();
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let start = Instant::now();
+        let old: Vec<_> = ids
+            .iter()
+            .map(|id| db.get_person(&PersonId::from_str(id).unwrap()).unwrap())
+            .collect();
+        let old_ms = start.elapsed().as_secs_f64() * 1000.;
+        let start = Instant::now();
+        let new = db.list_people().unwrap();
+        let new_ms = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(old, expected);
+        assert_eq!(new, expected);
+        let start = Instant::now();
+        let hits = db.search_people("Alias09999 Given09999").unwrap();
+        let search_ms = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(hits, vec![expected[9999].clone()]);
+        println!("10000 people, 20000 recorded names; old hydration {old_ms:.2} ms, joined hydration {new_ms:.2} ms, selective literal search {search_ms:.2} ms; exact result equality");
     }
 
     #[test]
