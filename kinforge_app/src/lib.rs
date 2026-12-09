@@ -2,7 +2,7 @@ mod person_merge;
 use kinforge_config::{BackupPolicy, Config};
 use kinforge_core::{models::*, validation, KinforgeError, KinforgeResult};
 use kinforge_plugin_api::{PluginEvent, PluginRegistry};
-use kinforge_storage::{repository::DatabaseStats, Database, FtsResult};
+use kinforge_storage::{repository::DatabaseStats, Database, FtsPage, FtsResult};
 pub use person_merge::{MergeResult, MergeReview, MergeSide};
 use std::path::Path;
 use std::sync::Mutex;
@@ -1407,6 +1407,15 @@ impl Application {
     /// Results are sorted by relevance (best match first).
     pub fn search_fulltext(&self, query: &str) -> KinforgeResult<Vec<FtsResult>> {
         self.db.search_fulltext(query)
+    }
+
+    pub fn search_fulltext_page(
+        &self,
+        query: &str,
+        limit: u32,
+        offset: u64,
+    ) -> KinforgeResult<FtsPage> {
+        self.db.search_fulltext_page(query, limit, offset)
     }
 
     // ── Relationship path finding ─────────────────────────────────────────────

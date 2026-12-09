@@ -73,6 +73,12 @@ pub enum SearchCommands {
     Fulltext {
         /// Search query (FTS5 syntax: word, phrase "in quotes", prefix*, OR, NOT)
         query: String,
+        /// Number of matching text fragments in this page (1-1000)
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: u32,
+        /// Zero-based offset into relevance-ranked matching fragments
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
     },
     /// Search research tasks by description keyword, status, priority, or linked person
     Tasks {
@@ -434,25 +440,48 @@ pub fn handle(cmd: SearchCommands, app: &Application) -> Result<()> {
             }
         }
 
-        SearchCommands::Fulltext { query } => {
-            let results = app.search_fulltext(&query)?;
-            if results.is_empty() {
+        SearchCommands::Fulltext {
+            query,
+            limit,
+            offset,
+        } => {
+            let page = app.search_fulltext_page(&query, limit, offset)?;
+            if page.total == 0 {
                 println!("{} '{}'", "No results for".bright_black(), query.yellow());
                 return Ok(());
             }
+            if page.results.is_empty() {
+                println!(
+                    "Offset {} is past the {} matching text fragments.",
+                    offset, page.total
+                );
+                return Ok(());
+            }
+            let end = page.offset + page.results.len() as u64;
             println!(
                 "{}\n",
-                format!("  {} result(s) for '{}' ", results.len(), query)
-                    .bold()
-                    .bright_cyan()
-                    .on_black()
+                format!(
+                    "  Matching fragments {}-{} of {} for '{}' ",
+                    page.offset + 1,
+                    end,
+                    page.total,
+                    query
+                )
+                .bold()
+                .bright_cyan()
+                .on_black()
             );
-            for r in &results {
+            if end < page.total {
+                println!(
+                    "Next page: --offset {end} --limit {limit} (results may change after edits)"
+                );
+            }
+            for r in &page.results {
                 let entity_label = resolve_entity_label(app, &r.entity_type, &r.entity_id);
                 println!(
                     "  {} {} {}",
                     r.entity_type.cyan(),
-                    r.entity_id[..8].bright_black(),
+                    r.entity_id.get(..8).unwrap_or(&r.entity_id).bright_black(),
                     entity_label.bold()
                 );
                 let snippet = truncate_notes(&r.snippet, 100);

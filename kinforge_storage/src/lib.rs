@@ -2,7 +2,7 @@ pub mod backup;
 mod migrations;
 pub mod repository;
 
-pub use repository::{Database, DatabaseStats, FtsResult};
+pub use repository::{Database, DatabaseStats, FtsPage, FtsResult};
 pub mod originals;
 
 pub mod recovery;

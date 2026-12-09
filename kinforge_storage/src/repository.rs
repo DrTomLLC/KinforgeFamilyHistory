@@ -20,6 +20,15 @@ pub struct FtsResult {
     pub snippet: String,
 }
 
+/// A relevance-ranked page of matching text fragments, not unique people.
+/// Total and results refer to the same transactional index snapshot.
+#[derive(Debug, Clone)]
+pub struct FtsPage {
+    pub total: u64,
+    pub offset: u64,
+    pub results: Vec<FtsResult>,
+}
+
 pub struct Database {
     conn: Connection,
 }
@@ -1552,6 +1561,53 @@ impl Database {
     /// change; invalidation, refresh and query share a transactional snapshot.
     /// Returns the first 100 relevance-ranked matching text fragments.
     pub fn search_fulltext(&self, query: &str) -> KinforgeResult<Vec<FtsResult>> {
+        self.with_fresh_fts(|| self.query_fulltext(query, 100, 0))
+    }
+
+    /// Retrieve any page without a total-result cap. Page size bounds memory,
+    /// not discovery. Separate requests may observe intervening edits.
+    pub fn search_fulltext_page(
+        &self,
+        query: &str,
+        limit: u32,
+        offset: u64,
+    ) -> KinforgeResult<FtsPage> {
+        if !(1..=1000).contains(&limit) {
+            return Err(KinforgeError::Validation(
+                "Full-text page size must be 1 through 1000".into(),
+            ));
+        }
+        let sql_offset = i64::try_from(offset).map_err(|_| {
+            KinforgeError::Validation("Full-text offset exceeds SQLite range".into())
+        })?;
+        self.with_fresh_fts(|| {
+            let total: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM fts_index WHERE fts_index MATCH ?1",
+                    params![query],
+                    |r| r.get(0),
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            let total = u64::try_from(total)
+                .map_err(|_| KinforgeError::Storage("Invalid negative full-text count".into()))?;
+            let results = if offset >= total {
+                Vec::new()
+            } else {
+                self.query_fulltext(query, limit, sql_offset)?
+            };
+            Ok(FtsPage {
+                total,
+                offset,
+                results,
+            })
+        })
+    }
+
+    fn with_fresh_fts<T>(
+        &self,
+        operation: impl FnOnce() -> KinforgeResult<T>,
+    ) -> KinforgeResult<T> {
         self.atomic(|| {
             let dirty: bool = self
                 .conn
@@ -1560,24 +1616,29 @@ impl Database {
             if dirty {
                 self.rebuild_fts_index_inner()?;
             }
-            self.query_fulltext(query)
+            operation()
         })
     }
 
-    fn query_fulltext(&self, query: &str) -> KinforgeResult<Vec<FtsResult>> {
+    fn query_fulltext(
+        &self,
+        query: &str,
+        limit: u32,
+        offset: i64,
+    ) -> KinforgeResult<Vec<FtsResult>> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT entity_type, entity_id, body
                  FROM fts_index
                  WHERE fts_index MATCH ?1
-                 ORDER BY rank
-                 LIMIT 100",
+                 ORDER BY rank, rowid
+                 LIMIT ?2 OFFSET ?3",
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
 
         let rows = stmt
-            .query_map(params![query], |row| {
+            .query_map(params![query, limit, offset], |row| {
                 Ok(FtsResult {
                     entity_type: row.get(0)?,
                     entity_id: row.get(1)?,
@@ -2485,6 +2546,58 @@ mod tests {
         db.delete_person(&person.id).unwrap();
         assert!(db.search_fulltext("West").unwrap().is_empty());
         assert!(db.search_fulltext("newtoken").unwrap().is_empty());
+    }
+
+    #[test]
+    fn fulltext_pages_cover_every_fragment_without_tie_duplicates() {
+        let db = make_db();
+        let mut expected = std::collections::HashSet::new();
+        db.atomic(|| {
+            for i in 0..257 {
+                let p = make_person("Common", &format!("Name{i:03}"), Sex::Unknown);
+                expected.insert(p.id.as_str());
+                db.insert_person(&p)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let first = db.search_fulltext_page("Common", 100, 0).unwrap();
+        assert_eq!(first.total, 257);
+        assert_eq!(first.results.len(), 100);
+        let old = db.search_fulltext("Common").unwrap();
+        assert_eq!(
+            old.iter().map(|r| &r.entity_id).collect::<Vec<_>>(),
+            first
+                .results
+                .iter()
+                .map(|r| &r.entity_id)
+                .collect::<Vec<_>>()
+        );
+        let changes = db.conn.total_changes();
+        let mut seen = std::collections::HashSet::new();
+        for offset in [0, 100, 200] {
+            let page = db.search_fulltext_page("Common", 100, offset).unwrap();
+            assert_eq!(page.total, 257);
+            assert_eq!(page.offset, offset);
+            for hit in page.results {
+                assert!(seen.insert(hit.entity_id));
+            }
+        }
+        assert_eq!(seen, expected);
+        assert_eq!(db.conn.total_changes(), changes);
+        let end = db.search_fulltext_page("Common", 100, 257).unwrap();
+        assert_eq!(end.total, 257);
+        assert!(end.results.is_empty());
+        assert_eq!(
+            db.search_fulltext_page("missingtoken", 100, 0)
+                .unwrap()
+                .total,
+            0
+        );
+        for limit in [0, 1001] {
+            assert!(db.search_fulltext_page("Common", limit, 0).is_err());
+        }
+        assert!(db.search_fulltext_page("Common", 100, u64::MAX).is_err());
     }
 
     #[test]
