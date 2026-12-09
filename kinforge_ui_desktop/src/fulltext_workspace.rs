@@ -13,6 +13,7 @@ pub(crate) struct Workspace {
 }
 pub(crate) enum Action {
     Person(PersonId),
+    Event(Event),
     Source(SourceId),
     Place(Place),
 }
@@ -54,6 +55,7 @@ impl Workspace {
             }
             _ => match Self::resolve(app, hit)? {
                 Action::Person(id) => Ok(app.get_person(&id)?.display_name()),
+                Action::Event(event) => Ok(event.event_type.to_string()),
                 Action::Source(id) => Ok(app.get_source(&id)?.title),
                 Action::Place(place) => Ok(place.name),
             },
@@ -73,7 +75,7 @@ impl Workspace {
                     .map_err(|e| KinforgeError::Validation(e.to_string()))?;
                 let event = app.get_event(&id)?;
                 app.get_person(&event.person_id)?;
-                Ok(Action::Person(event.person_id))
+                Ok(Action::Event(event))
             }
             "source" => {
                 let id = SourceId::from_str(&hit.entity_id)
@@ -174,7 +176,7 @@ impl Workspace {
                                     ));
                                     let label = match hit.entity_type.as_str() {
                                         "person" => "Open profile",
-                                        "event" => "Open event's person",
+                                        "event" => "Open event",
                                         "source" => "Open source",
                                         "place" => "Open place details",
                                         _ => "Open record",

@@ -52,6 +52,8 @@ const FOUNDATION_VIEWS: &[(&str, Tab)] = &[
     ("library-search", Tab::Research),
     ("settings", Tab::Settings),
     ("settings-large", Tab::Settings),
+    ("relationship-dialog", Tab::People),
+    ("event-editor", Tab::People),
 ];
 struct Capture {
     views: &'static [(&'static str, Tab)],
@@ -68,6 +70,34 @@ impl Capture {
     fn select(&mut self) {
         let (name, tab) = self.views[self.index];
         self.app.current_tab = tab;
+        self.app.show_add_relationship = name == "relationship-dialog";
+        self.app.edit_event = None;
+        if self.app.show_add_relationship {
+            let owner = self
+                .app
+                .selected_person_id
+                .clone()
+                .expect("Selected QA person");
+            let candidate = self
+                .app
+                .people
+                .iter()
+                .find(|p| p.id != owner)
+                .expect("Other QA person");
+            self.app.relationship_owner = Some(owner);
+            self.app.rel_person2_id_str = candidate.id.as_str();
+            self.app.rel_type_str = "ParentChild".into();
+            self.app.rel_reverse = true;
+        }
+        if name == "event-editor" {
+            let event = self
+                .app
+                .person_events
+                .first()
+                .cloned()
+                .expect("Recorded QA event");
+            self.app.edit_event = Some(EventEdit::new(event));
+        }
         self.app.show_fulltext = name == "library-search";
         if self.app.show_fulltext {
             if let Some(app) = self.app.app.as_ref() {

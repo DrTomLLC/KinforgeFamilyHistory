@@ -546,7 +546,7 @@ fn chart_rows(g: &Graph, direction: Direction) -> Vec<(String, Vec<PersonId>)> {
     .collect()
 }
 /// Preserve date precision; don't choose between competing dates.
-fn vital_labels(events: &[Event]) -> HashMap<PersonId, String> {
+pub(super) fn vital_labels(events: &[Event]) -> HashMap<PersonId, String> {
     let mut dates: HashMap<PersonId, (Vec<String>, Vec<String>)> = HashMap::new();
     for event in events {
         let Some(date) = event.date.as_ref() else {

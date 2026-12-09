@@ -1717,16 +1717,33 @@ impl KinforgeApp {
                         self.refresh_selected_person();
                         self.current_tab = Tab::People;
                     }
-                    Some(fulltext_workspace::Action::Source(id)) => {
+                    Some(fulltext_workspace::Action::Event(event)) if self.edit_event.is_none() => {
+                        self.people_search.clear();
+                        self.selected_person_id = Some(event.person_id.clone());
+                        self.confirm_delete_person = None;
+                        self.refresh_selected_person();
+                        self.edit_event = Some(EventEdit::new(event));
+                        self.current_tab = Tab::People;
+                    }
+                    Some(fulltext_workspace::Action::Event(_)) => {
+                        self.fulltext.error = Some("Finish or cancel the open event editor before opening another event.".into());
+                    }
+                    Some(fulltext_workspace::Action::Source(id)) if self.source_edit.is_none() => {
                         self.sources_search.clear();
                         self.selected_source = Some(id);
                         self.current_tab = Tab::Sources;
+                    }
+                    Some(fulltext_workspace::Action::Source(_)) => {
+                        self.fulltext.error = Some("Finish or cancel the open source editor before opening another source.".into());
                     }
                     Some(fulltext_workspace::Action::Place(place)) if self.place_edit.is_none() => {
                         self.place_edit = Some(PlaceEdit::new(Some(place)));
                         self.current_tab = Tab::Places;
                     }
-                    _ => {}
+                    Some(fulltext_workspace::Action::Place(_)) => {
+                        self.fulltext.error = Some("Finish or cancel the open place editor before opening another place.".into());
+                    }
+                    None => {}
                 }
                 return;
             }
@@ -2563,7 +2580,7 @@ impl KinforgeApp {
                                     .find(|p| p.id.as_str() == self.rel_person2_id_str)
                                     .map(|p| p.display_name())
                                     .unwrap_or_else(|| "Select person".into());
-                                egui::ComboBox::from_id_salt("relationship_person")
+                                let picker = egui::ComboBox::from_id_salt("relationship_person")
                                     .selected_text(label)
                                     .show_ui(ui, |ui| {
                                         ui.add(
@@ -2599,17 +2616,56 @@ impl KinforgeApp {
                                                         p.display_name(),
                                                         &full_id[..8]
                                                     );
-                                                    ui.selectable_value(
-                                                        &mut self.rel_person2_id_str,
-                                                        full_id.clone(),
-                                                        label,
+                                                    tracked_control(
+                                                        ui.selectable_value(
+                                                            &mut self.rel_person2_id_str,
+                                                            full_id.clone(),
+                                                            label,
+                                                        ),
+                                                        &format!("relationship-person:{full_id}"),
                                                     )
                                                     .on_hover_text(full_id);
                                                 }
                                             },
                                         );
                                     });
+                                tracked_control(picker.response, "relationship-person-picker");
                                 ui.end_row();
+                                if let Some(candidate) = self
+                                    .people
+                                    .iter()
+                                    .find(|p| p.id.as_str() == self.rel_person2_id_str)
+                                {
+                                    ui.label("Selected record:");
+                                    let detail = self
+                                        .app
+                                        .as_ref()
+                                        .map(|app| app.list_events_for_person(&candidate.id));
+                                    match detail {
+                                        Some(Ok(events)) => {
+                                            let dates = family_tree::vital_labels(&events);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    dates
+                                                        .get(&candidate.id)
+                                                        .map(String::as_str)
+                                                        .unwrap_or("No recorded vital dates"),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                        Some(Err(e)) => {
+                                            ui.colored_label(
+                                                ui.visuals().error_fg_color,
+                                                format!("Cannot read vital dates: {e}"),
+                                            );
+                                        }
+                                        None => {
+                                            ui.label("Library not open");
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
                                 ui.label("Type:");
                                 egui::ComboBox::from_id_salt("relationship_kind")
                                     .selected_text(&self.rel_type_str)
@@ -2648,7 +2704,16 @@ impl KinforgeApp {
                                 .color(desktop_style::tone(ui, [160, 171, 184], [73, 91, 108])),
                         );
                         ui.add_space(4.0);
-                        if ui.button("Save").clicked() {
+                        let valid_selection = self
+                            .people
+                            .iter()
+                            .any(|p| p.id != pid && p.id.as_str() == self.rel_person2_id_str);
+                        if tracked_control(
+                            ui.add_enabled(valid_selection, egui::Button::new("Save relationship")),
+                            "save-new-relationship",
+                        )
+                        .clicked()
+                        {
                             let rt = match self.rel_type_str.trim().parse::<RelationshipType>() {
                                 Ok(value) => value,
                                 Err(error) => {
@@ -2660,7 +2725,7 @@ impl KinforgeApp {
                             match p2_result {
                                 Err(_) => {
                                     self.status_msg =
-                                        "Invalid person ID (must be a UUID).".to_string()
+                                        "Select a recorded person before saving.".to_string()
                                 }
                                 Ok(p2) => {
                                     let notes = opt_str(&self.rel_notes);
@@ -3860,9 +3925,11 @@ impl KinforgeApp {
                 ui.label("Theme");
                 let mut appearance=self.appearance;
                 for option in [Appearance::Dark,Appearance::Light] {
-                    ui.selectable_value(&mut appearance,option,option.name());
+                    tracked_control(ui.selectable_value(&mut appearance,option,option.name()),option.name());
                 }
-                if appearance!=self.appearance {
+                let reset=tracked_action(ui,"Reset theme").clicked();
+                if reset {appearance=Appearance::default();}
+                if reset || appearance!=self.appearance {
                     let saved=self.appearance_path.as_ref().map(|p| appearance.save(p)).transpose();
                     match saved {
                         Ok(_) => {
@@ -3882,7 +3949,9 @@ impl KinforgeApp {
                 for choice in [InterfaceScale::Compact,InterfaceScale::Standard,InterfaceScale::Large] {
                     tracked_control(ui.selectable_value(&mut scale,choice,format!("{} ({}%)",choice.name(),choice.percent())),choice.name());
                 }
-                if scale!=self.interface_scale {
+                let reset=tracked_action(ui,"Reset interface size").clicked();
+                if reset {scale=InterfaceScale::default();}
+                if reset || scale!=self.interface_scale {
                     let saved=self.appearance_path.as_ref().map(|p|scale.save(&p.with_file_name("desktop-scale"))).transpose();
                     match saved {
                         Ok(_)=>{
@@ -4945,6 +5014,147 @@ mod full_window_acceptance {
         assert_eq!(app.interface_scale, InterfaceScale::Standard);
         assert_eq!(
             InterfaceScale::load(&dir.join("desktop-scale")).unwrap(),
+            InterfaceScale::Standard
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn research_search_opens_exact_event_and_preserves_other_records() {
+        let mut app = KinforgeApp::new();
+        let library = Application::open_in_memory().unwrap();
+        let p = library
+            .add_person(Some("Synthetic"), Some("Eventowner"), Sex::Unknown, None)
+            .unwrap();
+        let first = library
+            .add_event(
+                p.id.clone(),
+                EventType::Birth,
+                None,
+                None,
+                Some("Distincteventfragment"),
+            )
+            .unwrap();
+        let second = library
+            .add_event(
+                p.id.clone(),
+                EventType::Death,
+                None,
+                None,
+                Some("Differentfragment"),
+            )
+            .unwrap();
+        app.app = Some(library);
+        app.refresh_people();
+        app.current_tab = Tab::Research;
+        app.show_fulltext = true;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        app.fulltext.query = "Distincteventfragment".into();
+        click(&ctx, &mut app, size, "Search library");
+        assert_eq!(app.fulltext.page.as_ref().unwrap().total, 1);
+        click(&ctx, &mut app, size, "search-hit:0");
+        assert_eq!(app.current_tab, Tab::People);
+        assert_eq!(app.selected_person_id, Some(p.id.clone()));
+        assert_eq!(app.edit_event.as_ref().unwrap().original.id, first.id);
+        assert_eq!(
+            app.app.as_ref().unwrap().get_event(&first.id).unwrap(),
+            first
+        );
+        assert_eq!(
+            app.app.as_ref().unwrap().get_event(&second.id).unwrap(),
+            second
+        );
+    }
+
+    #[test]
+    fn relationship_picker_filters_and_saves_selected_record_not_same_named_person() {
+        let mut app = KinforgeApp::new();
+        let library = Application::open_in_memory().unwrap();
+        let focal = library
+            .add_person(Some("Focal"), Some("Example"), Sex::Unknown, None)
+            .unwrap();
+        let a = library
+            .add_person(Some("Alex"), Some("Example"), Sex::Unknown, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Alex"), Some("Example"), Sex::Unknown, None)
+            .unwrap();
+        app.app = Some(library);
+        app.refresh_people();
+        app.selected_person_id = Some(focal.id.clone());
+        app.refresh_selected_person();
+        app.current_tab = Tab::People;
+        app.relationship_owner = Some(focal.id.clone());
+        app.show_add_relationship = true;
+        app.rel_type_str = "ParentChild".into();
+        app.rel_reverse = true;
+        app.relationship_search = "example alex".into();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut app, size, "relationship-person-picker");
+        let key = format!("relationship-person:{}", b.id.as_str());
+        assert!(ACTION_RECTS.with(|r| r
+            .borrow()
+            .contains_key(&format!("relationship-person:{}", a.id.as_str()))));
+        assert!(!ACTION_RECTS.with(|r| r
+            .borrow()
+            .contains_key(&format!("relationship-person:{}", focal.id.as_str()))));
+        click(&ctx, &mut app, size, &key);
+        assert_eq!(app.rel_person2_id_str, b.id.as_str());
+        click(&ctx, &mut app, size, "save-new-relationship");
+        assert!(!app.show_add_relationship);
+        let saved = app
+            .app
+            .as_ref()
+            .unwrap()
+            .list_relationships_for_person(&focal.id)
+            .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].person1_id, b.id);
+        assert_eq!(saved[0].person2_id, focal.id);
+    }
+
+    #[test]
+    fn settings_reset_repairs_invalid_preferences_and_failed_save_keeps_active_values() {
+        let mut app = KinforgeApp::new();
+        app.app = Some(Application::open_in_memory().unwrap());
+        app.current_tab = Tab::Settings;
+        let dir =
+            std::env::temp_dir().join(format!("kinforge-settings-reset-ui-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let theme = dir.join("desktop-appearance");
+        let scale = dir.join("desktop-scale");
+        std::fs::write(&theme, "invalid").unwrap();
+        std::fs::write(&scale, "invalid").unwrap();
+        app.appearance_path = Some(theme.clone());
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut app, size, "Reset theme");
+        assert_eq!(Appearance::load(&theme).unwrap(), Appearance::Dark);
+        click(&ctx, &mut app, size, "Reset interface size");
+        assert_eq!(
+            InterfaceScale::load(&scale).unwrap(),
+            InterfaceScale::Standard
+        );
+        click(&ctx, &mut app, size, "Light");
+        assert_eq!(Appearance::load(&theme).unwrap(), Appearance::Light);
+        assert_eq!(app.appearance, Appearance::Light);
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        app.appearance_path = Some(blocked.join("desktop-appearance"));
+        click(&ctx, &mut app, size, "Reset theme");
+        assert_eq!(app.appearance, Appearance::Light);
+        assert!(app.appearance_status.contains("not changed"));
+        click(&ctx, &mut app, size, "Large");
+        assert_eq!(app.interface_scale, InterfaceScale::Standard);
+        assert!(app.scale_status.contains("not changed"));
+        assert_eq!(Appearance::load(&theme).unwrap(), Appearance::Light);
+        assert_eq!(
+            InterfaceScale::load(&scale).unwrap(),
             InterfaceScale::Standard
         );
         std::fs::remove_dir_all(dir).unwrap();
