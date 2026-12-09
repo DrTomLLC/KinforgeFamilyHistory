@@ -18,6 +18,8 @@ pub(crate) struct Tree {
     pub direction: Direction,
     pub depth: usize,
     all_connected: bool,
+    focus_history: Vec<PersonId>,
+    display_budget: usize,
     pub zoom: f32,
     export_path: String,
     export_status: String,
@@ -39,6 +41,8 @@ impl Default for Tree {
             direction: Direction::Family,
             depth: 4,
             all_connected: true,
+            focus_history: Vec::new(),
+            display_budget: MAX_NODES,
             zoom: 1.0,
             export_path: String::new(),
             export_status: String::new(),
@@ -75,12 +79,24 @@ fn parental(kind: &RelationshipType) -> bool {
     )
 }
 
+#[cfg(test)]
 fn graph(
     root: &PersonId,
     relationships: &[Relationship],
     people: &[Person],
     direction: Direction,
     depth: usize,
+) -> Graph {
+    graph_with_budget(root, relationships, people, direction, depth, MAX_NODES)
+}
+
+fn graph_with_budget(
+    root: &PersonId,
+    relationships: &[Relationship],
+    people: &[Person],
+    direction: Direction,
+    depth: usize,
+    budget: usize,
 ) -> Graph {
     let names: HashMap<_, _> = people
         .iter()
@@ -163,7 +179,7 @@ fn graph(
         });
         for (other, r) in neighbors {
             if !seen.contains(other) {
-                if seen.len() >= MAX_NODES {
+                if seen.len() >= budget.max(1) {
                     truncated = true;
                     continue;
                 }
@@ -343,8 +359,101 @@ fn shortest_path(
     None
 }
 
+/// A generation is a layout coordinate, not proof. A conflicting recorded
+/// path is detected instead of silently declaring all constraints consistent.
+fn relative_generations(g: &Graph) -> (HashMap<PersonId, i32>, usize) {
+    let Some(root) = g.levels.first().and_then(|r| r.first()) else {
+        return (HashMap::new(), 0);
+    };
+    let mut adjacency: HashMap<PersonId, Vec<(PersonId, i32)>> = HashMap::new();
+    for r in &g.edges {
+        let delta = if parental(&r.rel_type) {
+            1
+        } else if matches!(
+            r.rel_type,
+            RelationshipType::Spouse | RelationshipType::Sibling | RelationshipType::HalfSibling
+        ) {
+            0
+        } else {
+            continue;
+        };
+        adjacency
+            .entry(r.person1_id.clone())
+            .or_default()
+            .push((r.person2_id.clone(), delta));
+        adjacency
+            .entry(r.person2_id.clone())
+            .or_default()
+            .push((r.person1_id.clone(), -delta));
+    }
+    for links in adjacency.values_mut() {
+        links.sort_by_key(|(id, delta)| (id.as_str(), *delta));
+    }
+    let mut positions = HashMap::from([(root.clone(), 0)]);
+    let mut queue = VecDeque::from([root.clone()]);
+    while let Some(id) = queue.pop_front() {
+        let current = positions[&id];
+        for (other, delta) in adjacency.get(&id).into_iter().flatten() {
+            if !positions.contains_key(other) {
+                positions.insert(other.clone(), current + delta);
+                queue.push_back(other.clone());
+            }
+        }
+    }
+    let conflicts = g
+        .edges
+        .iter()
+        .filter(|r| {
+            let delta = if parental(&r.rel_type) {
+                1
+            } else if matches!(
+                r.rel_type,
+                RelationshipType::Spouse
+                    | RelationshipType::Sibling
+                    | RelationshipType::HalfSibling
+            ) {
+                0
+            } else {
+                return false;
+            };
+            match (positions.get(&r.person1_id), positions.get(&r.person2_id)) {
+                (Some(a), Some(b)) => *b - *a != delta,
+                _ => false,
+            }
+        })
+        .count();
+    (positions, conflicts)
+}
+
 /// Presentation rows preserve recorded identities and connections.
 fn chart_rows(g: &Graph, direction: Direction) -> Vec<(String, Vec<PersonId>)> {
+    if direction == Direction::Extended {
+        let (generation, _) = relative_generations(g);
+        let mut bands = std::collections::BTreeMap::<i32, Vec<PersonId>>::new();
+        let mut unknown = Vec::new();
+        for id in g.levels.iter().flatten() {
+            if let Some(level) = generation.get(id) {
+                bands.entry(*level).or_default().push(id.clone());
+            } else {
+                unknown.push(id.clone());
+            }
+        }
+        let mut rows: Vec<_> = bands
+            .into_iter()
+            .map(|(level, ids)| {
+                let label = match level.cmp(&0) {
+                    std::cmp::Ordering::Less => format!("{} generation(s) above focus", -level),
+                    std::cmp::Ordering::Equal => "Focal generation".to_owned(),
+                    std::cmp::Ordering::Greater => format!("{level} generation(s) below focus"),
+                };
+                (label, ids)
+            })
+            .collect();
+        if !unknown.is_empty() {
+            rows.push(("Other connected relationships".into(), unknown));
+        }
+        return rows;
+    }
     if direction != Direction::Family {
         let mut rows: Vec<_> = g
             .levels
@@ -470,6 +579,15 @@ fn vital_labels(events: &[Event]) -> HashMap<PersonId, String> {
         })
         .collect()
 }
+fn evidence_counts(claims: &[EvidenceClaim]) -> HashMap<PersonId, (usize, usize)> {
+    let mut counts = HashMap::new();
+    for claim in claims {
+        let entry = counts.entry(claim.person_id.clone()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += usize::from(claim.status == ClaimStatus::Unresolved);
+    }
+    counts
+}
 fn initials(name: &str) -> String {
     name.split_whitespace()
         .filter_map(|word| word.chars().next())
@@ -526,10 +644,30 @@ impl Tree {
                 .unwrap_or("Missing record")
         };
         let mut action = None;
-        let mut center_chart = self.last_focal.as_ref() != Some(focal);
+        let focus_changed = self.last_focal.as_ref() != Some(focal);
+        let mut center_chart = focus_changed;
+        if center_chart {
+            if let Some(previous) = self.last_focal.take() {
+                self.focus_history.push(previous);
+                if self.focus_history.len() > 128 {
+                    self.focus_history.remove(0);
+                }
+            }
+        }
         self.last_focal = Some(focal.clone());
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("Family of {}", name(focal)));
+            // The focal picker directly above already identifies the individual.
+            self.focus_history
+                .retain(|id| names.contains_key(id) && id != focal);
+            if ui
+                .add_enabled(!self.focus_history.is_empty(), egui::Button::new("Back"))
+                .clicked()
+            {
+                if let Some(id) = self.focus_history.pop() {
+                    self.last_focal = None;
+                    action = Some(Action::Focus(id));
+                }
+            }
             if crate::tracked_control(
                 ui.selectable_label(self.path_open, "Relationship path"),
                 "tree:path",
@@ -539,7 +677,7 @@ impl Tree {
                 self.path_open = !self.path_open;
             }
             if crate::tracked_control(
-                ui.selectable_label(self.export_open, "Print / export"),
+                ui.selectable_label(self.export_open, "Export"),
                 "tree:export",
             )
             .clicked()
@@ -557,11 +695,11 @@ impl Tree {
         });
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.direction, Direction::Family, "Immediate family");
-            ui.selectable_value(&mut self.direction, Direction::Extended, "Extended network");
+            ui.selectable_value(&mut self.direction, Direction::Extended, "Extended");
             ui.selectable_value(&mut self.direction, Direction::Ancestors, "Ancestors");
             ui.selectable_value(&mut self.direction, Direction::Descendants, "Descendants");
             if self.direction == Direction::Extended {
-                ui.checkbox(&mut self.all_connected, "All connected relatives");
+                ui.checkbox(&mut self.all_connected, "All connected");
             }
             if self.direction != Direction::Family
                 && !(self.direction == Direction::Extended && self.all_connected)
@@ -574,8 +712,14 @@ impl Tree {
                 ui.add(egui::Slider::new(&mut self.depth, 1..=32).text(label));
             }
             if !self.show_spatial {
-                ui.add(egui::Slider::new(&mut self.zoom, 0.6..=1.6).text("Zoom"));
-                if ui.button("Reset zoom").clicked() {
+                ui.add(
+                    egui::DragValue::new(&mut self.zoom)
+                        .range(0.6..=1.6)
+                        .speed(0.01)
+                        .fixed_decimals(2)
+                        .prefix("Zoom "),
+                );
+                if ui.button("1:1").on_hover_text("Reset zoom").clicked() {
                     self.zoom = 1.0;
                 }
             }
@@ -631,11 +775,11 @@ impl Tree {
             ui.label("Find the shortest chain of recorded links. This is not a genetic relatedness calculation.");
             ui.horizontal_wrapped(|ui|{
                 ui.add(egui::TextEdit::singleline(&mut self.path_search).hint_text("Search destination").desired_width(150.0));
-                let query=self.path_search.to_lowercase();
+                let query=RecordedNameSearch::new(&self.path_search);
                 let title=self.path_target.as_ref().map(&name).unwrap_or("Choose destination");
                 egui::ComboBox::from_id_salt("path_destination").selected_text(title).show_ui(ui,|ui|{
                     ui.selectable_value(&mut self.path_target,None,"None");
-                    for p in people.iter().filter(|p|p.display_name().to_lowercase().contains(&query)){
+                    for p in people.iter().filter(|p|query.is_empty() || p.names.iter().any(|n|query.matches(n))){
                         ui.selectable_value(&mut self.path_target,Some(p.id.clone()),p.display_name());
                     }
                 });
@@ -670,7 +814,8 @@ impl Tree {
             .map(|edge| edge.id.clone())
             .collect();
         if !self.show_spatial {
-            ui.small("Select a card to explore that person. Open profile to edit. Scroll to pan.");
+            ui.small("Click a card to focus; double-click to open profile.")
+                .on_hover_text("Scroll to pan the chart.");
         }
         if self.direction != Direction::Family {
             ui.checkbox(&mut self.biological_only, "Biological lineage only");
@@ -691,21 +836,46 @@ impl Tree {
         } else {
             self.depth
         };
-        let g = graph(focal, records, people, self.direction, depth);
+        let budget = if self.show_spatial {
+            self.display_budget
+        } else {
+            people.len()
+        };
+        let g = graph_with_budget(focal, records, people, self.direction, depth, budget);
         let visible = g.levels.iter().map(Vec::len).sum::<usize>();
+        if self.direction == Direction::Extended {
+            let (_, conflicts) = relative_generations(&g);
+            if conflicts > 0 {
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{conflicts} inconsistent generation constraints; layout follows one recorded path. Review relationship evidence."));
+            }
+        }
         ui.label(format!(
             "{visible} of {} library individuals | {} recorded links",
             people.len(),
             g.edges.len()
         ));
-        if visible < people.len() {
-            ui.small("Some people are outside this scope or unconnected. Extended network / All connected relatives explores the connected family.");
-        }
+
         if g.truncated {
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                "Chart capped at 300 individuals. Select a branch or reduce generations.",
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "Spatial detail budget: {budget} people. More relatives are available."
+                    ),
+                );
+                if ui.button("Show more").clicked() {
+                    self.display_budget = self
+                        .display_budget
+                        .saturating_add(MAX_NODES)
+                        .min(people.len());
+                    ui.ctx().request_repaint();
+                }
+                if ui.button("Show complete 2D chart").clicked() {
+                    self.show_spatial = false;
+                    self.show_pedigree = false;
+                    ui.ctx().request_repaint();
+                }
+            });
         }
         if self.export_open {
             let mut open = self.export_open;
@@ -773,6 +943,18 @@ impl Tree {
                 });
             self.legend_open = open;
         }
+        let claims = app.map(|a| a.list_claims()).transpose();
+        let evidence = match claims {
+            Ok(Some(claims)) => evidence_counts(&claims),
+            Ok(None) => HashMap::new(),
+            Err(error) => {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("Evidence unavailable: {error}"),
+                );
+                HashMap::new()
+            }
+        };
         if self.show_spatial {
             if center_chart {
                 self.spatial.reset();
@@ -782,6 +964,7 @@ impl Tree {
                 &g,
                 &names,
                 &vital_labels(events),
+                &evidence,
                 focal,
                 self.direction,
                 &highlight,
@@ -795,12 +978,12 @@ impl Tree {
         let vitals = vital_labels(events);
         let available = ui.available_width();
         let compact = self.direction == Direction::Family;
-        let desired = 244.0 * self.zoom;
-        let columns = ((available - 52.) / (desired.min(202. * self.zoom) + 14.))
+        let desired = 296.0 * self.zoom;
+        let columns = ((available - 52.) / (desired.min(260. * self.zoom) + 14.))
             .floor()
             .max(1.) as usize;
         let card_width = if compact {
-            desired.min(((available - 52.) / columns as f32 - 14.).max(172. * self.zoom))
+            desired.min(((available - 52.) / columns as f32 - 14.).max(230. * self.zoom))
         } else {
             desired
         };
@@ -824,17 +1007,46 @@ impl Tree {
                 })
                 .collect();
         }
-        let card = egui::vec2(card_width, 78. * self.zoom);
+        let z = self.zoom;
+        let primary = crate::desktop_style::tone(ui, [224, 237, 242], [23, 46, 57]);
+        let secondary = crate::desktop_style::tone(ui, [170, 196, 209], [71, 95, 104]);
+        let text_width = (card_width - 86. * z).max(40.);
+        let mut card_text = HashMap::new();
+        let mut card_height: f32 = 110. * z;
+        for id in rows.iter().flat_map(|(_, row)| row) {
+            let name_text = ui.painter().layout(
+                name(id).to_owned(),
+                egui::FontId::proportional(16. * z),
+                primary,
+                text_width,
+            );
+            let dates = vitals
+                .get(id)
+                .map(String::as_str)
+                .unwrap_or("Vital dates not recorded");
+            let counts = evidence.get(id).copied().unwrap_or_default();
+            let details = if counts.0 > 0 {
+                format!("{dates}\n{} claims / {} unresolved", counts.0, counts.1)
+            } else {
+                dates.to_owned()
+            };
+            let detail_text = ui.painter().layout(
+                details,
+                egui::FontId::proportional(12.5 * z),
+                secondary,
+                text_width,
+            );
+            card_height = card_height.max(name_text.size().y + detail_text.size().y + 32. * z);
+            card_text.insert(id.clone(), (name_text, detail_text));
+        }
+        let card = egui::vec2(card_width, card_height);
+
         let step = egui::vec2(card.x + 14., card.y + 42.);
         let cols = rows.iter().map(|(_, row)| row.len()).max().unwrap_or(1);
         let count: usize = rows.iter().map(|(_, row)| row.len()).sum();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("{count} individuals"));
-            ui.label(format!("{} recorded links", g.edges.len()));
-            if count == 1 {
-                ui.label("No recorded relatives in this view.");
-            }
-        });
+        if count == 1 {
+            ui.small("No recorded relatives in this scope.");
+        }
         egui::ScrollArea::both()
             .id_salt(("family_chart", compact))
             .auto_shrink([false, false])
@@ -843,7 +1055,11 @@ impl Tree {
                 let h = (rows.len() as f32 * step.y + 20.0).max(ui.available_height());
                 let (area, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
                 let painter = ui.painter_at(area);
-                painter.rect_filled(area, 5.0, egui::Color32::from_rgb(237, 240, 240));
+                painter.rect_filled(
+                    area,
+                    5.0,
+                    crate::desktop_style::tone(ui, [17, 27, 36], [237, 240, 240]),
+                );
                 let mut rects = HashMap::new();
                 let mut row_index = HashMap::new();
                 for (i, (label, row)) in rows.iter().enumerate() {
@@ -853,14 +1069,18 @@ impl Tree {
                         egui::vec2(w - 12., step.y - 6.),
                     );
                     if i % 2 == 0 {
-                        painter.rect_filled(band, 7.0, egui::Color32::from_rgb(229, 233, 233));
+                        painter.rect_filled(
+                            band,
+                            7.0,
+                            crate::desktop_style::tone(ui, [24, 38, 48], [229, 233, 233]),
+                        );
                     }
                     painter.text(
                         band.left_top() + egui::vec2(21., 7.),
                         egui::Align2::LEFT_TOP,
                         label,
                         egui::FontId::proportional(12.0),
-                        egui::Color32::from_rgb(64, 86, 96),
+                        secondary,
                     );
                     let start =
                         area.center().x - (row.len() as f32 * step.x - step.x + card.x) / 2.;
@@ -876,14 +1096,30 @@ impl Tree {
                     }
                 }
                 if center_chart {
-                    if let Some(rect) = rects.get(focal) {
+                    if focus_changed && compact {
+                        ui.scroll_to_rect(
+                            egui::Rect::from_min_size(area.min, egui::vec2(1., 1.)),
+                            Some(egui::Align::Min),
+                        );
+                    } else if let Some(rect) = rects.get(focal) {
                         ui.scroll_to_rect(*rect, Some(egui::Align::Center));
                     }
+                }
+                if let Some(app) = app {
+                    let visible: Vec<_> = rows
+                        .iter()
+                        .flat_map(|(_, row)| row)
+                        .filter(|id| ui.is_rect_visible(rects[*id]))
+                        .collect();
+                    self.spatial.load_photos_for_ids(&visible, app, ui.ctx());
                 }
                 let painter = ui.painter_at(area);
                 for r in &g.edges {
                     if let (Some(a), Some(b)) = (rects.get(&r.person1_id), rects.get(&r.person2_id))
                     {
+                        if !ui.clip_rect().intersects(a.union(*b).expand(20.)) {
+                            continue;
+                        }
                         let color = if highlight.contains(&r.id) {
                             egui::Color32::from_rgb(175, 105, 18)
                         } else {
@@ -929,6 +1165,9 @@ impl Tree {
                 for (_, row) in &rows {
                     for id in row {
                         let rect = rects[id];
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
                         let focused = id == focal;
                         let response = super::tracked_control(
                             ui.interact(
@@ -950,11 +1189,11 @@ impl Tree {
                             egui::Color32::from_rgb(165, 183, 188)
                         };
                         let fill = if focused {
-                            egui::Color32::from_rgb(219, 240, 238)
+                            crate::desktop_style::tone(ui, [33, 65, 76], [219, 240, 238])
                         } else if response.hovered() {
-                            egui::Color32::from_rgb(230, 244, 245)
+                            crate::desktop_style::tone(ui, [41, 57, 69], [230, 244, 245])
                         } else {
-                            egui::Color32::WHITE
+                            crate::desktop_style::tone(ui, [30, 44, 55], [255, 255, 255])
                         };
                         painter.rect(
                             rect,
@@ -965,44 +1204,35 @@ impl Tree {
                         );
                         let clipped = painter.with_clip_rect(rect.shrink(5.));
                         let z = self.zoom;
-                        let avatar = rect.left_center() + egui::vec2(28. * z, 0.);
-                        clipped.circle_filled(
-                            avatar,
-                            19. * z,
-                            egui::Color32::from_rgb(48, 104, 113),
-                        );
-                        clipped.text(
-                            avatar,
-                            egui::Align2::CENTER_CENTER,
-                            initials(name(id)),
-                            egui::FontId::proportional(15. * z),
-                            egui::Color32::WHITE,
-                        );
-                        let label = clipped.layout(
-                            name(id).to_owned(),
-                            egui::FontId::proportional(15.5 * z),
-                            egui::Color32::from_rgb(23, 46, 57),
-                            rect.width() - 67. * z,
-                        );
+                        let avatar = rect.left_top() + egui::vec2(39. * z, 45. * z);
+                        if let Some(texture) = self.spatial.photo_texture(id) {
+                            clipped.image(
+                                texture,
+                                egui::Rect::from_center_size(avatar, egui::vec2(62. * z, 62. * z)),
+                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                                egui::Color32::WHITE,
+                            );
+                        } else {
+                            clipped.circle_filled(
+                                avatar,
+                                25. * z,
+                                egui::Color32::from_rgb(48, 104, 113),
+                            );
+                            clipped.text(
+                                avatar,
+                                egui::Align2::CENTER_CENTER,
+                                initials(name(id)),
+                                egui::FontId::proportional(17. * z),
+                                egui::Color32::WHITE,
+                            );
+                        }
+                        let (label, detail) = &card_text[id];
+                        let origin = rect.left_top() + egui::vec2(78. * z, 12. * z);
+                        clipped.galley(origin, label.clone(), primary);
                         clipped.galley(
-                            rect.left_top() + egui::vec2(57. * z, 10. * z),
-                            label,
-                            egui::Color32::from_rgb(23, 46, 57),
-                        );
-                        let subtitle = vitals
-                            .get(id)
-                            .map(String::as_str)
-                            .unwrap_or("Vital dates not recorded");
-                        let date = clipped.layout(
-                            subtitle.to_owned(),
-                            egui::FontId::proportional(11.5 * z),
-                            egui::Color32::from_rgb(71, 95, 104),
-                            rect.width() - 67. * z,
-                        );
-                        clipped.galley(
-                            rect.left_top() + egui::vec2(57. * z, 45. * z),
-                            date,
-                            egui::Color32::from_rgb(71, 95, 104),
+                            origin + egui::vec2(0., label.size().y + 6. * z),
+                            detail.clone(),
+                            secondary,
                         );
                         let roles = g
                             .edges
@@ -1300,6 +1530,40 @@ mod presentation_tests {
     }
 
     #[test]
+    fn generation_rows_and_evidence_counts_preserve_uncertainty() {
+        let people: Vec<_> = (0..6).map(|_| Person::new(Sex::Unknown)).collect();
+        let id = |i: usize| people[i].id.clone();
+        let links = vec![
+            Relationship::new(RelationshipType::ParentChild, id(1), id(0)),
+            Relationship::new(RelationshipType::ParentChild, id(0), id(2)),
+            Relationship::new(RelationshipType::Spouse, id(0), id(3)),
+            Relationship::new(RelationshipType::Godparent, id(4), id(0)),
+        ];
+        let g = graph(&id(0), &links, &people, Direction::Extended, usize::MAX);
+        let (levels, conflicts) = relative_generations(&g);
+        assert_eq!(conflicts, 0);
+        assert_eq!(levels[&id(1)], -1);
+        assert_eq!(levels[&id(2)], 1);
+        assert_eq!(levels[&id(3)], 0);
+        assert!(!levels.contains_key(&id(4)));
+        let rows = chart_rows(&g, Direction::Extended);
+        assert_eq!(rows[0].1, vec![id(1)]);
+        assert_eq!(rows.last().unwrap().1, vec![id(4)]);
+        let mut conflict = links.clone();
+        conflict.push(Relationship::new(
+            RelationshipType::ParentChild,
+            id(2),
+            id(1),
+        ));
+        let g = graph(&id(0), &conflict, &people, Direction::Extended, usize::MAX);
+        assert!(relative_generations(&g).1 > 0);
+        let a = EvidenceClaim::new(id(0), SourceId::new());
+        let mut b = EvidenceClaim::new(id(0), SourceId::new());
+        b.status = ClaimStatus::Supported;
+        assert_eq!(evidence_counts(&[a, b])[&id(0)], (2, 1));
+    }
+
+    #[test]
     fn vital_labels_preserve_precision_and_flag_competing_recorded_dates() {
         let id = PersonId::new();
         let mut event = Event::new(EventType::Birth, id.clone());
@@ -1429,5 +1693,16 @@ mod tests {
         assert!(g.truncated);
         assert_eq!(g.levels.iter().map(Vec::len).sum::<usize>(), MAX_NODES);
         assert_eq!(g.edges.len(), MAX_NODES - 1);
+        let all = graph_with_budget(
+            &root.id,
+            &rs,
+            &people,
+            Direction::Descendants,
+            8,
+            people.len(),
+        );
+        assert!(!all.truncated);
+        assert_eq!(all.levels.iter().map(Vec::len).sum::<usize>(), 350);
+        assert_eq!(all.edges.len(), 349);
     }
 }

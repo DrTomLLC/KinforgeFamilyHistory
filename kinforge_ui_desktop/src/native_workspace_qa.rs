@@ -36,7 +36,17 @@ const VIEWS: &[(&str, Tab)] = &[
     ("exchange", Tab::ImportExport),
     ("settings", Tab::Settings),
 ];
+const TREE_VIEWS: &[(&str, Tab)] = &[
+    ("family", Tab::FamilyTree),
+    ("spatial", Tab::FamilyTree),
+    ("extended-chart", Tab::FamilyTree),
+    ("extended-spatial", Tab::FamilyTree),
+    ("ancestors-chart", Tab::FamilyTree),
+    ("descendants-chart", Tab::FamilyTree),
+    ("immersive-tree", Tab::FamilyTree),
+];
 struct Capture {
+    views: &'static [(&'static str, Tab)],
     app: KinforgeApp,
     output: PathBuf,
     index: usize,
@@ -48,7 +58,7 @@ struct Capture {
 }
 impl Capture {
     fn select(&mut self) {
-        let (name, tab) = VIEWS[self.index];
+        let (name, tab) = self.views[self.index];
         self.app.current_tab = tab;
         self.app.profile_jump = match name {
             "profile-timeline" => Some("timeline"),
@@ -80,11 +90,18 @@ impl Capture {
                     .qa_preview(app, name == "document-reading");
             }
         }
+        self.app.family_tree.direction = match name {
+            "extended-chart" | "extended-spatial" => family_tree::Direction::Extended,
+            "ancestors-chart" => family_tree::Direction::Ancestors,
+            "descendants-chart" => family_tree::Direction::Descendants,
+            _ => family_tree::Direction::Family,
+        };
         match name {
-            "family" => self.app.family_tree.open_chart(),
-            "spatial" | "immersive-tree" | "tree-path" | "tree-export" | "tree-camera" => {
-                self.app.family_tree.open_spatial()
+            "family" | "extended-chart" | "ancestors-chart" | "descendants-chart" => {
+                self.app.family_tree.open_chart()
             }
+            "spatial" | "extended-spatial" | "immersive-tree" | "tree-path" | "tree-export"
+            | "tree-camera" => self.app.family_tree.open_spatial(),
             "globe" | "immersive-globe" | "geo-controls" | "geo-evidence" => {
                 self.app.geography.open_globe()
             }
@@ -114,14 +131,17 @@ impl eframe::App for Capture {
         if self.start.elapsed() > Duration::from_secs(90) {
             std::fs::write(
                 self.output.join("result.txt"),
-                format!("FAIL timeout at {}\n{}", VIEWS[self.index].0, self.results),
+                format!(
+                    "FAIL timeout at {}\n{}",
+                    self.views[self.index].0, self.results
+                ),
             )
             .unwrap();
             self.finished = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if self.frames == 0 && VIEWS[self.index].0 == "original-detail" {
+        if self.frames == 0 && self.views[self.index].0 == "original-detail" {
             if let Some(app) = self.app.app.as_ref() {
                 self.app.media_library.qa_detail(app, &ctx);
             }
@@ -132,7 +152,8 @@ impl eframe::App for Capture {
         }
         self.app.render(root);
         self.frames += 1;
-        let ready = VIEWS[self.index].0 != "globe-flight" || self.app.geography.qa_flight_arrived();
+        let ready =
+            self.views[self.index].0 != "globe-flight" || self.app.geography.qa_flight_arrived();
         if ready && self.frames >= 8 && !self.pending {
             self.pending = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
@@ -149,7 +170,7 @@ impl eframe::App for Capture {
         if let Some(image) = captured {
             let [w, h] = image.size;
             let bytes: Vec<_> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
-            let name = VIEWS[self.index].0;
+            let name = self.views[self.index].0;
             image::save_buffer(
                 self.output.join(format!("{name}.png")),
                 &bytes,
@@ -160,12 +181,12 @@ impl eframe::App for Capture {
             .unwrap();
             self.results.push_str(&format!("CAPTURED {name} {w}x{h}\n"));
             self.index += 1;
-            if self.index == VIEWS.len() {
+            if self.index == self.views.len() {
                 std::fs::write(
                     self.output.join("result.txt"),
                     format!(
                         "PASS {} complete application views\n{}",
-                        VIEWS.len(),
+                        self.views.len(),
                         self.results
                     ),
                 )
@@ -205,6 +226,11 @@ pub(super) fn run() -> eframe::Result {
         .next()
         .map(|arg| Appearance::parse(&arg.to_string_lossy()).expect("Dark or Light"))
         .unwrap_or_default();
+    let views = match args.next().as_deref().and_then(|s| s.to_str()) {
+        None => VIEWS,
+        Some("tree") => TREE_VIEWS,
+        _ => panic!("Expected optional tree QA scope"),
+    };
     assert!(
         args.next().is_none()
             && width.is_finite()
@@ -269,6 +295,7 @@ pub(super) fn run() -> eframe::Result {
                 .data_mut(|d| d.insert_temp(egui::Id::new("kinforge-native-gl"), cc.gl.is_some()));
             assert!(cc.gl.is_some(), "native OpenGL required");
             let mut qa = Capture {
+                views,
                 app,
                 output,
                 index: 0,

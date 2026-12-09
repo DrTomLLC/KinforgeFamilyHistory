@@ -171,7 +171,9 @@ fn layout(g: &Graph, direction: Direction, layered: bool) -> HashMap<PersonId, P
                 "Parents" => (1.65, 0.0),
                 "Individual and recorded spouses" => (0.0, 0.0),
                 "Children" => (-1.65, 0.0),
-                _ => (0.0, -1.8),
+                "Siblings / shared recorded parents" => (0.0, -2.4),
+                "Other parents of children / partner's children" => (-1.65, -2.4),
+                _ => (0.0, 2.4),
             };
             let count = row.len();
             let middle = (count.saturating_sub(1)) as f32 * 0.5;
@@ -189,6 +191,47 @@ fn layout(g: &Graph, direction: Direction, layered: bool) -> HashMap<PersonId, P
                     },
                 );
             }
+        }
+        return points;
+    }
+    if direction == Direction::Extended {
+        let (generation, _) = relative_generations(g);
+        let mut bands = std::collections::BTreeMap::<i32, Vec<&PersonId>>::new();
+        let mut unknown = Vec::new();
+        for id in g.levels.iter().flatten() {
+            if let Some(level) = generation.get(id) {
+                bands.entry(*level).or_default().push(id);
+            } else {
+                unknown.push(id);
+            }
+        }
+        for (level, row) in bands {
+            // Pack wide bands onto multiple depth rows, without implying
+            // additional generations or placing people on identical points.
+            let columns = (row.len() as f32).sqrt().ceil().max(1.) as usize;
+            for (i, id) in row.iter().enumerate() {
+                let first = i / columns * columns;
+                let count = (row.len() - first).min(columns);
+                points.insert(
+                    (*id).clone(),
+                    Point {
+                        x: ((i % columns) as f32 - (count - 1) as f32 * 0.5) * 1.7,
+                        y: -(level as f32) * 2.0,
+                        z: (i / columns) as f32 * 1.7,
+                    },
+                );
+            }
+        }
+        let max_depth = points.values().map(|p| p.z).fold(0., f32::max) + 2.4;
+        for (i, id) in unknown.iter().enumerate() {
+            points.insert(
+                (*id).clone(),
+                Point {
+                    x: (i as f32 - (unknown.len() - 1) as f32 * 0.5) * 1.7,
+                    y: 0.,
+                    z: max_depth,
+                },
+            );
         }
         return points;
     }
@@ -313,7 +356,7 @@ impl Spatial {
     pub(super) fn invalidate_portraits(&mut self) {
         self.photos.clear();
     }
-    fn load_visible_photo(
+    pub(super) fn load_visible_photo(
         &mut self,
         g: &Graph,
         focal: &PersonId,
@@ -324,12 +367,31 @@ impl Spatial {
             .chain(g.levels.iter().flatten().filter(|id| *id != focal))
             .take(MAX_PHOTO_CACHE)
             .collect();
+        self.load_photos_for_ids(&wanted, app, ctx);
+    }
+    pub(super) fn load_photos_for_ids(
+        &mut self,
+        ids: &[&PersonId],
+        app: &kinforge_app::Application,
+        ctx: &egui::Context,
+    ) {
+        let wanted = &ids[..ids.len().min(MAX_PHOTO_CACHE)];
         self.photos.retain(|id, _| wanted.contains(&id));
-        if let Some(id) = wanted.into_iter().find(|id| !self.photos.contains_key(*id)) {
+        if let Some(id) = wanted
+            .iter()
+            .copied()
+            .find(|id| !self.photos.contains_key(*id))
+        {
             let photo = linked_photo(app, id, ctx);
             self.photos.insert(id.clone(), photo);
             ctx.request_repaint();
         }
+    }
+    pub(super) fn photo_texture(&self, id: &PersonId) -> Option<egui::TextureId> {
+        self.photos
+            .get(id)
+            .and_then(Option::as_ref)
+            .map(|photo| photo.texture.id())
     }
     fn pose(&self) -> CameraPose {
         CameraPose {
@@ -378,6 +440,7 @@ impl Spatial {
         g: &Graph,
         names: &HashMap<PersonId, String>,
         vitals: &HashMap<PersonId, String>,
+        evidence: &HashMap<PersonId, (usize, usize)>,
         focal: &PersonId,
         direction: Direction,
         highlight: &HashSet<RelationshipId>,
@@ -858,12 +921,15 @@ impl Spatial {
                 178.,
             );
             let role = direct_role(g, focal, id);
-            let detail_text = match (role, vitals.get(id).filter(|s| !s.is_empty())) {
+            let mut detail_text = match (role, vitals.get(id).filter(|s| !s.is_empty())) {
                 (Some((role, _)), Some(vitals)) => format!("{role}\n{vitals}"),
                 (Some((role, _)), None) => role.to_owned(),
                 (None, Some(vitals)) => vitals.clone(),
                 (None, None) => String::new(),
             };
+            if let Some((total, unresolved)) = evidence.get(id) {
+                detail_text.push_str(&format!("\n{total} claims / {unresolved} unresolved"));
+            }
             let detail = (!detail_text.is_empty()).then(|| {
                 painter.layout(
                     detail_text,
@@ -1145,6 +1211,35 @@ fn order_visible(g: &Graph, m: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generation_layout_keeps_immediate_groups_and_extended_people_distinct() {
+        let people: Vec<_> = (0..9).map(|_| Person::new(Sex::Unknown)).collect();
+        let id = |i: usize| people[i].id.clone();
+        let edge = |kind, a, b| Relationship::new(kind, id(a), id(b));
+        let links = vec![
+            edge(RelationshipType::ParentChild, 1, 0),
+            edge(RelationshipType::ParentChild, 1, 2),
+            edge(RelationshipType::Spouse, 0, 3),
+            edge(RelationshipType::ParentChild, 0, 4),
+            edge(RelationshipType::ParentChild, 5, 4),
+            edge(RelationshipType::ParentChild, 3, 6),
+            edge(RelationshipType::Godparent, 0, 7),
+        ];
+        for direction in [Direction::Family, Direction::Extended] {
+            let g = graph(&id(0), &links, &people, direction, usize::MAX);
+            let points = layout(&g, direction, true);
+            assert_eq!(points.len(), 8);
+            let distinct: HashSet<_> = points
+                .values()
+                .map(|p| (p.x.to_bits(), p.y.to_bits(), p.z.to_bits()))
+                .collect();
+            assert_eq!(distinct.len(), points.len());
+            assert!(points[&id(1)].y > points[&id(0)].y);
+            assert!(points[&id(4)].y < points[&id(0)].y);
+            assert_eq!(points[&id(2)].y, points[&id(0)].y);
+        }
+    }
+
     #[test]
     fn direct_card_roles_are_directional_and_do_not_infer_indirect_links() {
         let root = PersonId::new();
