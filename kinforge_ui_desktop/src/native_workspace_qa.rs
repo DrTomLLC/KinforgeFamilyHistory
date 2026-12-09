@@ -76,6 +76,18 @@ impl Capture {
         let (name, tab) = self.views[self.index];
         self.app.current_tab = tab;
         self.app.show_add_relationship = name == "relationship-dialog";
+        self.app.show_add_person = name == "relative-entry";
+        if self.app.show_add_person {
+            self.app.person_form = PersonForm {
+                relative_to: self.app.selected_person_id.clone(),
+                relative_kind: Some(RelativeKind::Child),
+                given: "Synthetic".into(),
+                surname: "Relative".into(),
+                sex: "Unknown".into(),
+                relationship_notes: "Reviewed documentary relationship. ".repeat(40),
+                ..Default::default()
+            };
+        }
         self.app.edit_event = None;
         self.app.edit_relationship = None;
         self.app.delete_relationship = None;
@@ -314,7 +326,10 @@ pub(super) fn run() -> eframe::Result {
         Some("foundation") => FOUNDATION_VIEWS,
         Some("relationships") => RELATIONSHIP_VIEWS,
         Some("exchange") => &[("exchange", Tab::ImportExport)],
-        _ => panic!("Expected optional tree, foundation, relationships or exchange QA scope"),
+        Some("relative") => &[("relative-entry", Tab::People)],
+        _ => panic!(
+            "Expected optional tree, foundation, relationships, exchange or relative QA scope"
+        ),
     };
     assert!(
         args.next().is_none()

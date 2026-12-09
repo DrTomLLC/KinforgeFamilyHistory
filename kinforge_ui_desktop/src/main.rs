@@ -253,10 +253,81 @@ fn parse_startup_args(args: impl IntoIterator<Item = String>) -> Result<Startup,
 
 #[derive(Default)]
 struct PersonForm {
+    relative_to: Option<PersonId>,
+    relative_kind: Option<RelativeKind>,
+    relationship_notes: String,
     given: String,
     surname: String,
     sex: String,
     notes: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelativeKind {
+    Parent,
+    Child,
+    Partner,
+    Sibling,
+    HalfSibling,
+    AdoptiveParent,
+    AdoptedChild,
+    StepParent,
+    StepChild,
+    FosterParent,
+    FosterChild,
+    Godparent,
+    Godchild,
+}
+impl RelativeKind {
+    const ALL: [Self; 13] = [
+        Self::Parent,
+        Self::Child,
+        Self::Partner,
+        Self::Sibling,
+        Self::HalfSibling,
+        Self::AdoptiveParent,
+        Self::AdoptedChild,
+        Self::StepParent,
+        Self::StepChild,
+        Self::FosterParent,
+        Self::FosterChild,
+        Self::Godparent,
+        Self::Godchild,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Parent => "Biological parent",
+            Self::Child => "Biological child",
+            Self::Partner => "Spouse / partner",
+            Self::Sibling => "Full sibling",
+            Self::HalfSibling => "Half sibling",
+            Self::AdoptiveParent => "Adoptive parent",
+            Self::AdoptedChild => "Adopted child",
+            Self::StepParent => "Step-parent",
+            Self::StepChild => "Stepchild",
+            Self::FosterParent => "Foster parent",
+            Self::FosterChild => "Foster child",
+            Self::Godparent => "Godparent",
+            Self::Godchild => "Godchild",
+        }
+    }
+    fn relationship(self) -> (RelationshipType, bool) {
+        match self {
+            Self::Parent => (RelationshipType::ParentChild, true),
+            Self::Child => (RelationshipType::ParentChild, false),
+            Self::Partner => (RelationshipType::Spouse, false),
+            Self::Sibling => (RelationshipType::Sibling, false),
+            Self::HalfSibling => (RelationshipType::HalfSibling, false),
+            Self::AdoptiveParent => (RelationshipType::AdoptiveParent, true),
+            Self::AdoptedChild => (RelationshipType::AdoptiveParent, false),
+            Self::StepParent => (RelationshipType::StepParent, true),
+            Self::StepChild => (RelationshipType::StepParent, false),
+            Self::FosterParent => (RelationshipType::Foster, true),
+            Self::FosterChild => (RelationshipType::Foster, false),
+            Self::Godparent => (RelationshipType::Godparent, true),
+            Self::Godchild => (RelationshipType::Godparent, false),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1953,6 +2024,24 @@ impl KinforgeApp {
         });
     }
 
+    fn begin_relative_entry(&mut self, anchor: PersonId) {
+        if self.show_add_person {
+            return;
+        }
+        self.person_form = PersonForm {
+            relative_to: Some(anchor.clone()),
+            sex: "Unknown".into(),
+            ..Default::default()
+        };
+        self.show_add_person = true;
+        self.selected_person_id = Some(anchor);
+        self.confirm_delete_person = None;
+        self.profile_jump = Some("overview");
+        self.refresh_selected_person();
+        self.current_tab = Tab::People;
+        self.immersive_workspace = false;
+    }
+
     fn tab_family_tree(&mut self, root: &mut egui::Ui) {
         let mut chosen = self
             .selected_person_id
@@ -2083,6 +2172,19 @@ impl KinforgeApp {
                             }
                         }
                     });
+                if tracked_control(
+                    ui.add_enabled(
+                        chosen.is_some() && !self.show_add_person,
+                        egui::Button::new("Add relative"),
+                    ),
+                    "tree:add-relative",
+                )
+                .clicked()
+                {
+                    if let Some(id) = chosen.clone() {
+                        self.begin_relative_entry(id);
+                    }
+                }
             });
             let Some(id) = chosen.clone() else {
                 ui.label("Add people and relationships to begin your family tree.");
@@ -2144,7 +2246,7 @@ impl KinforgeApp {
                     );
                 });
                 ui.add_space(4.0);
-                if tracked_action(ui, "➕  Add Person").clicked() {
+                if tracked_action(ui, "➕  Add Person").clicked() && !self.show_add_person {
                     self.show_add_person = true;
                     self.person_form = PersonForm::default();
                 }
@@ -2225,6 +2327,9 @@ impl KinforgeApp {
                     ui.label(egui::RichText::new(person.display_name()).size(31.0).strong());
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Family tree").clicked() { self.current_tab=Tab::FamilyTree; }
+                        if tracked_control(ui.add_enabled(!self.show_add_person, egui::Button::new("Add relative")), "profile:add-relative").clicked() {
+                            self.begin_relative_entry(pid.clone());
+                        }
                         if tracked_action(ui, "Edit person").clicked() && self.edit_person.is_none() {
                             self.edit_person = Some((person.clone(), person.clone()));
                         }
@@ -2517,10 +2622,37 @@ impl KinforgeApp {
         // ── Add Person window ──────────────────────────────────────────────────
         if self.show_add_person {
             let mut open = true;
-            egui::Window::new("Add Person")
+            let relative_to = self.person_form.relative_to.clone();
+            let title = if relative_to.is_some() {
+                "Add relative"
+            } else {
+                "Add Person"
+            };
+            egui::Window::new(title)
+                .id(egui::Id::new("add_person"))
                 .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .default_width(390.0)
                 .resizable(false)
+                .collapsible(false)
                 .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-140.0).max(180.0)).show(ui, |ui| {
+                    if let Some(anchor) = &relative_to {
+                        ui.strong(format!("Relative of {}", self.person_label(anchor)));
+                        ui.label("Choose the recorded relationship. No other family links will be inferred.");
+                        egui::ComboBox::from_id_salt("new_relative_kind")
+                            .selected_text(self.person_form.relative_kind.map(RelativeKind::label).unwrap_or("Select relationship"))
+                            .show_ui(ui, |ui| {
+                                for kind in RelativeKind::ALL {
+                                    ui.selectable_value(&mut self.person_form.relative_kind, Some(kind), kind.label());
+                                }
+                            });
+                        ui.label("Relationship evidence / notes");
+                        egui::ScrollArea::vertical().id_salt("relative_evidence_notes").max_height(76.).show(ui, |ui| {
+                            ui.add(egui::TextEdit::multiline(&mut self.person_form.relationship_notes).desired_rows(2).desired_width(280.));
+                        });
+                        ui.separator();
+                    }
                     egui::Grid::new("add_person_grid")
                         .num_columns(2)
                         .spacing([8.0, 6.0])
@@ -2544,10 +2676,12 @@ impl KinforgeApp {
                             );
                             ui.end_row();
                             ui.label("Notes:");
-                            tracked_control(
-                                ui.text_edit_multiline(&mut self.person_form.notes),
-                                "person:notes",
-                            );
+                            egui::ScrollArea::vertical().id_salt("new_person_notes").max_height(76.).show(ui, |ui| {
+                                tracked_control(
+                                    ui.add(egui::TextEdit::multiline(&mut self.person_form.notes).desired_rows(3).desired_width(280.)),
+                                    "person:notes",
+                                );
+                            });
                             ui.end_row();
                         });
                     ui.label(
@@ -2555,8 +2689,18 @@ impl KinforgeApp {
                             .small()
                             .color(desktop_style::tone(ui, [160, 171, 184], [73, 91, 108])),
                     );
-                    ui.add_space(4.0);
-                    if tracked_control(ui.button("Save"), "person:save").clicked() {
+                    });
+                    ui.separator();
+                    let ready = relative_to.is_none() || self.person_form.relative_kind.is_some();
+                    let mut save = false;
+                    ui.horizontal(|ui| {
+                        if tracked_control(ui.button("Cancel"), "person:cancel").clicked() {
+                            self.show_add_person = false;
+                            self.person_form = PersonForm::default();
+                        }
+                        save = tracked_control(ui.add_enabled(ready, egui::Button::new("Save")), "person:save").clicked();
+                    });
+                    if save {
                         let sex: Sex = match self.person_form.sex.trim().parse() {
                             Ok(value) => value,
                             Err(error) => {
@@ -2569,9 +2713,21 @@ impl KinforgeApp {
                         let notes = opt_str(&self.person_form.notes);
                         let mut saved = false;
                         if let Some(app) = &self.app {
-                            match app.add_person(given, surname, sex, notes) {
+                            let result = if let Some(anchor) = &relative_to {
+                                let Some(kind) = self.person_form.relative_kind else { return; };
+                                let mut person = Person::new(sex);
+                                if given.is_some() || surname.is_some() {
+                                    person.names.push(PersonName {given:given.map(str::to_owned),surname:surname.map(str::to_owned),name_type:NameType::Birth,prefix:None,suffix:None});
+                                }
+                                person.notes = notes.map(str::to_owned);
+                                let (rel_type, relative_first) = kind.relationship();
+                                app.add_related_person(anchor, person, rel_type, relative_first, opt_str(&self.person_form.relationship_notes)).map(|(person,_)| person)
+                            } else {
+                                app.add_person(given, surname, sex, notes)
+                            };
+                            match result {
                                 Ok(_) => {
-                                    self.status_msg = "Person added.".to_string();
+                                    self.status_msg = if relative_to.is_some() { "Individual and relationship saved.".into() } else { "Person added.".into() };
                                     saved = true;
                                 }
                                 Err(e) => self.status_msg = e.to_string(),
@@ -2579,12 +2735,19 @@ impl KinforgeApp {
                         }
                         if saved {
                             self.show_add_person = false;
+                            self.person_form = PersonForm::default();
                             self.refresh_people();
+                            if let Some(anchor) = &relative_to {
+                                self.selected_person_id = Some(anchor.clone());
+                                self.profile_jump = Some("family");
+                                self.refresh_selected_person();
+                            }
                         }
                     }
                 });
             if !open {
                 self.show_add_person = false;
+                self.person_form = PersonForm::default();
             }
         }
 
@@ -6106,6 +6269,56 @@ mod full_window_acceptance {
         let app = ui.app.as_ref().unwrap();
         assert_eq!(app.list_claims().unwrap().len(), 2);
         assert_eq!(app.list_tasks().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn contextual_relative_profile_creates_exact_relationship_without_inference() {
+        let app = Application::open_in_memory().unwrap();
+        let anchor = app
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let other = app
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.selected_person_id = Some(anchor.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "profile:add-relative");
+        assert!(ui.show_add_person);
+        assert_eq!(ui.person_form.relative_to.as_ref(), Some(&anchor.id));
+        click(&ctx, &mut ui, size, "person:save");
+        assert!(ui.show_add_person);
+        ui.person_form.relative_kind = Some(RelativeKind::Child);
+        ui.person_form.given = "New child".into();
+        ui.person_form.relationship_notes = "Documentary claim".into();
+        ui.selected_person_id = Some(other.id.clone());
+        ui.refresh_selected_person();
+        click(&ctx, &mut ui, size, "person:save");
+        assert!(!ui.show_add_person, "{}", ui.status_msg);
+        let app = ui.app.as_ref().unwrap();
+        assert_eq!(app.list_people().unwrap().len(), 3);
+        let links = app.database().list_all_relationships().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].person1_id, anchor.id);
+        assert_eq!(links[0].rel_type, RelationshipType::ParentChild);
+        assert_eq!(links[0].notes.as_deref(), Some("Documentary claim"));
+        assert_eq!(
+            app.get_person(&links[0].person2_id).unwrap().display_name(),
+            "New child"
+        );
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&anchor.id));
+        ui.current_tab = Tab::FamilyTree;
+        click(&ctx, &mut ui, size, "tree:add-relative");
+        assert_eq!(ui.current_tab, Tab::People);
+        assert_eq!(ui.person_form.relative_to.as_ref(), Some(&anchor.id));
+        click(&ctx, &mut ui, size, "person:cancel");
+        assert!(!ui.show_add_person);
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 3);
     }
 
     #[test]

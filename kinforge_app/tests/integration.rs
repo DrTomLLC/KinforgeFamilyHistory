@@ -3878,3 +3878,47 @@ fn event_place_reuse_is_atomic_and_ambiguous_names_require_identity() {
     assert_eq!(chosen.place_id, Some(duplicate.id));
     assert!(a.find_or_create_place("   ").is_err());
 }
+
+#[test]
+fn contextual_relative_creates_exact_link_and_rejects_stale_or_duplicate_identity() {
+    let app = app();
+    let anchor = app
+        .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+        .unwrap();
+    let other = app
+        .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+        .unwrap();
+    let parent = Person::new(Sex::Unknown);
+    let (created, link) = app
+        .add_related_person(
+            &anchor.id,
+            parent,
+            RelationshipType::AdoptiveParent,
+            true,
+            Some("Reviewed adoption record"),
+        )
+        .unwrap();
+    assert_eq!(link.person1_id, created.id);
+    assert_eq!(link.person2_id, anchor.id);
+    assert_eq!(link.rel_type, RelationshipType::AdoptiveParent);
+    assert_eq!(link.notes.as_deref(), Some("Reviewed adoption record"));
+    assert!(app
+        .list_relationships_for_person(&other.id)
+        .unwrap()
+        .is_empty());
+    let before = app.list_people().unwrap();
+    assert!(app
+        .add_related_person(
+            &PersonId::new(),
+            Person::new(Sex::Unknown),
+            RelationshipType::ParentChild,
+            false,
+            None
+        )
+        .is_err());
+    assert!(app
+        .add_related_person(&anchor.id, other, RelationshipType::Spouse, false, None)
+        .is_err());
+    assert_eq!(app.list_people().unwrap().len(), before.len());
+    assert_eq!(app.database().list_all_relationships().unwrap(), vec![link]);
+}

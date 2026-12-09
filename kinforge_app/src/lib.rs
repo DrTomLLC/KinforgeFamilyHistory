@@ -189,6 +189,40 @@ impl Application {
         Ok(person)
     }
 
+    /// Create an individual and exactly one explicitly directed family link.
+    /// Both records commit together; notify plugins only after commit.
+    pub fn add_related_person(
+        &self,
+        anchor: &PersonId,
+        person: Person,
+        rel_type: RelationshipType,
+        relative_first: bool,
+        notes: Option<&str>,
+    ) -> KinforgeResult<(Person, Relationship)> {
+        validation::validate_person(&person)?;
+        let (first, second) = if relative_first {
+            (person.id.clone(), anchor.clone())
+        } else {
+            (anchor.clone(), person.id.clone())
+        };
+        let mut rel = Relationship::new(rel_type, first, second);
+        rel.notes = notes.map(str::to_owned);
+        validation::validate_relationship(&rel)?;
+        self.db.atomic(|| {
+            self.db.get_person(anchor)?;
+            self.db.insert_person(&person)?;
+            self.db.insert_relationship(&rel)?;
+            Ok(())
+        })?;
+        self.fire(PluginEvent::PersonAdded {
+            name: person.display_name(),
+        });
+        self.fire(PluginEvent::RelationshipAdded {
+            rel_type: rel.rel_type.to_string(),
+        });
+        Ok((person, rel))
+    }
+
     /// Add an additional name to an existing person.
     pub fn add_name_to_person(
         &self,
