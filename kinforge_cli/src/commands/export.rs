@@ -19,6 +19,11 @@ pub enum ExportCommands {
         /// Output file path
         output: String,
     },
+    /// Save a complete verified native SQLite library, including all managed originals
+    Native {
+        /// New output .db file (never overwrite)
+        output: String,
+    },
     /// Export people list to CSV (id, given, surname, sex, birth_year, death_year)
     Csv {
         /// Output file path
@@ -70,6 +75,10 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
                 "Exported JSON \u{2192}".green().bold(),
                 output.bold()
             );
+        }
+        ExportCommands::Native { output } => {
+            app.backup_to(std::path::Path::new(&output))?;
+            println!("Verified native library: {output}");
         }
         ExportCommands::Csv { output } => {
             let people = app.list_people()?;

@@ -1767,20 +1767,7 @@ fn create_backup(
     }
     // Retain at least the new verified snapshot. Never prune legacy or unrelated files.
     let max = config.max_backups.max(1) as usize;
-    let mut retained = 1;
-    for entry in scan_backup_dir(&dir)? {
-        if entry.path == path {
-            continue;
-        }
-        // Invalid backups are never counted toward the retained verified set or removed.
-        if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
-            if retained < max {
-                retained += 1;
-            } else {
-                std::fs::remove_file(entry.path)?;
-            }
-        }
-    }
+    prune_verified_backups(&dir, &path, max, kinforge_storage::backup::verify_snapshot)?;
     // Keep the primary retention lock until its independent copy finishes.
     // Otherwise another process could rotate away the source mid-copy.
     if independent {
@@ -1830,22 +1817,50 @@ fn create_backup(
                     .ok_or_else(|| KinforgeError::Storage("Snapshot filename missing".into()))?,
             );
             kinforge_storage::backup::restore_to_new_file(primary, &destination)?;
-            let mut retained = 1usize;
-            for entry in scan_backup_dir(&secondary)? {
-                if entry.path == destination {
-                    continue;
-                }
-                if kinforge_storage::backup::verify_snapshot(&entry.path).is_ok() {
-                    if retained < config.max_backups.max(1) as usize {
-                        retained += 1;
-                    } else {
-                        std::fs::remove_file(entry.path)?;
-                    }
-                }
-            }
+            let local = backup_dir_for(config)?;
+            prune_verified_backups(&secondary, &destination, max, |candidate| {
+                kinforge_storage::backup::verify_snapshot_via_local_copy(candidate, &local)
+            })?;
         }
     }
     Ok(path)
+}
+
+/// Called under the retention lock, after the new snapshot has been verified.
+/// If no rotation is possible, avoid reading every archived database (including
+/// all its original documents) merely to leave every file untouched.
+fn prune_verified_backups(
+    dir: &std::path::Path,
+    newest: &std::path::Path,
+    max: usize,
+    mut verify: impl FnMut(&std::path::Path) -> KinforgeResult<()>,
+) -> KinforgeResult<()> {
+    let entries = scan_backup_dir(dir)?;
+    let max = max.max(1);
+    let mut remaining = entries.len();
+    if remaining <= max {
+        return Ok(());
+    }
+    let mut retained = 1;
+    for entry in entries {
+        if remaining <= max {
+            break;
+        }
+        if entry.path == newest {
+            continue;
+        }
+        // Failed verification never permits deletion, and cannot satisfy
+        // the minimum number of retained verified snapshots.
+        if verify(&entry.path).is_ok() {
+            if retained < max {
+                retained += 1;
+            } else {
+                std::fs::remove_file(entry.path)?;
+                remaining -= 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn backup_dir_for(config: &Config) -> KinforgeResult<std::path::PathBuf> {
@@ -2176,5 +2191,54 @@ impl Application {
     /// Restore into an absent file, leaving the original and all backups intact.
     pub fn restore_backup_to(backup: &Path, destination: &Path) -> KinforgeResult<()> {
         kinforge_storage::backup::restore_to_new_file(backup, destination)
+    }
+}
+
+#[cfg(test)]
+mod backup_retention_efficiency_tests {
+    use super::*;
+    #[test]
+    fn retention_skips_unnecessary_reads_but_verifies_every_pruned_candidate() {
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Temp(std::env::temp_dir().join(format!("kf-retention-{}", PersonId::new())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let paths: Vec<_> = (0..4)
+            .map(|_| {
+                let p = kinforge_storage::backup::new_snapshot_path(&dir.0);
+                std::fs::write(&p, b"synthetic").unwrap();
+                p
+            })
+            .collect();
+        let entries = scan_backup_dir(&dir.0).unwrap();
+        let newest = entries[0].path.clone();
+        let invalid = entries[1].path.clone();
+        let keep = entries[2].path.clone();
+        let prune = entries[3].path.clone();
+        let mut checked = Vec::new();
+        prune_verified_backups(&dir.0, &newest, 4, |p| {
+            checked.push(p.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert!(checked.is_empty());
+        assert!(paths.iter().all(|p| p.exists()));
+        prune_verified_backups(&dir.0, &newest, 2, |p| {
+            checked.push(p.to_path_buf());
+            if p == invalid {
+                Err(KinforgeError::Storage("invalid synthetic snapshot".into()))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(checked, vec![invalid.clone(), keep.clone(), prune.clone()]);
+        assert!(newest.exists() && invalid.exists() && keep.exists());
+        assert!(!prune.exists());
+        assert_eq!(scan_backup_dir(&dir.0).unwrap().len(), 3);
     }
 }

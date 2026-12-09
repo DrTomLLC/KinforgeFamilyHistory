@@ -3837,6 +3837,7 @@ impl KinforgeApp {
 impl KinforgeApp {
     fn tab_import_export(&mut self, root: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(root, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Import / Export");
             ui.add_space(12.0);
 
@@ -3885,6 +3886,37 @@ impl KinforgeApp {
                 }
             });
 
+            ui.add_space(12.0);
+            ui.group(|ui| {
+                ui.strong("Complete native library (.db)");
+                ui.label("Preserve the entire library, including managed originals, evidence, research tasks and sources. No aggregate JSON archive limit. External linked files are not embedded.");
+                ui.label("Existing native library (for restore only):");
+                ui.add(egui::TextEdit::singleline(&mut self.backup_source).desired_width(f32::INFINITY));
+                ui.label("New destination file (must not exist):");
+                ui.add(egui::TextEdit::singleline(&mut self.backup_destination).desired_width(f32::INFINITY));
+                let enabled = self.backup_job.is_none() && !self.backup_destination.trim().is_empty();
+                let source = self.app.as_ref().filter(|a| a.database().is_file_backed()).map(|a| a.config.database_path.clone());
+                let mut work = None;
+                ui.horizontal_wrapped(|ui| {
+                    if tracked_control(ui.add_enabled(enabled && source.is_some(), egui::Button::new("Save complete library")), "native-archive:save").clicked() {
+                        if let Some(source) = source {
+                            work = Some(BackupWork::Copy { source, destination: PathBuf::from(self.backup_destination.trim()) });
+                        }
+                    }
+                    if tracked_control(ui.add_enabled(enabled && !self.backup_source.trim().is_empty(), egui::Button::new("Restore to new library")), "native-archive:restore").clicked() {
+                        work = Some(BackupWork::Restore { source: PathBuf::from(self.backup_source.trim()), destination: PathBuf::from(self.backup_destination.trim()) });
+                    }
+                });
+                if let Some(work) = work {
+                    if let Err(e) = self.start_backup_job(work) {
+                        self.backup_status = e;
+                    }
+                    ui.ctx().request_repaint();
+                }
+                ui.label(&self.backup_status);
+                ui.small("Open the restored copy as a separate local library. Never use a network share as a live SQLite database.");
+            });
+
             if !self.ie_status.is_empty() {
                 ui.add_space(12.0);
                 let color = if self.ie_status.to_lowercase().contains("error") {
@@ -3894,6 +3926,7 @@ impl KinforgeApp {
                 };
                 ui.label(egui::RichText::new(&self.ie_status).color(color));
             }
+            });
         });
     }
 
@@ -5737,6 +5770,72 @@ mod full_window_acceptance {
         assert!(source_matches(&source, ""));
         assert!(!source_matches(&source, "archives 1940"));
     }
+    #[test]
+    fn exchange_workspace_saves_and_restores_complete_native_library() {
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp =
+            Temp(std::env::temp_dir().join(format!("kf-native-exchange-{}", PersonId::new())));
+        std::fs::create_dir(&temp.0).unwrap();
+        let app = Application::open_desktop(Config {
+            database_path: temp.0.join("live.db"),
+            backup_on_open: false,
+            backup_on_close: false,
+            automatic_backup_minutes: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        let person = app
+            .add_person(Some("Synthetic"), Some("Archive"), Sex::Unknown, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.current_tab = Tab::ImportExport;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        let copy = temp.0.join("complete.db");
+        let restored = temp.0.join("restored.db");
+        ui.backup_destination = copy.display().to_string();
+        click(&ctx, &mut ui, size, "native-archive:save");
+        let wait = |ui: &mut KinforgeApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while ui.backup_job.is_some() {
+                if let Some(result) = ui.finish_backup_job() {
+                    result.unwrap();
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait(&mut ui);
+        assert!(copy.is_file());
+        let bytes = std::fs::read(&copy).unwrap();
+        ui.backup_source = copy.display().to_string();
+        ui.backup_destination = restored.display().to_string();
+        click(&ctx, &mut ui, size, "native-archive:restore");
+        wait(&mut ui);
+        let app = Application::open_desktop(Config {
+            database_path: restored,
+            backup_on_open: false,
+            backup_on_close: false,
+            automatic_backup_minutes: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(app.get_person(&person.id).unwrap(), person);
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        assert_eq!(
+            ui.app.as_ref().unwrap().get_person(&person.id).unwrap(),
+            person
+        );
+    }
+
     #[test]
     fn complete_window_tab_navigation_at_default_and_minimum_sizes() {
         for size in [egui::vec2(1200., 800.), egui::vec2(900., 600.)] {

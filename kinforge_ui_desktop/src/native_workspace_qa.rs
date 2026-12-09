@@ -313,7 +313,8 @@ pub(super) fn run() -> eframe::Result {
         Some("tree") => TREE_VIEWS,
         Some("foundation") => FOUNDATION_VIEWS,
         Some("relationships") => RELATIONSHIP_VIEWS,
-        _ => panic!("Expected optional tree, foundation or relationships QA scope"),
+        Some("exchange") => &[("exchange", Tab::ImportExport)],
+        _ => panic!("Expected optional tree, foundation, relationships or exchange QA scope"),
     };
     assert!(
         args.next().is_none()

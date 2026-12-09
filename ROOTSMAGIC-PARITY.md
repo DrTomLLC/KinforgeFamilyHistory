@@ -1,0 +1,22 @@
+﻿# Paid RootsMagic 12 minimum parity gate
+
+Baseline reviewed 2026-12-09: https://help.rootsmagic.com/RM12/feature-list.html and https://www.rootsmagic.com/rootsmagic/essentials . Full paid edition, not Essentials. These are documentation comparisons, not a licensed hands-on comparison. No overall percentage or superiority claim is justified.
+
+| Group | Kinforge evidence / status | Acceptance required before closure |
+| --- | --- | --- |
+| P01 Core files, data integrity, recovery | Existing SQLite, recovery, verified releases; retention optimization under qualification | Restore originals and all metadata; crash/recovery, independent retention, database maintenance; qualify native library exchange |
+| P02 People and family navigation | 2953669 native tree, profile, relationship regressions; incomplete | Add relatives in context, manage multiple families, complete sortable people/couple/association workspaces, history/bookmarks, complex family and responsive native tests |
+| P03 Data entry and family facts | Existing event and relationship editing, evidence claims; incomplete | Age display, shared roles, custom types, fact copy/move, private facts, multi-editor identity and draft handling |
+| P04 Sources and citations | Existing source/citation/claim CRUD and original linkage; incomplete | Guided reusable source templates, citation reuse, source comparison, reviewed merge, bulk attribution and conversion, citation-level report proof |
+| P05 Search, groups and problems | Full text pagination and exact navigation tested; incomplete | Advanced combinable filters, persistent groups and queries, interactive findings, reviewed correction and reversible bulk operations |
+| P06 Places and addresses | Historical geography and map workspaces exist; incomplete | Place reverse hierarchy, edit from event list, normalization/geocoding, address and repository management; historical locality uncertainty |
+| P07 Media and research workflows | Managed originals, document viewing, tasks and research cases exist; incomplete | All entity links, missing-file repair, collections, annotations, research log filters/print, large original acquisition and recovery |
+| P08 Reports and publishing | Existing report crate and chart export; incomplete | Family summaries, flexible lists, kinship, citations/indices, narrative variants, custom formats, books, vector/PDF and office-format export, privacy |
+| P09 Chart views | 2D/3D tree, pedigree, depth and focal regressions; incomplete | Ancestor/descendant fan and wall charts, bowtie/hourglass, selectable layouts, print tiling, text legibility, accessibility, native interaction and owner approval |
+| P10 Collaboration and interchange | GEDCOM and native data, existing reviewed merge and sync; incomplete | Versioned GEDCOM round trips, supported vendor import fixtures, file comparison, reviewed copy across libraries, conflicting concurrent edits, multiwindow |
+| P11 DNA and kinship | No qualified paid-equivalent DNA workflow demonstrated | Permissioned matches, relationship and shared-cM evidence, clustering, complex pedigrees, DNA reporting; distinguish estimates from evidence |
+| P12 External research integration | Not qualified | Lawful authorized provider access, imports, source hints, bidirectional sync where licensed, preview and conflict resolution; no unauthorized scraping or invented availability |
+| P13 Usability, portability and maintenance | Windows release installed, native captures; incomplete | Full keyboard access, responsive workflows, no clipped dialogs, crash safety, settings, accessibility, Windows performance, supported platform qualification |
+| P14 Specialized genealogy utilities | Not fully audited | Date and phonetic utilities, family health/privacy if opted in, historical/religious fields and other documented full-edition functions |
+
+Every row remains open until individual feature inventory, reproducible workflow tests, native interaction, data integrity, and release evidence demonstrate completion. External services require authorization; platform restrictions must be reported rather than relabeled as parity. Prioritize P01-P05 for daily family research, then P06-P10 and P11-P14 in parallel where safe. Update individual gate evidence on every completed release.

@@ -467,6 +467,36 @@ fn copy_named_snapshot(
     Ok(true)
 }
 
+/// Verify a generated standalone backup on local storage instead of issuing
+/// SQLite's integrity and managed-original reads across a network share.
+/// The copy holds the source read transaction, checks identity and sidecars,
+/// and passes full verification before being published in a private directory.
+/// Callers must hold the retention lock when using this to authorize pruning.
+pub fn verify_snapshot_via_local_copy(source: &Path, local_parent: &Path) -> KinforgeResult<()> {
+    if !is_snapshot_name(source) || snapshot_has_sidecars(source)? {
+        return Err(KinforgeError::Storage(
+            "Retention requires a standalone generated snapshot".into(),
+        ));
+    }
+    struct VerificationCopy(PathBuf);
+    impl Drop for VerificationCopy {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("verified.db"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let dir = local_parent.join(format!(".kf-verify-{}", Uuid::new_v4()));
+    fs::create_dir(&dir)?;
+    let copy = VerificationCopy(dir);
+    let conn = read_only(source)?;
+    if !copy_named_snapshot(source, &copy.0.join("verified.db"), &conn)? {
+        return Err(KinforgeError::Storage(
+            "Could not verify an unchanged standalone snapshot through local copy".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Restore into a new path; never overwrite a live database or its WAL.
 pub fn restore_to_new_file(backup: &Path, destination: &Path) -> KinforgeResult<()> {
     ensure_unused_snapshot_destination(destination)?;
@@ -492,6 +522,33 @@ mod tests {
     use super::*;
     use crate::Database;
     use kinforge_core::models::{Person, Sex};
+
+    #[test]
+    fn local_retention_verification_preserves_source_and_rejects_invalid_snapshot() {
+        let dir = Temp::new();
+        let local = dir.0.join("local");
+        fs::create_dir(&local).unwrap();
+        let db = Database::open(dir.0.join("live.db")).unwrap();
+        db.insert_person(&Person::new(Sex::Unknown)).unwrap();
+        let snapshot = new_snapshot_path(&dir.0);
+        db.snapshot(&snapshot).unwrap();
+        let original = fs::read(&snapshot).unwrap();
+        verify_snapshot_via_local_copy(&snapshot, &local).unwrap();
+        assert_eq!(fs::read(&snapshot).unwrap(), original);
+        assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
+        let invalid = new_snapshot_path(&dir.0);
+        fs::write(&invalid, b"not a database").unwrap();
+        assert!(verify_snapshot_via_local_copy(&invalid, &local).is_err());
+        assert_eq!(fs::read(&invalid).unwrap(), b"not a database");
+        assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
+        let mut sidecar = snapshot.as_os_str().to_os_string();
+        sidecar.push("-wal");
+        let sidecar = PathBuf::from(sidecar);
+        fs::write(&sidecar, b"unexpected").unwrap();
+        assert!(verify_snapshot_via_local_copy(&snapshot, &local).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), b"unexpected");
+        assert_eq!(fs::read(&snapshot).unwrap(), original);
+    }
 
     #[test]
     fn snapshot_watchdog_allows_long_progress_but_rejects_restarts_and_stalls() {
