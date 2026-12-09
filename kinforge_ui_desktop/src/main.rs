@@ -6,8 +6,9 @@ mod desktop_style;
 mod event_order;
 mod evidence_studio;
 mod proof_workspace;
-use desktop_style::{apply_appearance, apply_desktop_style, Appearance};
+use desktop_style::{apply_appearance, apply_desktop_style, Appearance, InterfaceScale};
 mod family_tree;
+mod fulltext_workspace;
 mod geographic_globe;
 mod geography;
 mod historical_jurisdiction;
@@ -75,6 +76,19 @@ fn main() -> eframe::Result {
                 }
             }
             apply_appearance(&cc.egui_ctx, app.appearance);
+            if let Some(path) = app
+                .appearance_path
+                .as_ref()
+                .map(|p| p.with_file_name("desktop-scale"))
+            {
+                match InterfaceScale::load(&path) {
+                    Ok(scale) => app.interface_scale = scale,
+                    Err(error) => {
+                        app.scale_status = format!("Could not load saved interface scale: {error}")
+                    }
+                }
+            }
+            app.interface_scale.apply(&cc.egui_ctx);
             app.apply_startup(startup);
             Ok(Box::new(app))
         }),
@@ -505,6 +519,8 @@ struct KinforgeApp {
     appearance: Appearance,
     appearance_path: Option<PathBuf>,
     appearance_status: String,
+    interface_scale: InterfaceScale,
+    scale_status: String,
 
     // People
     people: Vec<Person>,
@@ -514,6 +530,8 @@ struct KinforgeApp {
     portrait: profile::Portrait,
     profile_research: profile::Research,
     dashboard: research_dashboard::Dashboard,
+    fulltext: fulltext_workspace::Workspace,
+    show_fulltext: bool,
     geography: geography::Geography,
     selected_person_id: Option<PersonId>,
     profile_jump: Option<&'static str>,
@@ -533,6 +551,7 @@ struct KinforgeApp {
     event_form: EventForm,
     show_add_relationship: bool,
     rel_person2_id_str: String,
+    relationship_search: String,
     rel_type_str: String,
     rel_reverse: bool,
     place_edit: Option<PlaceEdit>,
@@ -601,6 +620,8 @@ impl KinforgeApp {
             appearance: Appearance::default(),
             appearance_path: None,
             appearance_status: String::new(),
+            interface_scale: InterfaceScale::Standard,
+            scale_status: String::new(),
             people: Vec::new(),
             people_search: String::new(),
             family_tree: family_tree::Tree::default(),
@@ -608,6 +629,8 @@ impl KinforgeApp {
             portrait: profile::Portrait::default(),
             profile_research: profile::Research::default(),
             dashboard: research_dashboard::Dashboard::default(),
+            fulltext: fulltext_workspace::Workspace::default(),
+            show_fulltext: false,
             geography: geography::Geography::default(),
             selected_person_id: None,
             profile_jump: None,
@@ -627,6 +650,7 @@ impl KinforgeApp {
             event_form: EventForm::default(),
             show_add_relationship: false,
             rel_person2_id_str: String::new(),
+            relationship_search: String::new(),
             rel_type_str: "ParentChild".to_string(),
             rel_reverse: false,
             place_edit: None,
@@ -751,6 +775,7 @@ impl KinforgeApp {
                 self.backup_settings = None;
                 self.settings_saving = false;
                 self.family_tree.invalidate_portraits();
+                self.fulltext = fulltext_workspace::Workspace::default();
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -1675,6 +1700,36 @@ impl KinforgeApp {
             let Some(app) = self.app.as_ref() else {
                 return;
             };
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.show_fulltext, false, "Research overview");
+                tracked_control(
+                    ui.selectable_value(&mut self.show_fulltext, true, "Library text search"),
+                    "library-search",
+                );
+            });
+            ui.separator();
+            if self.show_fulltext {
+                match self.fulltext.show(ui, app) {
+                    Some(fulltext_workspace::Action::Person(id)) => {
+                        self.people_search.clear();
+                        self.selected_person_id = Some(id);
+                        self.confirm_delete_person = None;
+                        self.refresh_selected_person();
+                        self.current_tab = Tab::People;
+                    }
+                    Some(fulltext_workspace::Action::Source(id)) => {
+                        self.sources_search.clear();
+                        self.selected_source = Some(id);
+                        self.current_tab = Tab::Sources;
+                    }
+                    Some(fulltext_workspace::Action::Place(place)) if self.place_edit.is_none() => {
+                        self.place_edit = Some(PlaceEdit::new(Some(place)));
+                        self.current_tab = Tab::Places;
+                    }
+                    _ => {}
+                }
+                return;
+            }
             match self.dashboard.show(ui, app) {
                 Some(research_dashboard::Action::Person(id)) => {
                     self.selected_person_id = Some(id);
@@ -2183,6 +2238,7 @@ impl KinforgeApp {
                             && !self.show_add_relationship {
                                 self.relationship_owner = Some(pid.clone());
                                 self.rel_person2_id_str.clear();
+                                self.relationship_search.clear();
                                 self.rel_notes.clear();
                                 self.rel_type_str = "ParentChild".into();
                                 self.rel_reverse=false;
@@ -2510,15 +2566,48 @@ impl KinforgeApp {
                                 egui::ComboBox::from_id_salt("relationship_person")
                                     .selected_text(label)
                                     .show_ui(ui, |ui| {
-                                        for p in &self.people {
-                                            if p.id != pid {
-                                                ui.selectable_value(
-                                                    &mut self.rel_person2_id_str,
-                                                    p.id.as_str(),
-                                                    p.display_name(),
-                                                );
-                                            }
-                                        }
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.relationship_search,
+                                            )
+                                            .hint_text("Search recorded names"),
+                                        );
+                                        let search = kinforge_core::models::RecordedNameSearch::new(
+                                            &self.relationship_search,
+                                        );
+                                        let matches: Vec<_> = self
+                                            .people
+                                            .iter()
+                                            .filter(|p| {
+                                                p.id != pid
+                                                    && (search.is_empty()
+                                                        || p.names
+                                                            .iter()
+                                                            .any(|n| search.matches(n)))
+                                            })
+                                            .collect();
+                                        ui.small(format!("{} matching people", matches.len()));
+                                        egui::ScrollArea::vertical().max_height(240.).show_rows(
+                                            ui,
+                                            24.,
+                                            matches.len(),
+                                            |ui, range| {
+                                                for p in &matches[range] {
+                                                    let full_id = p.id.as_str();
+                                                    let label = format!(
+                                                        "{}  [{}]",
+                                                        p.display_name(),
+                                                        &full_id[..8]
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut self.rel_person2_id_str,
+                                                        full_id.clone(),
+                                                        label,
+                                                    )
+                                                    .on_hover_text(full_id);
+                                                }
+                                            },
+                                        );
                                     });
                                 ui.end_row();
                                 ui.label("Type:");
@@ -3787,6 +3876,25 @@ impl KinforgeApp {
                 }
             });
             if !self.appearance_status.is_empty() {ui.label(&self.appearance_status);}
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Interface size");
+                let mut scale=self.interface_scale;
+                for choice in [InterfaceScale::Compact,InterfaceScale::Standard,InterfaceScale::Large] {
+                    tracked_control(ui.selectable_value(&mut scale,choice,format!("{} ({}%)",choice.name(),choice.percent())),choice.name());
+                }
+                if scale!=self.interface_scale {
+                    let saved=self.appearance_path.as_ref().map(|p|scale.save(&p.with_file_name("desktop-scale"))).transpose();
+                    match saved {
+                        Ok(_)=>{
+                            self.interface_scale=scale;
+                            scale.apply(ui.ctx());
+                            self.scale_status=if self.appearance_path.is_some() {"Interface size saved.".into()}else{"Interface size applied for this session.".into()};
+                        },
+                        Err(e)=>self.scale_status=format!("Interface size not changed: {e}"),
+                    }
+                }
+            });
+            if !self.scale_status.is_empty(){ui.label(&self.scale_status);}
             ui.small("Family-space and archival visualization canvases retain their specialized palettes.");
             ui.separator();
             ui.add_space(8.0);
@@ -4784,6 +4892,62 @@ mod full_window_acceptance {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn research_search_opens_exact_profile_at_compact_window_size() {
+        let mut app = KinforgeApp::new();
+        let library = Application::open_in_memory().unwrap();
+        let person = library
+            .add_person(
+                Some("Synthetic"),
+                Some("Searchnavigation"),
+                Sex::Unknown,
+                None,
+            )
+            .unwrap();
+        app.app = Some(library);
+        app.refresh_people();
+        app.current_tab = Tab::Research;
+        app.people_search = "Unrelated stale filter".into();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        click(&ctx, &mut app, size, "library-search");
+        app.fulltext.query = "Searchnavigation".into();
+        click(&ctx, &mut app, size, "Search library");
+        assert_eq!(app.fulltext.page.as_ref().unwrap().total, 1);
+        click(&ctx, &mut app, size, "search-hit:0");
+        assert_eq!(app.current_tab, Tab::People);
+        assert_eq!(app.selected_person_id, Some(person.id));
+        assert!(app.people_search.is_empty());
+    }
+
+    #[test]
+    fn settings_scale_controls_save_and_restore_preference() {
+        let mut app = KinforgeApp::new();
+        app.app = Some(Application::open_in_memory().unwrap());
+        app.current_tab = Tab::Settings;
+        let dir =
+            std::env::temp_dir().join(format!("kinforge-settings-scale-ui-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        app.appearance_path = Some(dir.join("desktop-appearance"));
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut app, size, "Compact");
+        assert_eq!(app.interface_scale, InterfaceScale::Compact);
+        assert_eq!(
+            InterfaceScale::load(&dir.join("desktop-scale")).unwrap(),
+            InterfaceScale::Compact
+        );
+        click(&ctx, &mut app, size, "Standard");
+        assert_eq!(app.interface_scale, InterfaceScale::Standard);
+        assert_eq!(
+            InterfaceScale::load(&dir.join("desktop-scale")).unwrap(),
+            InterfaceScale::Standard
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

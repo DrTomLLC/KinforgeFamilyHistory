@@ -45,6 +45,14 @@ const TREE_VIEWS: &[(&str, Tab)] = &[
     ("descendants-chart", Tab::FamilyTree),
     ("immersive-tree", Tab::FamilyTree),
 ];
+const FOUNDATION_VIEWS: &[(&str, Tab)] = &[
+    ("profile", Tab::People),
+    ("profile-family", Tab::People),
+    ("research", Tab::Research),
+    ("library-search", Tab::Research),
+    ("settings", Tab::Settings),
+    ("settings-large", Tab::Settings),
+];
 struct Capture {
     views: &'static [(&'static str, Tab)],
     app: KinforgeApp,
@@ -60,6 +68,22 @@ impl Capture {
     fn select(&mut self) {
         let (name, tab) = self.views[self.index];
         self.app.current_tab = tab;
+        self.app.show_fulltext = name == "library-search";
+        if self.app.show_fulltext {
+            if let Some(app) = self.app.app.as_ref() {
+                let term = self
+                    .app
+                    .people
+                    .iter()
+                    .flat_map(|p| p.names.iter())
+                    .filter_map(|n| n.surname.as_deref())
+                    .find(|s| s.chars().all(|c| c.is_alphabetic()) && !s.is_empty())
+                    .expect("Recorded searchable surname required");
+                self.app.fulltext.query = format!("\"{term}\"");
+                self.app.fulltext.run(app, 0);
+                assert!(self.app.fulltext.page.as_ref().is_some_and(|p| p.total > 0));
+            }
+        }
         self.app.profile_jump = match name {
             "profile-timeline" => Some("timeline"),
             "profile-family" => Some("family"),
@@ -150,6 +174,14 @@ impl eframe::App for Capture {
                 "Actual census original-pixel view unavailable"
             );
         }
+        if self.frames == 0 {
+            self.app.interface_scale = if self.views[self.index].0 == "settings-large" {
+                InterfaceScale::Large
+            } else {
+                InterfaceScale::Standard
+            };
+            self.app.interface_scale.apply(&ctx);
+        }
         self.app.render(root);
         self.frames += 1;
         let ready =
@@ -229,7 +261,8 @@ pub(super) fn run() -> eframe::Result {
     let views = match args.next().as_deref().and_then(|s| s.to_str()) {
         None => VIEWS,
         Some("tree") => TREE_VIEWS,
-        _ => panic!("Expected optional tree QA scope"),
+        Some("foundation") => FOUNDATION_VIEWS,
+        _ => panic!("Expected optional tree or foundation QA scope"),
     };
     assert!(
         args.next().is_none()

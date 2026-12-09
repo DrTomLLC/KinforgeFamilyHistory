@@ -34,29 +34,81 @@ impl Appearance {
         }
     }
     pub(crate) fn save(self, path: &std::path::Path) -> std::io::Result<()> {
-        use std::io::Write;
-        let parent = path.parent().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Appearance path has no parent",
-            )
-        })?;
-        std::fs::create_dir_all(parent)?;
-        let tmp = parent.join(format!("desktop-appearance-{}.pending", std::process::id()));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        let result = (|| {
-            writeln!(file, "{}", self.name())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        save_preference(path, self.name())
+    }
+}
+
+#[allow(dead_code)]
+fn save_preference(path: &std::path::Path, value: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Appearance path has no parent",
+        )
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let tmp = path.with_extension(format!("{}.pending", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let result = (|| {
+        writeln!(file, "{value}")?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum InterfaceScale {
+    Compact,
+    #[default]
+    Standard,
+    Large,
+}
+#[allow(dead_code)]
+impl InterfaceScale {
+    pub(crate) fn percent(self) -> u32 {
+        match self {
+            Self::Compact => 90,
+            Self::Standard => 100,
+            Self::Large => 115,
         }
-        result
+    }
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Standard => "Standard",
+            Self::Large => "Large",
+        }
+    }
+    pub(crate) fn load(path: &std::path::Path) -> std::io::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match text.trim() {
+                "90" => Ok(Self::Compact),
+                "100" => Ok(Self::Standard),
+                "115" => Ok(Self::Large),
+                _ => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Invalid interface scale",
+                )),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+    pub(crate) fn save(self, path: &std::path::Path) -> std::io::Result<()> {
+        save_preference(path, &self.percent().to_string())
+    }
+    pub(crate) fn apply(self, ctx: &egui::Context) {
+        ctx.set_zoom_factor(self.percent() as f32 / 100.);
     }
 }
 
@@ -312,6 +364,27 @@ mod appearance_tests {
         assert_eq!(Appearance::load(&path).unwrap(), Appearance::Dark);
         std::fs::write(&path, "invalid").unwrap();
         assert!(Appearance::load(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn interface_scale_roundtrip_and_invalid_value() {
+        let dir = std::env::temp_dir().join(format!("kinforge-scale-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("desktop-scale");
+        assert_eq!(
+            InterfaceScale::load(&path).unwrap(),
+            InterfaceScale::Standard
+        );
+        for scale in [
+            InterfaceScale::Large,
+            InterfaceScale::Compact,
+            InterfaceScale::Standard,
+        ] {
+            scale.save(&path).unwrap();
+            assert_eq!(InterfaceScale::load(&path).unwrap(), scale);
+        }
+        std::fs::write(&path, "1000").unwrap();
+        assert!(InterfaceScale::load(&path).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
