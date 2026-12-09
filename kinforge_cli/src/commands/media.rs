@@ -18,7 +18,7 @@ pub enum MediaCommands {
         #[arg(long)]
         source: Option<String>,
     },
-    /// Preserve a local original file in the database (up to 32 MiB).
+    /// Preserve a local original file in the database (up to 128 MiB).
     Preserve {
         file: std::path::PathBuf,
         #[arg(long)]

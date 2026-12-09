@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
-pub const MAX_ORIGINAL_BYTES: usize = 32 * 1024 * 1024;
+// A single immutable original may consume the existing entire portable byte budget.
+pub const MAX_ORIGINAL_BYTES: usize = MAX_PORTABLE_ORIGINAL_BYTES as usize;
 pub const MAX_PORTABLE_ORIGINAL_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +69,7 @@ impl ManagedOriginal {
         let before = std::fs::metadata(path)?;
         if !before.is_file() || before.len() > MAX_ORIGINAL_BYTES as u64 {
             return Err(KinforgeError::Validation(
-                "Original must be a regular file no larger than 32 MiB".into(),
+                "Original must be a regular file no larger than 128 MiB".into(),
             ));
         }
         let file = File::open(path)?;
@@ -109,7 +110,7 @@ impl ManagedOriginal {
         }
         if self.bytes.len() > MAX_ORIGINAL_BYTES {
             return Err(KinforgeError::Validation(
-                "Original exceeds 32 MiB limit".into(),
+                "Original exceeds 128 MiB limit".into(),
             ));
         }
         if self.sha256 != digest(&self.bytes) {

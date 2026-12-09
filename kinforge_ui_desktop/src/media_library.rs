@@ -1427,7 +1427,7 @@ impl Library {
                                 if e.copy_original {
                                     path_field(
                                         ui,
-                                        "Existing original file (maximum 32 MiB)",
+                                        "Existing original file (maximum 128 MiB)",
                                         &mut e.file,
                                     );
                                 }
@@ -1583,7 +1583,7 @@ impl Library {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label(&m.title);
-                    path_field(ui, "Existing original file (maximum 32 MiB)", &mut path);
+                    path_field(ui, "Existing original file (maximum 128 MiB)", &mut path);
                     ui.horizontal(|ui| {
                         save = tracked_action(ui, "Preserve file").clicked();
                         cancel = tracked_action(ui, "Cancel preserve").clicked();

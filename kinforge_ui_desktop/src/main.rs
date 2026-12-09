@@ -2878,7 +2878,7 @@ impl KinforgeApp {
             });
             ui.label("Keep each source's assertion separate. An assessment never changes the family tree automatically.");
             ui.horizontal(|ui|{
-                ui.label("Filter by field or proposed value");
+                ui.label("Search evidence, provenance, people and sources");
                 ui.text_edit_singleline(&mut self.claim_filter);
                 if tracked_action(ui, "New claim").clicked() && self.claim_edit.is_none() {
                     match (self.people.first(),self.sources.first()) {
@@ -2916,11 +2916,11 @@ impl KinforgeApp {
                 }
                 return;
             }
-            let query=self.claim_filter.to_lowercase();
+            let query=&self.claim_filter;
             egui::ScrollArea::vertical().show(ui,|ui|{
                 for c in &claims {
                     if self.claim_person_only && self.selected_person_id.as_ref() != Some(&c.person_id) { continue; }
-                    if !c.field.to_lowercase().contains(&query) && !c.proposed_value.to_lowercase().contains(&query) {continue;}
+                    if !evidence_studio::claim_matches(c,&self.people,&self.sources,query) {continue;}
                     ui.group(|ui|{
                         let person=self.people.iter().find(|p|p.id==c.person_id).map(|p|p.display_name()).unwrap_or_else(||c.person_id.to_string());
                         let source=self.sources.iter().find(|s|s.id==c.source_id).map(|s|s.title.clone()).unwrap_or_else(||c.source_id.to_string());
@@ -3315,7 +3315,7 @@ impl KinforgeApp {
                     ui.label("Existing file path");
                     ui.text_edit_singleline(&mut edit.path);
                     ui.label(
-                        "The original is copied, never moved or modified. Maximum 32 MiB per file.",
+                        "The original is copied, never moved or modified. Maximum 128 MiB per file.",
                     );
                     egui::ComboBox::from_id_salt("original_kind")
                         .selected_text(edit.kind.to_string())

@@ -9,6 +9,63 @@ fn key(s: &str) -> String {
         .join(" ")
         .to_lowercase()
 }
+/// Search the entire recorded assertion, including provenance and its linked
+/// person/source labels. Terms are literal and case-insensitive. A match is
+/// discovery only, not an assessment of the evidence.
+pub(crate) fn claim_matches(
+    c: &EvidenceClaim,
+    people: &[Person],
+    sources: &[Source],
+    query: &str,
+) -> bool {
+    let query = key(query);
+    if query.is_empty() {
+        return true;
+    }
+    let mut text = vec![
+        c.field.clone(),
+        c.proposed_value.clone(),
+        c.status.to_string(),
+        c.source_kind.to_string(),
+        c.information_kind.to_string(),
+        c.evidence_kind.to_string(),
+    ];
+    text.extend(
+        [
+            &c.locator,
+            &c.transcription,
+            &c.translation,
+            &c.translation_notes,
+            &c.rationale,
+        ]
+        .into_iter()
+        .filter_map(|s| s.clone()),
+    );
+    if let Some(p) = people.iter().find(|p| p.id == c.person_id) {
+        text.push(p.display_name());
+        for n in &p.names {
+            text.extend(
+                [&n.prefix, &n.given, &n.surname, &n.suffix]
+                    .into_iter()
+                    .filter_map(|s| s.clone()),
+            );
+        }
+    }
+    if let Some(s) = sources.iter().find(|s| s.id == c.source_id) {
+        text.push(s.title.clone());
+        text.extend(
+            [&s.author, &s.publication, &s.repository, &s.notes]
+                .into_iter()
+                .filter_map(|s| s.clone()),
+        );
+        if let Some(year) = s.year {
+            text.push(year.to_string());
+        }
+    }
+    let haystack = key(&text.join(" "));
+    query.split_whitespace().all(|term| haystack.contains(term))
+}
+
 type GroupKey = (PersonId, String);
 struct Group<'a> {
     person: PersonId,
@@ -19,6 +76,8 @@ struct Group<'a> {
 }
 fn groups<'a>(
     claims: &'a [EvidenceClaim],
+    people: &[Person],
+    sources: &[Source],
     person: Option<&PersonId>,
     query: &str,
 ) -> Vec<Group<'a>> {
@@ -32,13 +91,12 @@ fn groups<'a>(
             .or_default()
             .push(claim);
     }
-    let q = key(query);
     let mut result: Vec<_> = index
         .into_values()
         .filter_map(|mut claims| {
             if !claims
                 .iter()
-                .any(|c| key(&c.field).contains(&q) || key(&c.proposed_value).contains(&q))
+                .any(|c| claim_matches(c, people, sources, query))
             {
                 return None;
             }
@@ -337,7 +395,7 @@ impl Studio {
         person: Option<&PersonId>,
         query: &str,
     ) -> Option<Action> {
-        let groups = groups(claims, person, query);
+        let groups = groups(claims, people, sources, person, query);
         let count = groups.iter().filter(|g| g.values > 1).count();
         ui.label(
             egui::RichText::new(format!(
@@ -499,6 +557,53 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
+    fn evidence_search_matches_provenance_and_keeps_competing_readings() {
+        let mut p = Person::new(Sex::Unknown);
+        p.names.push(PersonName {
+            given: Some("Ada".into()),
+            surname: Some("Example".into()),
+            prefix: None,
+            suffix: None,
+            name_type: NameType::Birth,
+        });
+        let mut s = Source::new("Parish register");
+        s.notes = Some("Archive shelfmark S171".into());
+        let mut a = EvidenceClaim::new(p.id.clone(), s.id.clone());
+        a.field = "Mother".into();
+        a.proposed_value = "Reading A".into();
+        a.locator = Some("Sheet 19B".into());
+        a.transcription = Some("Original wording".into());
+        a.translation = Some("Translated statement".into());
+        a.translation_notes = Some("Translator provenance".into());
+        a.rationale = Some("Unresolved conflict with Bible".into());
+        let mut b = a.clone();
+        b.id = ClaimId::new();
+        b.proposed_value = "Reading B".into();
+        b.rationale = None;
+        b.locator = None;
+        let people = [p];
+        let sources = [s];
+        for q in [
+            "sheet 19b",
+            "original wording",
+            "translated statement",
+            "translator provenance",
+            "conflict Bible",
+            "example S171",
+            "unresolved",
+            "parish register",
+        ] {
+            assert!(claim_matches(&a, &people, &sources, q), "{q}");
+        }
+        assert!(!claim_matches(&a, &people, &sources, "missing token"));
+        assert!(!claim_matches(&b, &people, &sources, "conflict Bible"));
+        let all = [a, b];
+        let groups = groups(&all, &people, &sources, None, "conflict Bible");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].claims.len(), 2);
+    }
+
+    #[test]
     fn groups_preserve_alternatives_and_do_not_mix_people_or_count_sources_as_votes() {
         let p = PersonId::new();
         let s = SourceId::new();
@@ -515,12 +620,12 @@ mod tests {
         d.person_id = PersonId::new();
         d.id = ClaimId::new();
         let all = [a, b, c, d];
-        let results = groups(&all, Some(&p), "Reading A");
+        let results = groups(&all, &[], &[], Some(&p), "Reading A");
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].claims.len(), 3);
         assert_eq!(results[0].values, 2);
         assert_eq!(results[0].sources, 1);
-        assert_eq!(groups(&all, None, "").len(), 2);
+        assert_eq!(groups(&all, &[], &[], None, "").len(), 2);
     }
 
     #[test]
@@ -540,7 +645,7 @@ mod tests {
         c.field = "Mother".into();
         c.proposed_value = "Reading B".into();
         let claims = [a, b, c];
-        let groups = groups(&claims, Some(&p.id), "");
+        let groups = groups(&claims, &[], &[], Some(&p.id), "");
         let g = &groups[0];
         assert_eq!(shared_sources(&g.claims), vec![s.id.clone()]);
         let people = [p.clone()];

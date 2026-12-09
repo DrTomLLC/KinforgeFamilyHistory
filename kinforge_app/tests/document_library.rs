@@ -71,7 +71,7 @@ fn large_document_library_backup_recovery_and_limits() {
     let mut documents = Vec::new();
     for index in 0..5 {
         let size = if index < 4 {
-            MAX_ORIGINAL_BYTES
+            32 * 1024 * 1024
         } else {
             1024 * 1024
         };

@@ -2731,6 +2731,40 @@ mod tests {
     }
 
     #[test]
+    fn schema_eighteen_original_migration_preserves_prior_bytes_and_accepts_larger_file() {
+        let db = make_db();
+        let old = Media::new("Existing original", MediaType::Document);
+        let new = Media::new("Larger original", MediaType::Document);
+        db.insert_media(&old).unwrap();
+        db.insert_media(&new).unwrap();
+        let original = crate::originals::ManagedOriginal::new(
+            old.id.clone(),
+            "old.txt".into(),
+            b"unchanged archival bytes".to_vec(),
+        )
+        .unwrap();
+        db.insert_original(&original).unwrap();
+        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DELETE FROM schema_version WHERE version=18;").unwrap();
+        let large = crate::originals::ManagedOriginal::new(
+            new.id.clone(),
+            "large.bin".into(),
+            vec![42; 33 * 1024 * 1024],
+        )
+        .unwrap();
+        assert!(db.insert_original(&large).is_err());
+        run_migrations(&db.conn).unwrap();
+        assert_eq!(db.get_original(&old.id).unwrap(), original);
+        db.insert_original(&large).unwrap();
+        assert_eq!(db.get_original(&new.id).unwrap(), large);
+        assert!(db.insert_original(&large).is_err());
+        let count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM managed_originals", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
     fn fulltext_schema_sixteen_upgrade_rebuilds_stale_derived_data() {
         let db = make_db();
         let person = make_person("actualname", "Surname", Sex::Unknown);
@@ -2743,7 +2777,7 @@ mod tests {
                     .unwrap();
             }
         }
-        db.conn.execute_batch("DROP TABLE fts_state; DELETE FROM schema_version WHERE version=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
+        db.conn.execute_batch("DROP TABLE fts_state; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
         run_migrations(&db.conn).unwrap();
         assert!(db.search_fulltext("staletoken").unwrap().is_empty());
         assert_eq!(

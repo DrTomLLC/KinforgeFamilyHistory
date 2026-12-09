@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 17;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 18;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -137,6 +137,38 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
             }
         }
         tx.execute("INSERT INTO schema_version (version) VALUES (17)", [])?;
+    }
+    if version < 18 {
+        // Preserve every immutable original and its media foreign key. The
+        // existing aggregate portable budget is also the new per-file bound.
+        tx.execute_batch(&format!(
+            "CREATE TABLE managed_originals_v18 (
+                media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL,
+                sha256 TEXT NOT NULL CHECK(length(sha256) = 64),
+                data BLOB NOT NULL CHECK(length(data) <= {})
+             );
+             INSERT INTO managed_originals_v18(media_id,filename,sha256,data)
+             SELECT media_id,filename,sha256,data FROM managed_originals;",
+            crate::originals::MAX_ORIGINAL_BYTES
+        ))?;
+        let identical: bool = tx.query_row(
+            "SELECT (SELECT COUNT(*) FROM managed_originals) =
+                    (SELECT COUNT(*) FROM managed_originals_v18)
+              AND NOT EXISTS(
+                SELECT 1 FROM managed_originals o
+                LEFT JOIN managed_originals_v18 n ON n.media_id=o.media_id
+                WHERE n.media_id IS NULL OR n.filename<>o.filename
+                   OR n.sha256<>o.sha256 OR n.data<>o.data
+              )",
+            [],
+            |r| r.get(0),
+        )?;
+        if !identical {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        tx.execute_batch("DROP TABLE managed_originals; ALTER TABLE managed_originals_v18 RENAME TO managed_originals;")?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (18)", [])?;
     }
     tx.commit()?;
     Ok(())
