@@ -55,6 +55,11 @@ const FOUNDATION_VIEWS: &[(&str, Tab)] = &[
     ("relationship-dialog", Tab::People),
     ("event-editor", Tab::People),
 ];
+const RELATIONSHIP_VIEWS: &[(&str, Tab)] = &[
+    ("profile-family", Tab::People),
+    ("relationship-edit", Tab::People),
+    ("relationship-removal", Tab::People),
+];
 struct Capture {
     views: &'static [(&'static str, Tab)],
     app: KinforgeApp,
@@ -72,6 +77,21 @@ impl Capture {
         self.app.current_tab = tab;
         self.app.show_add_relationship = name == "relationship-dialog";
         self.app.edit_event = None;
+        self.app.edit_relationship = None;
+        self.app.delete_relationship = None;
+        if matches!(name, "relationship-edit" | "relationship-removal") {
+            let rel = self
+                .app
+                .person_relationships
+                .first()
+                .cloned()
+                .expect("Recorded QA relationship");
+            if name == "relationship-edit" {
+                self.app.edit_relationship = Some((rel.clone(), rel));
+            } else {
+                self.app.delete_relationship = Some(rel);
+            }
+        }
         if self.app.show_add_relationship {
             let owner = self
                 .app
@@ -292,7 +312,8 @@ pub(super) fn run() -> eframe::Result {
         None => VIEWS,
         Some("tree") => TREE_VIEWS,
         Some("foundation") => FOUNDATION_VIEWS,
-        _ => panic!("Expected optional tree or foundation QA scope"),
+        Some("relationships") => RELATIONSHIP_VIEWS,
+        _ => panic!("Expected optional tree, foundation or relationships QA scope"),
     };
     assert!(
         args.next().is_none()

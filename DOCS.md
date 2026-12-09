@@ -890,3 +890,7 @@ Settings offers persistent Compact (90%), Standard (100%) and Large (115%) inter
 
 ### Preference recovery and exact-record navigation (2026-12-09)
 Independent theme and size reset controls persist defaults even when the active value is already the default, repairing invalid saved preferences. Save failures do not apply the requested value or overwrite valid prior settings. Add Relationship requires a valid other person before Save is enabled; the selected record shows recorded vital dates, including multiple-date indications. Search matches recorded name variants; exact identity and direction are preserved even for same-name people. Library text search opens the exact matching event in its owning person's editor, and reports a blocked navigation when an event, source or place editor is already open rather than overwriting a draft. No relationship is inferred from matching names or dates.
+
+
+### Reviewed relationship editing and removal (2026-12-09)
+Both edit endpoints support recorded-name search, identity disambiguation and a virtualized picker, with the opposite endpoint excluded. Save requires two distinct existing people. Long evidence notes remain scrollable without obscuring the action buttons. Reviewed removal compares the expected record within the same reserved transaction as deletion, preserving newer changes and requiring the normal protected recovery point. Restoration is non-destructive to the original library.

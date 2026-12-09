@@ -883,6 +883,18 @@ impl Application {
         self.protected_atomic(true, || self.db.delete_relationship(id))
     }
 
+    /// Compare the reviewed record under the same write reservation as removal.
+    pub fn delete_relationship_checked(&self, expected: &Relationship) -> KinforgeResult<()> {
+        self.protected_atomic(true, || {
+            if self.db.get_relationship(&expected.id)? != *expected {
+                return Err(KinforgeError::Validation(
+                    "Relationship changed; review before removal".into(),
+                ));
+            }
+            self.db.delete_relationship(&expected.id)
+        })
+    }
+
     pub fn get_relationship(&self, id: &RelationshipId) -> KinforgeResult<Relationship> {
         self.db.get_relationship(id)
     }

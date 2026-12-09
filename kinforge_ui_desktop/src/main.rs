@@ -540,6 +540,7 @@ struct KinforgeApp {
     edit_person: Option<(Person, Person)>,
     edit_event: Option<EventEdit>,
     edit_relationship: Option<(Relationship, Relationship)>,
+    edit_rel_search: [String; 2],
     delete_relationship: Option<Relationship>,
     event_owner: Option<PersonId>,
     relationship_owner: Option<PersonId>,
@@ -639,6 +640,7 @@ impl KinforgeApp {
             edit_person: None,
             edit_event: None,
             edit_relationship: None,
+            edit_rel_search: Default::default(),
             delete_relationship: None,
             event_owner: None,
             relationship_owner: None,
@@ -1412,6 +1414,7 @@ impl KinforgeApp {
             let mut save = false;
             let mut cancel = false;
             egui::Window::new("Edit relationship")
+                .default_width(420.)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     egui::ComboBox::from_id_salt("edit_rel_type")
@@ -1435,32 +1438,44 @@ impl KinforgeApp {
                             }
                         });
                     ui.label("First person (parent for parent-type relationships)");
-                    egui::ComboBox::from_id_salt("rel_first")
-                        .selected_text(self.person_label(&draft.person1_id))
-                        .show_ui(ui, |ui| {
-                            for p in &self.people {
-                                ui.selectable_value(
-                                    &mut draft.person1_id,
-                                    p.id.clone(),
-                                    p.display_name(),
-                                );
-                            }
-                        });
+                    relationship_endpoint_picker(
+                        ui,
+                        "rel_first",
+                        &self.people,
+                        &mut self.edit_rel_search[0],
+                        &mut draft.person1_id,
+                        &draft.person2_id,
+                    );
                     ui.label("Second person (child for parent-type relationships)");
-                    egui::ComboBox::from_id_salt("rel_second")
-                        .selected_text(self.person_label(&draft.person2_id))
-                        .show_ui(ui, |ui| {
-                            for p in &self.people {
-                                ui.selectable_value(
-                                    &mut draft.person2_id,
-                                    p.id.clone(),
-                                    p.display_name(),
-                                );
-                            }
+                    relationship_endpoint_picker(
+                        ui,
+                        "rel_second",
+                        &self.people,
+                        &mut self.edit_rel_search[1],
+                        &mut draft.person2_id,
+                        &draft.person1_id,
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("relationship-notes")
+                        .max_height(120.)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            edit_optional(
+                                ui,
+                                "Relationship evidence notes",
+                                &mut draft.notes,
+                                true,
+                            );
                         });
-                    edit_optional(ui, "Relationship evidence notes", &mut draft.notes, true);
                     ui.horizontal(|ui| {
-                        save = tracked_action(ui, "Save relationship").clicked();
+                        let valid = draft.person1_id != draft.person2_id
+                            && self.people.iter().any(|p| p.id == draft.person1_id)
+                            && self.people.iter().any(|p| p.id == draft.person2_id);
+                        save = tracked_control(
+                            ui.add_enabled(valid, egui::Button::new("Save relationship")),
+                            "Save relationship",
+                        )
+                        .clicked();
                         cancel = ui.button("Cancel").clicked();
                     });
                 });
@@ -1491,19 +1506,14 @@ impl KinforgeApp {
             egui::Window::new("Remove relationship?").open(&mut open).show(ctx,|ui|{
                 ui.label(format!("{} — {} — {}",self.person_label(&rel.person1_id),rel.rel_type,self.person_label(&rel.person2_id)));
                 ui.label("A verified recovery snapshot is required. People and their other records are retained.");
-                ui.horizontal(|ui|{delete=ui.button("Confirm removal").clicked();cancel=ui.button("Cancel").clicked();});
+                ui.horizontal(|ui|{delete=tracked_action(ui,"Confirm removal").clicked();cancel=ui.button("Cancel").clicked();});
             });
             if delete {
-                match self.app.as_ref().map(|a| {
-                    a.get_relationship(&rel.id).and_then(|current| {
-                        if current != rel {
-                            return Err(kinforge_core::KinforgeError::Validation(
-                                "Relationship changed; review before removal".into(),
-                            ));
-                        }
-                        a.delete_relationship(&rel.id)
-                    })
-                }) {
+                match self
+                    .app
+                    .as_ref()
+                    .map(|a| a.delete_relationship_checked(&rel))
+                {
                     Some(Ok(())) => {
                         self.refresh_selected_person();
                         self.status_msg = "Relationship removed.".into();
@@ -2297,6 +2307,7 @@ impl KinforgeApp {
                                 }
                                 ui.horizontal(|ui| {
                                     if ui.small_button("Edit").clicked() && self.edit_relationship.is_none() {
+                                        self.edit_rel_search=Default::default();
                                         self.edit_relationship=Some((rel.clone(),rel.clone()));
                                     }
                                     if ui.small_button("Remove").clicked() && self.delete_relationship.is_none() {
@@ -4085,6 +4096,55 @@ fn tracked_action(ui: &mut egui::Ui, label: &str) -> egui::Response {
     tracked_control(ui.button(label), label)
 }
 
+fn relationship_endpoint_picker(
+    ui: &mut egui::Ui,
+    key: &str,
+    people: &[Person],
+    query: &mut String,
+    selected: &mut PersonId,
+    excluded: &PersonId,
+) {
+    let label = people
+        .iter()
+        .find(|p| p.id == *selected)
+        .map(|p| format!("{} [{}]", p.display_name(), &p.id.as_str()[..8]))
+        .unwrap_or_else(|| "Select person".into());
+    let response = egui::ComboBox::from_id_salt(key)
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(query).hint_text("Search recorded names"));
+            let search = kinforge_core::models::RecordedNameSearch::new(query);
+            let matches: Vec<_> = people
+                .iter()
+                .filter(|p| {
+                    p.id != *excluded
+                        && (search.is_empty() || p.names.iter().any(|n| search.matches(n)))
+                })
+                .collect();
+            ui.small(format!("{} matching people", matches.len()));
+            egui::ScrollArea::vertical().max_height(240.).show_rows(
+                ui,
+                24.,
+                matches.len(),
+                |ui, range| {
+                    for p in &matches[range] {
+                        let id = p.id.as_str();
+                        tracked_control(
+                            ui.selectable_value(
+                                selected,
+                                p.id.clone(),
+                                format!("{} [{}]", p.display_name(), &id[..8]),
+                            ),
+                            &format!("{key}:{id}"),
+                        )
+                        .on_hover_text(id);
+                    }
+                },
+            );
+        });
+    tracked_control(response.response, key);
+}
+
 fn relationship_label(rel: &Relationship, person: &PersonId) -> String {
     let first = &rel.person1_id == person;
     match rel.rel_type {
@@ -5066,6 +5126,76 @@ mod full_window_acceptance {
             app.app.as_ref().unwrap().get_event(&second.id).unwrap(),
             second
         );
+    }
+
+    #[test]
+    fn relationship_edit_picker_and_removal_preserve_exact_record_identity() {
+        let mut app = KinforgeApp::new();
+        let library = Application::open_in_memory().unwrap();
+        let focal = library
+            .add_person(Some("Focal"), Some("Example"), Sex::Unknown, None)
+            .unwrap();
+        let a = library
+            .add_person(Some("Alex"), Some("Example"), Sex::Unknown, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Alex"), Some("Example"), Sex::Unknown, None)
+            .unwrap();
+        let original = library
+            .add_relationship(
+                RelationshipType::ParentChild,
+                focal.id.clone(),
+                a.id.clone(),
+                Some("Evidence"),
+            )
+            .unwrap();
+        app.app = Some(library);
+        app.refresh_people();
+        app.selected_person_id = Some(focal.id.clone());
+        app.refresh_selected_person();
+        app.current_tab = Tab::People;
+        app.edit_relationship = Some((original.clone(), original.clone()));
+        app.edit_rel_search[1] = "example alex".into();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut app, size, "rel_second");
+        assert!(!ACTION_RECTS.with(|r| r
+            .borrow()
+            .contains_key(&format!("rel_second:{}", focal.id.as_str()))));
+        click(
+            &ctx,
+            &mut app,
+            size,
+            &format!("rel_second:{}", b.id.as_str()),
+        );
+        click(&ctx, &mut app, size, "Save relationship");
+        let revised = app
+            .app
+            .as_ref()
+            .unwrap()
+            .get_relationship(&original.id)
+            .unwrap();
+        assert_eq!(revised.person2_id, b.id);
+        assert_eq!(revised.notes, original.notes);
+        app.delete_relationship = Some(original.clone());
+        click(&ctx, &mut app, size, "Confirm removal");
+        assert_eq!(
+            app.app
+                .as_ref()
+                .unwrap()
+                .get_relationship(&original.id)
+                .unwrap(),
+            revised
+        );
+        assert!(app.status_msg.contains("changed"));
+        app.delete_relationship = Some(revised);
+        click(&ctx, &mut app, size, "Confirm removal");
+        let lib = app.app.as_ref().unwrap();
+        assert!(lib.get_relationship(&original.id).is_err());
+        assert_eq!(lib.get_person(&a.id).unwrap(), a);
+        assert_eq!(lib.get_person(&b.id).unwrap(), b);
+        assert_eq!(lib.get_person(&focal.id).unwrap(), focal);
     }
 
     #[test]

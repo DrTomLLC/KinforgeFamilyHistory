@@ -196,6 +196,58 @@ fn delete_relationship() {
 // ── Source and Citation ───────────────────────────────────────────────────────
 
 #[test]
+fn checked_relationship_removal_preserves_newer_record_and_restores_reviewed_link() {
+    use kinforge_config::Config;
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Temp(std::env::temp_dir().join(format!("kf-rel-recovery-{}", PersonId::new())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let config = |name: &str| Config {
+        database_path: dir.0.join(name),
+        backup_on_open: false,
+        backup_on_close: false,
+        ..Config::default()
+    };
+    let a = Application::open(config("family.db")).unwrap();
+    let p = a.add_person(Some("A"), None, Sex::Unknown, None).unwrap();
+    let q = a.add_person(Some("B"), None, Sex::Unknown, None).unwrap();
+    let original = a
+        .add_relationship(RelationshipType::Sibling, p.id.clone(), q.id.clone(), None)
+        .unwrap();
+    let mut revised = original.clone();
+    revised.notes = Some("Newer reviewed evidence".into());
+    a.update_relationship_checked(&original, revised.clone())
+        .unwrap();
+    assert!(a.delete_relationship_checked(&original).is_err());
+    assert_eq!(a.get_relationship(&original.id).unwrap(), revised);
+    a.delete_relationship_checked(&revised).unwrap();
+    assert!(a.get_relationship(&original.id).is_err());
+    assert_eq!(a.get_person(&p.id).unwrap(), p);
+    assert_eq!(a.get_person(&q.id).unwrap(), q);
+    let points = a.recovery_details().unwrap().points;
+    let mut recovered = false;
+    for (i, point) in points.iter().enumerate() {
+        let name = format!("restored-{i}.db");
+        Application::restore_backup_to(&point.path, &dir.0.join(&name)).unwrap();
+        let copy = Application::open(config(&name)).unwrap();
+        if copy.get_relationship(&revised.id).ok() == Some(revised.clone()) {
+            assert_eq!(copy.get_person(&p.id).unwrap(), p);
+            assert_eq!(copy.get_person(&q.id).unwrap(), q);
+            recovered = true;
+            break;
+        }
+    }
+    assert!(
+        recovered,
+        "No recovery point contains the exact removed record"
+    );
+}
+
+#[test]
 fn source_crud() {
     let a = app();
     let src = a
