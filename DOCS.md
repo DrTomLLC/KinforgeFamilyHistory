@@ -858,3 +858,7 @@ The desktop people list, storage search and CLI PersonQuery share the RecordedNa
 
 ### Large-library people loading (2026-12-08)
 The complete people list is hydrated by one ordered LEFT JOIN, preserving unnamed people, all recorded variants, notes and row order. The desktop renders viewport-visible person rows rather than all matching rows; fixed-height labels truncate visually, with full names in hover text. Search still considers the complete library. The explicit synthetic benchmark compared identical 10,000-person, 20,000-name results: prior per-person hydration 77.44 ms, joined hydration 18.28 ms, selective literal search 15.65 ms. These are observed single-run in-memory Windows timings, not end-to-end production latency guarantees.
+
+
+### Broad recorded-name search (2026-12-08)
+Broad searches hydrate matching people with ordered joined queries in bounded 512-ID batches, without truncating results. A read savepoint keeps matching and hydration within one SQLite snapshot. Existing literal-name matching semantics remain unchanged. A synthetic on-disk benchmark of 25,000 people and 50,000 recorded names verified exact equality, with old per-person hydration alone 569.23 and 729.51 ms, complete broad searches including matching 277.07 and 521.96 ms, and selective searches 101.50 and 109.07 ms. These are observed warm/reopened-library timings, not guaranteed production latency; the old and new measured scopes differ.

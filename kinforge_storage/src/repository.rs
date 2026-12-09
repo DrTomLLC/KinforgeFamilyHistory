@@ -280,16 +280,27 @@ impl Database {
     /// Hydrate the ordered library in one query, preserving unnamed people and
     /// every name variant. Avoid the previous two additional queries per person.
     pub fn list_people(&self) -> KinforgeResult<Vec<Person>> {
+        self.hydrate_people(None)
+    }
+
+    /// A bounded set of matching IDs may use the same joined hydration.
+    /// IDs are supplied in insertion order; each batch preserves that order.
+    fn hydrate_people(&self, ids: Option<&[String]>) -> KinforgeResult<Vec<Person>> {
         let storage = |e: rusqlite::Error| KinforgeError::Storage(e.to_string());
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT p.id, p.sex, p.notes, n.name_type, n.given, n.surname, n.prefix, n.suffix
+        let filter = match ids {
+            Some([]) => return Ok(Vec::new()),
+            Some(ids) => format!(" WHERE p.id IN ({})", vec!["?"; ids.len()].join(",")),
+            None => String::new(),
+        };
+        let sql = format!(
+            "SELECT p.id, p.sex, p.notes, n.name_type, n.given, n.surname, n.prefix, n.suffix
              FROM people p LEFT JOIN person_names n ON n.person_id = p.id
-             ORDER BY p.rowid, n.sort_order, n.rowid",
-            )
+             {filter} ORDER BY p.rowid, n.sort_order, n.rowid"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql).map_err(storage)?;
+        let mut rows = stmt
+            .query(rusqlite::params_from_iter(ids.unwrap_or_default().iter()))
             .map_err(storage)?;
-        let mut rows = stmt.query([]).map_err(storage)?;
         let mut people: Vec<Person> = Vec::new();
         let mut previous = String::new();
         while let Some(row) = rows.next().map_err(storage)? {
@@ -337,6 +348,12 @@ impl Database {
         if search.is_empty() {
             return self.list_people();
         }
+        // A read savepoint keeps name matching and person hydration on the
+        // same committed snapshot even if another connection edits names.
+        self.atomic(|| self.search_recorded_names(&search))
+    }
+
+    fn search_recorded_names(&self, search: &RecordedNameSearch) -> KinforgeResult<Vec<Person>> {
         let mut stmt = self
             .conn
             .prepare(
@@ -369,13 +386,13 @@ impl Database {
             }
         }
 
-        ids.iter()
-            .map(|id| {
-                let pid =
-                    PersonId::from_str(id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-                self.get_person(&pid)
-            })
-            .collect()
+        // Stay below SQLite's historical 999 bind-variable limit. This is a
+        // batch size, never a result limit; every matched ID is hydrated.
+        let mut people = Vec::with_capacity(ids.len());
+        for batch in ids.chunks(512) {
+            people.extend(self.hydrate_people(Some(batch))?);
+        }
+        Ok(people)
     }
 
     pub fn person_count(&self) -> KinforgeResult<u64> {
@@ -2315,6 +2332,94 @@ mod tests {
         let search_ms = start.elapsed().as_secs_f64() * 1000.;
         assert_eq!(hits, vec![expected[9999].clone()]);
         println!("10000 people, 20000 recorded names; old hydration {old_ms:.2} ms, joined hydration {new_ms:.2} ms, selective literal search {search_ms:.2} ms; exact result equality");
+    }
+
+    #[test]
+    fn broad_name_search_hydrates_every_batch_and_preserves_variants() {
+        let db = make_db();
+        let expected: Vec<_> = (0..1101)
+            .map(|i| {
+                let mut p = make_person(&format!("Given{i:04}"), "Common", Sex::Unknown);
+                let mut alias = p.names[0].clone();
+                alias.name_type = NameType::Married;
+                alias.surname = Some("Other".into());
+                p.names.push(alias);
+                p.notes = Some(format!("Notes {i}"));
+                p
+            })
+            .collect();
+        db.atomic(|| {
+            for p in &expected {
+                db.insert_person(p)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(db.search_people("Common").unwrap(), expected);
+        assert_eq!(db.search_people("Other").unwrap(), expected);
+        assert_eq!(
+            db.search_people("Given1100 Common").unwrap(),
+            vec![expected[1100].clone()]
+        );
+        assert!(db.search_people("Common Other").unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "Synthetic on-disk 25000-person performance qualification; run explicitly"]
+    fn benchmark_on_disk_broad_and_selective_search() {
+        use std::time::Instant;
+        let dir = std::env::temp_dir().join(format!("kinforge-search-bench-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let cleanup = Cleanup(dir);
+        let path = cleanup.0.join("synthetic.db");
+        let db = Database::open(&path).unwrap();
+        let expected: Vec<_> = (0..25_000)
+            .map(|i| {
+                let mut p = make_person(&format!("Given{i:05}"), "Common", Sex::Unknown);
+                let mut alias = p.names[0].clone();
+                alias.name_type = NameType::AlsoKnownAs;
+                alias.surname = Some(format!("Alias{i:05}"));
+                p.names.push(alias);
+                p
+            })
+            .collect();
+        db.atomic(|| {
+            for p in &expected {
+                db.insert_person(p)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        let start = Instant::now();
+        let old: Vec<_> = expected
+            .iter()
+            .map(|p| db.get_person(&p.id).unwrap())
+            .collect();
+        let old_ms = start.elapsed().as_secs_f64() * 1000.;
+        let start = Instant::now();
+        let broad = db.search_people("Common").unwrap();
+        let broad_ms = start.elapsed().as_secs_f64() * 1000.;
+        let start = Instant::now();
+        let selective = db.search_people("Alias24999 Given24999").unwrap();
+        let selective_ms = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(old, expected);
+        assert_eq!(broad, expected);
+        assert_eq!(selective, vec![expected[24999].clone()]);
+        let bytes: u64 = std::fs::read_dir(&cleanup.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .sum();
+        println!("25000 people; 50000 recorded names; database files {bytes} bytes; previous hydration only {old_ms:.2} ms; broad search including scan and hydration {broad_ms:.2} ms; selective search {selective_ms:.2} ms; exact equality");
+        drop(db);
+        std::fs::remove_dir_all(&cleanup.0).unwrap();
     }
 
     #[test]
