@@ -17,6 +17,7 @@ pub(crate) enum Direction {
 pub(crate) struct Tree {
     pub direction: Direction,
     pub depth: usize,
+    all_connected: bool,
     pub zoom: f32,
     export_path: String,
     export_status: String,
@@ -37,6 +38,7 @@ impl Default for Tree {
         Self {
             direction: Direction::Family,
             depth: 4,
+            all_connected: true,
             zoom: 1.0,
             export_path: String::new(),
             export_status: String::new(),
@@ -89,7 +91,9 @@ fn graph(
         adjacency.entry(r.person1_id.clone()).or_default().push(r);
         adjacency.entry(r.person2_id.clone()).or_default().push(r);
     }
-    let depth = depth.clamp(1, 8);
+    // Unbounded traversal is still cycle-safe and respects the display budget.
+    let depth = depth.max(1);
+    let direct: Vec<_> = adjacency.get(root).into_iter().flatten().copied().collect();
     let mut levels = vec![vec![root.clone()]];
     let mut seen = HashSet::from([root.clone()]);
     let mut queue = VecDeque::from([(root.clone(), 0usize)]);
@@ -99,7 +103,7 @@ fn graph(
     while let Some((id, level)) = queue.pop_front() {
         if level
             >= if direction == Direction::Family {
-                1
+                2
             } else {
                 depth
             }
@@ -118,7 +122,28 @@ fn graph(
                     &r.person1_id
                 };
                 let include = match direction {
-                    Direction::Family | Direction::Extended => true,
+                    Direction::Family if level == 0 => true,
+                    Direction::Family => {
+                        // Shared parents, other parents of children, and children
+                        // of recorded partners. Preserve actual edges, not guesses.
+                        direct.iter().any(|link| {
+                            (parental(&link.rel_type)
+                                && link.person1_id == id
+                                && &link.person2_id == root
+                                && parental(&r.rel_type)
+                                && forward)
+                                || (parental(&link.rel_type)
+                                    && &link.person1_id == root
+                                    && link.person2_id == id
+                                    && parental(&r.rel_type)
+                                    && !forward)
+                                || (link.rel_type == RelationshipType::Spouse
+                                    && (link.person1_id == id || link.person2_id == id)
+                                    && parental(&r.rel_type)
+                                    && forward)
+                        })
+                    }
+                    Direction::Extended => true,
                     Direction::Ancestors => parental(&r.rel_type) && !forward,
                     Direction::Descendants => parental(&r.rel_type) && forward,
                 };
@@ -347,6 +372,8 @@ fn chart_rows(g: &Graph, direction: Direction) -> Vec<(String, Vec<PersonId>)> {
     let mut parents = Vec::new();
     let mut household = vec![focal.clone()];
     let mut children = Vec::new();
+    let mut siblings = Vec::new();
+    let mut connected = Vec::new();
     let mut others = Vec::new();
     for id in g.levels.iter().flatten().filter(|id| *id != focal) {
         let parent = g
@@ -369,13 +396,39 @@ fn chart_rows(g: &Graph, direction: Direction) -> Vec<(String, Vec<PersonId>)> {
         } else if spouse && !parent && !child {
             household.push(id.clone());
         } else {
-            others.push(id.clone());
+            let shared_parent = g.edges.iter().any(|a| {
+                parental(&a.rel_type)
+                    && a.person2_id == *focal
+                    && g.edges.iter().any(|b| {
+                        parental(&b.rel_type) && b.person1_id == a.person1_id && b.person2_id == *id
+                    })
+            });
+            let direct_sibling = g.edges.iter().any(|r| {
+                matches!(
+                    r.rel_type,
+                    RelationshipType::Sibling | RelationshipType::HalfSibling
+                ) && ((r.person1_id == *focal && r.person2_id == *id)
+                    || (r.person2_id == *focal && r.person1_id == *id))
+            });
+            let direct = g.edges.iter().any(|r| {
+                (r.person1_id == *focal && r.person2_id == *id)
+                    || (r.person2_id == *focal && r.person1_id == *id)
+            });
+            if direct_sibling || shared_parent {
+                siblings.push(id.clone());
+            } else if !direct {
+                connected.push(id.clone());
+            } else {
+                others.push(id.clone());
+            }
         }
     }
     [
         ("Parents", parents),
         ("Individual and recorded spouses", household),
+        ("Siblings / shared recorded parents", siblings),
         ("Children", children),
+        ("Other parents of children / partner's children", connected),
         ("Other recorded relationships", others),
     ]
     .into_iter()
@@ -507,8 +560,18 @@ impl Tree {
             ui.selectable_value(&mut self.direction, Direction::Extended, "Extended network");
             ui.selectable_value(&mut self.direction, Direction::Ancestors, "Ancestors");
             ui.selectable_value(&mut self.direction, Direction::Descendants, "Descendants");
-            if self.direction != Direction::Family {
-                ui.add(egui::Slider::new(&mut self.depth, 1..=8).text("Generations"));
+            if self.direction == Direction::Extended {
+                ui.checkbox(&mut self.all_connected, "All connected relatives");
+            }
+            if self.direction != Direction::Family
+                && !(self.direction == Direction::Extended && self.all_connected)
+            {
+                let label = if self.direction == Direction::Extended {
+                    "Link distance"
+                } else {
+                    "Generations"
+                };
+                ui.add(egui::Slider::new(&mut self.depth, 1..=32).text(label));
             }
             if !self.show_spatial {
                 ui.add(egui::Slider::new(&mut self.zoom, 0.6..=1.6).text("Zoom"));
@@ -623,7 +686,21 @@ impl Tree {
         } else {
             relationships
         };
-        let g = graph(focal, records, people, self.direction, self.depth);
+        let depth = if self.direction == Direction::Extended && self.all_connected {
+            usize::MAX
+        } else {
+            self.depth
+        };
+        let g = graph(focal, records, people, self.direction, depth);
+        let visible = g.levels.iter().map(Vec::len).sum::<usize>();
+        ui.label(format!(
+            "{visible} of {} library individuals | {} recorded links",
+            people.len(),
+            g.edges.len()
+        ));
+        if visible < people.len() {
+            ui.small("Some people are outside this scope or unconnected. Extended network / All connected relatives explores the connected family.");
+        }
         if g.truncated {
             ui.colored_label(
                 egui::Color32::YELLOW,
@@ -1142,14 +1219,14 @@ mod presentation_tests {
             vec![
                 "Parents",
                 "Individual and recorded spouses",
-                "Children",
-                "Other recorded relationships"
+                "Siblings / shared recorded parents",
+                "Children"
             ]
         );
         assert_eq!(rows[0].1, vec![id(1)]);
         assert_eq!(rows[1].1, vec![id(0), id(2)]);
-        assert_eq!(rows[2].1, vec![id(3)]);
-        assert_eq!(rows[3].1, vec![id(4)]);
+        assert_eq!(rows[2].1, vec![id(4)]);
+        assert_eq!(rows[3].1, vec![id(3)]);
         assert_eq!(
             rows.iter()
                 .flat_map(|(_, r)| r)
@@ -1158,6 +1235,70 @@ mod presentation_tests {
             5
         );
     }
+    #[test]
+    fn immediate_family_includes_indirect_relatives_without_inventing_edges() {
+        let people: Vec<_> = (0..9).map(|_| Person::new(Sex::Unknown)).collect();
+        let id = |n: usize| people[n].id.clone();
+        let edge = |a, b| Relationship::new(RelationshipType::ParentChild, id(a), id(b));
+        let links = vec![
+            edge(1, 0),
+            edge(1, 2),
+            edge(0, 3),
+            edge(4, 3),
+            Relationship::new(RelationshipType::Spouse, id(0), id(5)),
+            edge(5, 6),
+            edge(7, 2),
+        ];
+        let g = graph(&id(0), &links, &people, Direction::Family, 1);
+        let seen: HashSet<_> = g.levels.iter().flatten().cloned().collect();
+        assert_eq!(seen, (0..7).map(id).collect());
+        assert_eq!(g.edges.len(), 6);
+        assert!(!g
+            .edges
+            .iter()
+            .any(|r| r.rel_type == RelationshipType::Sibling));
+        let rows = chart_rows(&g, Direction::Family);
+        assert!(rows
+            .iter()
+            .any(|(label, row)| label.starts_with("Siblings") && row == &vec![id(2)]));
+        assert!(rows
+            .iter()
+            .any(|(label, row)| label.starts_with("Other parents")
+                && row.len() == 2
+                && row.contains(&id(4))
+                && row.contains(&id(6))));
+    }
+
+    #[test]
+    fn all_connected_traverses_beyond_eight_links_and_excludes_unconnected() {
+        let people: Vec<_> = (0..22).map(|_| Person::new(Sex::Unknown)).collect();
+        let links: Vec<_> = (0..19)
+            .map(|n| {
+                Relationship::new(
+                    RelationshipType::ParentChild,
+                    people[n].id.clone(),
+                    people[n + 1].id.clone(),
+                )
+            })
+            .collect();
+        let g = graph(
+            &people[0].id,
+            &links,
+            &people,
+            Direction::Extended,
+            usize::MAX,
+        );
+        assert_eq!(g.levels.iter().map(Vec::len).sum::<usize>(), 20);
+        assert_eq!(g.edges.len(), 19);
+        assert!(!g.truncated);
+        assert_eq!(
+            graph(&people[0].id, &links, &people, Direction::Extended, 8)
+                .levels
+                .len(),
+            9
+        );
+    }
+
     #[test]
     fn vital_labels_preserve_precision_and_flag_competing_recorded_dates() {
         let id = PersonId::new();

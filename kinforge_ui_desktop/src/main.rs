@@ -1839,7 +1839,7 @@ impl KinforgeApp {
                         .hint_text("Search names")
                         .desired_width(180.0),
                 );
-                let filter = self.tree_search.to_lowercase();
+                let filter = kinforge_core::models::RecordedNameSearch::new(&self.tree_search);
                 let title = chosen
                     .as_ref()
                     .and_then(|id| self.people.iter().find(|p| p.id == *id))
@@ -1849,12 +1849,7 @@ impl KinforgeApp {
                     .selected_text(title)
                     .show_ui(ui, |ui| {
                         for p in &self.people {
-                            if filter.is_empty()
-                                || p.names
-                                    .iter()
-                                    .any(|n| n.full_name().to_lowercase().contains(&filter))
-                                || p.display_name().to_lowercase().contains(&filter)
-                            {
+                            if filter.is_empty() || p.names.iter().any(|n| filter.matches(n)) {
                                 ui.selectable_value(
                                     &mut chosen,
                                     Some(p.id.clone()),
