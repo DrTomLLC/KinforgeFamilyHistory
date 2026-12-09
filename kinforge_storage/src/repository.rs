@@ -2544,6 +2544,80 @@ mod tests {
     }
 
     #[test]
+    fn fulltext_changes_across_connections_and_reopen_remain_visible() {
+        let dir = std::env::temp_dir().join(format!("kinforge-fts-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let cleanup = Cleanup(dir);
+        let path = cleanup.0.join("synthetic.db");
+        let reader = Database::open(&path).unwrap();
+        let writer = Database::open(&path).unwrap();
+        let mut person = make_person("firsttoken", "Surname", Sex::Unknown);
+        writer.insert_person(&person).unwrap();
+        assert_eq!(reader.search_fulltext("firsttoken").unwrap().len(), 1);
+        person.names[0].given = Some("secondtoken".into());
+        writer.update_person(&person).unwrap();
+        assert!(reader.search_fulltext("firsttoken").unwrap().is_empty());
+        assert_eq!(
+            reader.search_fulltext("secondtoken").unwrap()[0].entity_id,
+            person.id.as_str()
+        );
+        drop(reader);
+        let reader = Database::open(&path).unwrap();
+        let changes = reader.conn.total_changes();
+        assert_eq!(reader.search_fulltext("secondtoken").unwrap().len(), 1);
+        assert_eq!(reader.conn.total_changes(), changes);
+        writer.delete_person(&person.id).unwrap();
+        assert!(reader.search_fulltext("secondtoken").unwrap().is_empty());
+        drop(reader);
+        drop(writer);
+        std::fs::remove_dir_all(&cleanup.0).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Synthetic full-text index performance qualification; run explicitly"]
+    fn benchmark_fulltext_reuse() {
+        use std::time::Instant;
+        let db = make_db();
+        db.atomic(|| {
+            for i in 0..10_000 {
+                let mut person = make_person(&format!("Given{i:05}"), "Common", Sex::Unknown);
+                person.notes = Some(format!("Research note for unique{i:05}"));
+                db.insert_person(&person)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let start = Instant::now();
+        let first = db.search_fulltext("unique09999").unwrap();
+        let first_ms = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(first.len(), 1);
+        let changes = db.conn.total_changes();
+        let start = Instant::now();
+        for _ in 0..100 {
+            let result = db.search_fulltext("unique09999").unwrap();
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].entity_id, first[0].entity_id);
+            assert_eq!(result[0].snippet, first[0].snippet);
+        }
+        let reuse_ms = start.elapsed().as_secs_f64() * 1000. / 100.;
+        assert_eq!(db.conn.total_changes(), changes);
+        let start = Instant::now();
+        for _ in 0..5 {
+            db.rebuild_fts_index().unwrap();
+            let result = db.search_fulltext("unique09999").unwrap();
+            assert_eq!(result[0].entity_id, first[0].entity_id);
+        }
+        let rebuild_ms = start.elapsed().as_secs_f64() * 1000. / 5.;
+        println!("10000 people; 20000 indexed fragments; first dirty search {first_ms:.3} ms; 100 clean searches mean {reuse_ms:.3} ms; 5 forced rebuild searches mean {rebuild_ms:.3} ms; clean search zero database writes");
+    }
+
+    #[test]
     fn fulltext_schema_sixteen_upgrade_rebuilds_stale_derived_data() {
         let db = make_db();
         let person = make_person("actualname", "Surname", Sex::Unknown);
