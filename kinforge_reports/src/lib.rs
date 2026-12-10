@@ -670,6 +670,7 @@ fn append_vital_events(
         EventType::Baptism,
         EventType::Christening,
         EventType::AdultChristening,
+        EventType::Adoption,
         EventType::Marriage,
         EventType::DivorceFiled,
         EventType::Divorce,
@@ -694,14 +695,32 @@ fn append_vital_events(
                 Some(id) => format!("; recorded participant: {} ({id})", db.get_person(id)?.display_name()),
                 None => String::new(),
             };
+            let additional_parent = match &e.additional_parent_id {
+                Some(id) => format!("; recorded additional parent: {} ({id})", db.get_person(id)?.display_name()),
+                None => String::new(),
+            };
             out.push_str(&format!(
-                "         {:<10} {}{}{} (event {})\n",
+                "         {:<10} {}{}{}{} (event {})\n",
                 e.event_type.to_string().bright_cyan(),
                 date_str,
                 place_str,
                 participant,
+                additional_parent,
                 e.id
             ));
+            let mut citations = db.list_citations_for_event(&e.id)?;
+            citations.sort_by_key(|citation| citation.id.as_str());
+            for citation in citations {
+                let source = db.get_source(&citation.source_id)?;
+                let locator = citation.page.as_deref().unwrap_or("locator not recorded");
+                out.push_str(&format!(
+                    "           Source: {} ({locator}); recorded confidence: {}; citation {}\n",
+                    source.title, citation.confidence, citation.id
+                ));
+                if let Some(notes) = citation.notes {
+                    out.push_str(&format!("             Citation notes: {notes}\n"));
+                }
+            }
         }
     }
     Ok(())
@@ -2373,7 +2392,16 @@ mod family_report_integrity_tests {
         for event in [&first, &second, &marriage] {
             db.insert_event(event).unwrap();
         }
+        let source = Source::new("Synthetic parish register");
+        db.insert_source(&source).unwrap();
+        let mut citation = Citation::new(source.id.clone(), first.id.clone());
+        citation.page = Some("folio 17".into());
+        citation.notes = Some("Conflicting date retained".into());
+        db.insert_citation(&citation).unwrap();
         let report = family_group_sheet(&db, &root).unwrap();
+        assert!(report.contains("Synthetic parish register (folio 17)"));
+        assert!(report.contains("Conflicting date retained"));
+        assert!(report.contains(&citation.id.as_str()));
         assert!(report.contains(&first.date.unwrap().to_string()));
         assert!(report.contains(&second.date.unwrap().to_string()));
         assert!(report.contains(&first.id.as_str()));
