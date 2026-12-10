@@ -409,7 +409,16 @@ fn append_lineage(
                 }
             })
             .collect();
-        let people = ordered_people(db, ids)?;
+        let mut people = ordered_people(db, ids)?;
+        if ancestors {
+            // Stable sort preserves name/ID order within each role, while
+            // conventional numbered paternal slots precede maternal slots.
+            people.sort_by_key(|person| match person.sex {
+                Sex::Male => 0,
+                Sex::Female => 1,
+                Sex::Unknown => 2,
+            });
+        }
         let unique_slots = people.len() <= 2
             && people.iter().filter(|p| p.sex == Sex::Male).count() <= 1
             && people.iter().filter(|p| p.sex == Sex::Female).count() <= 1
@@ -652,7 +661,10 @@ fn append_vital_events(
     person_id: &PersonId,
     out: &mut String,
 ) -> KinforgeResult<()> {
-    let events = db.list_events_for_person(person_id)?;
+    let mut events = db.list_events_for_person(person_id)?;
+    events.sort_by_cached_key(|event| {
+        (event.date.as_ref().map(|date| date.to_string()), event.id.as_str())
+    });
     let vital_types = [
         EventType::Birth,
         EventType::Baptism,
@@ -674,17 +686,21 @@ fn append_vital_events(
                 .as_ref()
                 .map(|d| d.to_string().yellow().to_string())
                 .unwrap_or_else(|| "?".bright_black().to_string());
-            let place_str = e
-                .place_id
-                .as_ref()
-                .and_then(|pid| db.get_place(pid).ok())
-                .map(|pl| format!(" @ {}", pl.name.green()))
-                .unwrap_or_default();
+            let place_str = match &e.place_id {
+                Some(id) => format!(" @ {}", db.get_place(id)?.name.green()),
+                None => String::new(),
+            };
+            let participant = match &e.partner_id {
+                Some(id) => format!("; recorded participant: {} ({id})", db.get_person(id)?.display_name()),
+                None => String::new(),
+            };
             out.push_str(&format!(
-                "         {:<10} {}{}\n",
+                "         {:<10} {}{}{} (event {})\n",
                 e.event_type.to_string().bright_cyan(),
                 date_str,
-                place_str
+                place_str,
+                participant,
+                e.id
             ));
         }
     }
@@ -2341,6 +2357,29 @@ mod family_report_integrity_tests {
         }
         assert_eq!(number, "340282366920938463463374607431768211456");
         assert_eq!(next_ahnentafel("999", true), "1999");
+    }
+
+    #[test]
+    fn family_sheet_retains_competing_vital_dates_and_explicit_partner() {
+        let db = Database::open_in_memory().unwrap();
+        let root = person(&db, "Root", Sex::Unknown);
+        let partner = person(&db, "ExplicitPartner", Sex::Unknown);
+        let mut first = Event::new(EventType::Birth, root.clone());
+        first.date = Some(EventDate::Exact(CivilDate::from_ymd_opt(1900, 1, 1).unwrap()));
+        let mut second = Event::new(EventType::Birth, root.clone());
+        second.date = Some(EventDate::Approximate(CivilDate::from_ymd_opt(1901, 1, 1).unwrap()));
+        let mut marriage = Event::new(EventType::Marriage, root.clone());
+        marriage.partner_id = Some(partner.clone());
+        for event in [&first, &second, &marriage] {
+            db.insert_event(event).unwrap();
+        }
+        let report = family_group_sheet(&db, &root).unwrap();
+        assert!(report.contains(&first.date.unwrap().to_string()));
+        assert!(report.contains(&second.date.unwrap().to_string()));
+        assert!(report.contains(&first.id.as_str()));
+        assert!(report.contains(&second.id.as_str()));
+        assert!(report.contains("recorded participant: ExplicitPartner"));
+        assert!(report.contains(&partner.as_str()));
     }
 
     #[test]
