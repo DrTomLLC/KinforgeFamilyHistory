@@ -851,6 +851,32 @@ mod transaction_tests {
 mod person_group_exchange_tests {
     use super::*;
     #[test]
+    fn bookmarks_roundtrip_and_distinct_library_collision_requires_review() {
+        let source = Database::open_in_memory().unwrap();
+        let a = Person::new(Sex::Unknown);
+        let b = Person::new(Sex::Unknown);
+        source.insert_person(&a).unwrap();
+        source.insert_person(&b).unwrap();
+        source.set_person_bookmark(&a.id, true).unwrap();
+        let mut bytes = Vec::new();
+        export_json(&source, &mut bytes).unwrap();
+        let content = String::from_utf8(bytes.clone()).unwrap();
+        let restored = Database::open_in_memory().unwrap();
+        import_json(&restored, &mut bytes.as_slice()).unwrap();
+        let expected = source.list_person_groups().unwrap();
+        assert_eq!(restored.list_person_groups().unwrap(), expected);
+        assert_eq!(
+            merge_json_additive(&restored, &content).unwrap().inserted,
+            0
+        );
+        restored.set_person_bookmark(&b.id, true).unwrap();
+        let existing = restored.list_person_groups().unwrap();
+        assert!(merge_json_additive(&restored, &content).is_err());
+        assert_eq!(restored.list_person_groups().unwrap(), existing);
+        assert_eq!(restored.list_people().unwrap().len(), 2);
+    }
+
+    #[test]
     fn group_roundtrip_and_conflicting_additive_import_are_atomic() {
         let source = Database::open_in_memory().unwrap();
         let a = Person::new(Sex::Unknown);

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use kinforge_core::{models::*, KinforgeError, KinforgeResult};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::migrations::run_migrations;
@@ -50,6 +50,12 @@ impl Database {
 
     // User collections are independent of genealogical relationships.
     pub fn insert_person_group(&self, group: &PersonGroup) -> KinforgeResult<()> {
+        if group.is_bookmarks() && group.name != "Bookmarks" {
+            return Err(KinforgeError::Validation(
+                "Reserved bookmark collection must be named Bookmarks".into(),
+            ));
+        }
+
         if group.name.trim().is_empty() || group.name != group.name.trim() {
             return Err(KinforgeError::Validation(
                 "Group name must be nonempty and trimmed".into(),
@@ -70,6 +76,40 @@ impl Database {
                 self.set_person_group_member(&group.id, id, true)?;
             }
             Ok(())
+        })
+    }
+
+    /// Create the dedicated collection only when first adding a bookmark.
+    pub fn set_person_bookmark(&self, person: &PersonId, bookmarked: bool) -> KinforgeResult<()> {
+        self.atomic(|| {
+            self.get_person(person)?;
+            let id = PersonGroup::bookmarks_id();
+            let name: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT name FROM person_groups WHERE id=?1",
+                    params![id.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            match name {
+                Some(name) if name != "Bookmarks" => {
+                    return Err(KinforgeError::Validation(
+                        "Invalid reserved bookmark collection; review library".into(),
+                    ))
+                }
+                None if !bookmarked => return Ok(()),
+                None => {
+                    self.insert_person_group(&PersonGroup {
+                        id: id.clone(),
+                        name: "Bookmarks".into(),
+                        members: Vec::new(),
+                    })?;
+                }
+                _ => {}
+            }
+            self.set_person_group_member(&id, person, bookmarked)
         })
     }
 
@@ -111,6 +151,12 @@ impl Database {
 
     /// Explicitly rename a collection without changing its members.
     pub fn rename_person_group(&self, id: &PersonGroupId, name: &str) -> KinforgeResult<()> {
+        if id == &PersonGroup::bookmarks_id() {
+            return Err(KinforgeError::Validation(
+                "The dedicated bookmark collection cannot be renamed".into(),
+            ));
+        }
+
         let name = name.trim();
         if name.is_empty() {
             return Err(KinforgeError::Validation("Group name is required".into()));
@@ -131,6 +177,12 @@ impl Database {
     /// Removal is intentionally limited to empty groups. Existing group
     /// memberships must be explicitly removed, not cascaded silently.
     pub fn delete_empty_person_group(&self, id: &PersonGroupId) -> KinforgeResult<()> {
+        if id == &PersonGroup::bookmarks_id() {
+            return Err(KinforgeError::Validation(
+                "The dedicated bookmark collection cannot be deleted".into(),
+            ));
+        }
+
         let changed = self
             .conn
             .execute(
@@ -2886,6 +2938,36 @@ mod tests {
             person.id.as_str()
         );
         assert_eq!(db.get_person(&person.id).unwrap(), person);
+    }
+
+    #[test]
+    fn dedicated_bookmarks_are_lazy_exact_id_and_distinct_from_named_groups() {
+        let db = make_db();
+        let a = make_person("Same", "Name", Sex::Unknown);
+        let b = make_person("Same", "Name", Sex::Unknown);
+        db.insert_person(&a).unwrap();
+        db.insert_person(&b).unwrap();
+        db.set_person_bookmark(&a.id, false).unwrap();
+        assert!(db.list_person_groups().unwrap().is_empty());
+        let mut user_group = PersonGroup::new("Bookmarks");
+        user_group.members.push(b.id.clone());
+        db.insert_person_group(&user_group).unwrap();
+        assert!(db.set_person_bookmark(&PersonId::new(), true).is_err());
+        assert_eq!(db.list_person_groups().unwrap(), vec![user_group.clone()]);
+        db.set_person_bookmark(&a.id, true).unwrap();
+        db.set_person_bookmark(&a.id, true).unwrap();
+        let groups = db.list_person_groups().unwrap();
+        assert_eq!(groups.len(), 2);
+        let dedicated = groups.iter().find(|g| g.is_bookmarks()).unwrap();
+        assert_eq!(dedicated.members, vec![a.id.clone()]);
+        assert!(groups.contains(&user_group));
+        assert!(db.rename_person_group(&dedicated.id, "Different").is_err());
+        assert!(db.delete_person(&a.id).is_err());
+        db.set_person_bookmark(&a.id, false).unwrap();
+        assert!(db.delete_empty_person_group(&dedicated.id).is_err());
+        assert!(db.list_person_groups().unwrap().contains(&user_group));
+        assert_eq!(db.get_person(&a.id).unwrap(), a);
+        assert_eq!(db.get_person(&b.id).unwrap(), b);
     }
 
     #[test]

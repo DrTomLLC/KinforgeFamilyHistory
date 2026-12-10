@@ -389,6 +389,14 @@ impl Application {
         self.db.insert_person_group(&group)?;
         Ok(group)
     }
+    pub fn set_person_bookmark(&self, person: &PersonId, bookmarked: bool) -> KinforgeResult<()> {
+        if bookmarked {
+            self.db.set_person_bookmark(person, true)
+        } else {
+            self.protected_atomic(true, || self.db.set_person_bookmark(person, false))
+        }
+    }
+
     pub fn list_person_groups(&self) -> KinforgeResult<Vec<PersonGroup>> {
         self.db.list_person_groups()
     }

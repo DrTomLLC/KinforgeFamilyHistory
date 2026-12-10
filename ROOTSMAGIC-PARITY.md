@@ -42,3 +42,8 @@ No requirement is closed by this entry. Required next gates: reconcile with deve
 
 Schema 19 introduces exact-ID person collections and membership, with transactional validation and protected removal. Native snapshot/restore/reopen, v18 migration, JSON v1.9.0 roundtrip and conflict rollback, explicit GEDCOM omissions, sync manifest counts and full-window group creation/membership tests are implemented. 417 regular optimized Linux tests (130 desktop), zero failures, five opt-in ignored; strict Clippy passed. Temporary fixture storage was RAM-backed after a physical-disk recovery test stalled and was stopped; physical durability and Windows migration/native acceptance remain open. No production schema upgrade or owner visual freeze. Dedicated bookmark shortcuts and smart groups remain open.
 
+
+### P02 dedicated bookmarks — candidate source qualification 2026-12-10
+
+Dedicated People bookmark toggle and filter use exact person IDs, existing schema-19 transactional collections, and a reserved collection identity. Separate ordinary groups, lazy creation, protected removal, empty-filter semantics, portable JSON roundtrip and conflict rejection verified by three new tests. Full optimized Linux workspace regression: 420 regular passed (131 desktop), 0 failed, 5 opt-in ignored, using isolated RAM-backed fixtures. Strict workspace Clippy passed. Native QA scope added; Windows build and native qualification pending. No schema upgrade or production data modification; no owner visual freeze or full paid parity claim.
+

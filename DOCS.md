@@ -907,3 +907,8 @@ Select a recorded individual and choose Add relative. Select the explicit relati
 
 In People, choose a named collection or All people. Expand Manage groups to create a collection, add or remove the currently selected exact record, rename, or delete an empty collection. A collection named Bookmarks can be used as a personal bookmark list. Groups are organizational metadata, not assertions about family relationships. Membership is preserved in native snapshots and JSON v1.9.0; GEDCOM coverage explicitly reports omitted groups and memberships. Deleting or merging a grouped individual requires explicit membership removal first; this prevents silently losing collection membership. Dynamic saved searches and a dedicated bookmark shortcut remain separate requirements.
 
+
+### Dedicated bookmarks
+
+People now provides a dedicated Bookmarks filter and Bookmark selected / Remove bookmark action. The action applies to the exact selected person, including when that person is outside the current filter. Bookmark membership is stored as a reserved collection in schema 19 and created only when the first bookmark is added. An ordinary named group called Bookmarks remains separate. The dedicated collection cannot be renamed or deleted, and removing a bookmark uses the existing protected-write path. Native snapshots and JSON v1.9.0 preserve membership; a conflicting additive import requires review rather than overwriting or automatically combining different memberships. GEDCOM omission reporting includes the collection. No schema migration is necessary.
+

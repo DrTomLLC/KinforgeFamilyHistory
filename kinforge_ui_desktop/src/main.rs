@@ -2402,6 +2402,12 @@ impl KinforgeApp {
 
                 let editing = self.has_open_editor();
                 if let Some(app) = &self.app {
+                    let selected = self
+                        .selected_person_id
+                        .as_ref()
+                        .and_then(|id| self.people.iter().find(|p| &p.id == id));
+                    self.person_groups
+                        .bookmark_controls(ui, app, selected, editing);
                     self.person_groups
                         .controls(ui, app, self.selected_person_id.as_ref(), editing);
                 }
@@ -6613,6 +6619,44 @@ mod full_window_acceptance {
             ui.app.as_ref().unwrap().get_event(&event.id).unwrap(),
             event
         );
+    }
+
+    #[test]
+    fn bookmarks_toggle_exact_selected_person_and_empty_filter() {
+        let library = Application::open_in_memory().unwrap();
+        let a = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "bookmarks:filter");
+        assert!(ui.person_groups.members().unwrap().is_empty());
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_person_groups()
+            .unwrap()
+            .is_empty());
+        click(&ctx, &mut ui, size, "bookmarks:toggle");
+        assert!(ui.person_groups.bookmarked(&a.id));
+        assert!(!ui.person_groups.bookmarked(&b.id));
+        assert!(ui.person_groups.members().unwrap().contains(&a.id));
+        assert_eq!(ui.person_groups.members().unwrap().len(), 1);
+        click(&ctx, &mut ui, size, "bookmarks:toggle");
+        assert!(ui.person_groups.members().unwrap().is_empty());
+        click(&ctx, &mut ui, size, "bookmarks:filter");
+        assert!(ui.person_groups.members().is_none());
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 2);
     }
 
     #[test]

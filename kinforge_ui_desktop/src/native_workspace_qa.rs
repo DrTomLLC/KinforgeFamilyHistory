@@ -334,9 +334,10 @@ pub(super) fn run() -> eframe::Result {
         Some("exchange") => &[("exchange", Tab::ImportExport)],
         Some("problems") => &[("family-problems", Tab::Research)],
         Some("groups") => &[("person-groups", Tab::People)],
+        Some("bookmarks") => &[("person-bookmarks", Tab::People)],
         Some("relative") => &[("relative-entry", Tab::People)],
         _ => panic!(
-            "Expected optional tree, foundation, relationships, exchange or relative QA scope"
+            "Expected optional tree, foundation, relationships, exchange, problems, groups, bookmarks or relative QA scope"
         ),
     };
     assert!(
@@ -398,6 +399,16 @@ pub(super) fn run() -> eframe::Result {
         db.create_person_group("Research review — QA").unwrap();
         app.person_groups.refresh(db);
         app.person_groups.select_for_qa(group.id);
+    }
+    if views.iter().any(|(name, _)| *name == "person-bookmarks") {
+        let db = app.app.as_ref().unwrap();
+        let owner = app.selected_person_id.as_ref().unwrap();
+        db.set_person_bookmark(owner, true).unwrap();
+        if let Some(other) = app.people.iter().find(|p| &p.id != owner) {
+            db.set_person_bookmark(&other.id, true).unwrap();
+        }
+        app.person_groups.refresh(db);
+        app.person_groups.select_bookmarks_for_qa();
     }
     app.selected_source = app.sources.first().map(|s| s.id.clone());
     eframe::run_native(
