@@ -117,6 +117,7 @@ pub fn review_family_integrity(db: &Database) -> KinforgeResult<FamilyReview> {
         let mut reverse = vec![Vec::new(); people.len()];
         let mut connected = vec![false; people.len()];
         let mut parent_links = vec![Vec::new(); people.len()];
+        let mut biological_records: HashMap<(usize, usize), Vec<RelationshipId>> = HashMap::new();
         let mut duplicates: BTreeMap<(String, usize, usize), Vec<RelationshipId>> = BTreeMap::new();
         for rel in &links {
             let a = *index.get(&rel.person1_id).ok_or_else(|| {
@@ -138,6 +139,7 @@ pub fn review_family_integrity(db: &Database) -> KinforgeResult<FamilyReview> {
                 graph[a].push(b);
                 reverse[b].push(a);
                 parent_links[b].push(rel.id.clone());
+                biological_records.entry((a, b)).or_default().push(rel.id.clone());
             }
         }
         for ((kind, a, b), ids) in duplicates {
@@ -172,10 +174,14 @@ pub fn review_family_integrity(db: &Database) -> KinforgeResult<FamilyReview> {
         }
         for component in cyclic_components(&graph, &reverse) {
             let members: HashSet<_> = component.iter().copied().collect();
-            let ids = links.iter().filter(|rel| rel.rel_type == RelationshipType::ParentChild
-                && members.contains(&index[&rel.person1_id])
-                && members.contains(&index[&rel.person2_id]))
-                .map(|rel| rel.id.clone()).collect();
+            let mut ids = Vec::new();
+            for &from in &component {
+                for &to in &graph[from] {
+                    if members.contains(&to) {
+                        ids.extend(biological_records[&(from, to)].iter().cloned());
+                    }
+                }
+            }
             issues.push(issue(FamilyIssueKind::BiologicalCycle,
                 component.iter().map(|&i| people[i].id.clone()).collect(), ids, vec![],
                 "Recorded biological links form a closed ancestry path; review every listed relationship.".into()));
@@ -221,9 +227,7 @@ pub fn review_family_integrity(db: &Database) -> KinforgeResult<FamilyReview> {
                     (births[i].last(), births[child].first())
                 {
                     if parent_birth > child_birth {
-                        let relationship_ids = links.iter().filter(|r| r.rel_type == RelationshipType::ParentChild
-                            && r.person1_id == p.id && r.person2_id == people[child].id)
-                            .map(|r| r.id.clone()).collect();
+                        let relationship_ids = biological_records[&(i, child)].clone();
                         issues.push(issue(FamilyIssueKind::ParentBornAfterChild,
                             vec![p.id.clone(), people[child].id.clone()], relationship_ids,
                             vec![pid.clone(), cid.clone()],
@@ -248,9 +252,12 @@ pub fn review_family_integrity(db: &Database) -> KinforgeResult<FamilyReview> {
 
 /// Plain-text report suitable for local CLI output; never modifies records.
 pub fn family_integrity_report(db: &Database) -> KinforgeResult<String> {
-    let review = review_family_integrity(db)?;
-    let names: HashMap<_, _> = db.list_people()?.into_iter()
-        .map(|person| (person.id.clone(), person.display_name())).collect();
+    let (review, names) = db.atomic(|| {
+        let review = review_family_integrity(db)?;
+        let names: HashMap<_, _> = db.list_people()?.into_iter()
+            .map(|person| (person.id.clone(), person.display_name())).collect();
+        Ok((review, names))
+    })?;
     let mut out = format!(
         "Family integrity review\n{} people, {} relationships, {} events checked; {} review findings.\n\
          Findings are research prompts, not automatic corrections. Only exact dates are compared.\n\n",
