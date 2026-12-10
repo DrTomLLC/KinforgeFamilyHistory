@@ -3922,3 +3922,81 @@ fn contextual_relative_creates_exact_link_and_rejects_stale_or_duplicate_identit
     assert_eq!(app.list_people().unwrap().len(), before.len());
     assert_eq!(app.database().list_all_relationships().unwrap(), vec![link]);
 }
+
+#[test]
+fn contextual_link_existing_relative_rejects_duplicates_without_losing_evidence() {
+    let app = app();
+    let first = app
+        .add_person(Some("Alex"), Some("Example"), Sex::Unknown, None)
+        .unwrap();
+    let second = app
+        .add_person(Some("Alex"), Some("Example"), Sex::Unknown, None)
+        .unwrap();
+    let unrelated = app
+        .add_person(Some("Alex"), Some("Example"), Sex::Unknown, None)
+        .unwrap();
+    let partner = app
+        .link_existing_relative(
+            RelationshipType::Spouse,
+            first.id.clone(),
+            second.id.clone(),
+            Some("First source"),
+        )
+        .unwrap();
+    assert!(app
+        .link_existing_relative(
+            RelationshipType::Spouse,
+            second.id.clone(),
+            first.id.clone(),
+            Some("Second source")
+        )
+        .is_err());
+    assert!(app
+        .link_existing_relative(
+            RelationshipType::Spouse,
+            first.id.clone(),
+            second.id.clone(),
+            None
+        )
+        .is_err());
+    let adoptive = app
+        .link_existing_relative(
+            RelationshipType::AdoptiveParent,
+            second.id.clone(),
+            first.id.clone(),
+            Some("Adoption source"),
+        )
+        .unwrap();
+    assert!(app
+        .link_existing_relative(
+            RelationshipType::AdoptiveParent,
+            second.id.clone(),
+            first.id.clone(),
+            None
+        )
+        .is_err());
+    assert!(app
+        .link_existing_relative(
+            RelationshipType::ParentChild,
+            first.id.clone(),
+            PersonId::new(),
+            None
+        )
+        .is_err());
+    assert!(app
+        .link_existing_relative(
+            RelationshipType::Sibling,
+            first.id.clone(),
+            first.id.clone(),
+            None
+        )
+        .is_err());
+    assert_eq!(app.get_relationship(&partner.id).unwrap(), partner);
+    assert_eq!(app.get_relationship(&adoptive.id).unwrap(), adoptive);
+    assert!(app
+        .list_relationships_for_person(&unrelated.id)
+        .unwrap()
+        .is_empty());
+    assert_eq!(app.database().list_all_relationships().unwrap().len(), 2);
+    assert_eq!(app.list_people().unwrap().len(), 3);
+}

@@ -913,6 +913,46 @@ impl Application {
         Ok(rel)
     }
 
+    /// Link two existing, explicitly selected records without silently
+    /// duplicating an already recorded link. Other relationship types and
+    /// opposite directed links remain distinct records.
+    pub fn link_existing_relative(
+        &self,
+        rel_type: RelationshipType,
+        person1_id: PersonId,
+        person2_id: PersonId,
+        notes: Option<&str>,
+    ) -> KinforgeResult<Relationship> {
+        let mut rel = Relationship::new(rel_type, person1_id, person2_id);
+        rel.notes = notes.map(str::to_owned);
+        validation::validate_relationship(&rel)?;
+        self.db.atomic(|| {
+            self.db.get_person(&rel.person1_id)?;
+            self.db.get_person(&rel.person2_id)?;
+            let symmetric = matches!(
+                rel.rel_type,
+                RelationshipType::Spouse | RelationshipType::Sibling | RelationshipType::HalfSibling
+            );
+            let existing = self.db.list_relationships_for_person(&rel.person1_id)?;
+            if existing.iter().any(|record| {
+                record.rel_type == rel.rel_type
+                    && ((record.person1_id == rel.person1_id
+                        && record.person2_id == rel.person2_id)
+                        || (symmetric && record.person1_id == rel.person2_id
+                            && record.person2_id == rel.person1_id))
+            }) {
+                return Err(KinforgeError::Validation(
+                    "This relationship already exists. Review its recorded evidence before editing it.".into(),
+                ));
+            }
+            self.db.insert_relationship(&rel)
+        })?;
+        self.fire(PluginEvent::RelationshipAdded {
+            rel_type: rel.rel_type.to_string(),
+        });
+        Ok(rel)
+    }
+
     pub fn delete_relationship(&self, id: &RelationshipId) -> KinforgeResult<()> {
         self.protected_atomic(true, || self.db.delete_relationship(id))
     }
