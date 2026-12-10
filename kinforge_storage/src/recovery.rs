@@ -486,7 +486,9 @@ mod tests {
         let db = Database::open(&source).unwrap();
         let p = Person::new(Sex::Unknown);
         db.insert_person(&p).unwrap();
-        let other = rusqlite::Connection::open(&source).unwrap();
+        let other =
+            crate::open_file_connection(&source, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .unwrap();
         other.busy_timeout(std::time::Duration::ZERO).unwrap();
         let result: KinforgeResult<()> = db.write_reserved(|| {
             assert!(other.execute_batch("BEGIN IMMEDIATE").is_err());

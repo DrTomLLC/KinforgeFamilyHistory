@@ -612,6 +612,26 @@ mod tests {
             person
         );
         assert!(restore_to_new_file(&snapshot, &restored).is_err());
+        // Exercise the negative path at an explicitly long filename, too.
+        // The test must use the same Windows VFS as production.
+        let invalid = new_snapshot_path(&nested);
+        fs::copy(&snapshot, &invalid).unwrap();
+        let corrupt =
+            crate::open_file_connection(&invalid, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        corrupt
+            .execute("INSERT INTO schema_version (version) VALUES (999)", [])
+            .unwrap();
+        drop(corrupt);
+        let absent = nested.join("invalid-restored.db");
+        assert!(restore_to_new_file(&invalid, &absent).is_err());
+        assert!(!absent.exists());
+        assert_eq!(
+            Database::open(&restored)
+                .unwrap()
+                .get_person(&person.id)
+                .unwrap(),
+            person
+        );
     }
     #[test]
     fn standalone_fast_copy_and_named_wal_fallback_preserve_data() {
@@ -647,7 +667,8 @@ mod tests {
         assert!(copy_named_snapshot(&snapshot, &destination, &conn).is_err());
         let invalid = new_snapshot_path(&dir.0);
         fs::copy(&snapshot, &invalid).unwrap();
-        let corrupt = Connection::open(&invalid).unwrap();
+        let corrupt =
+            crate::open_file_connection(&invalid, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
         corrupt
             .execute("INSERT INTO schema_version (version) VALUES (999)", [])
             .unwrap();
@@ -769,7 +790,7 @@ mod managed_original_tests {
         )
         .unwrap();
         drop(db);
-        let raw = Connection::open(&dbpath).unwrap();
+        let raw = crate::open_file_connection(&dbpath, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
         raw.execute(
             "UPDATE managed_originals SET data=?1",
             rusqlite::params![vec![4u8, 5, 6]],
