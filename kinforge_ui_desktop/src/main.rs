@@ -22,6 +22,7 @@ mod people_directory;
 mod person_merge;
 mod print_report;
 mod profile;
+mod problem_workspace;
 mod research_dashboard;
 mod spatial_mesh;
 #[cfg(test)]
@@ -605,6 +606,8 @@ struct KinforgeApp {
     dashboard: research_dashboard::Dashboard,
     fulltext: fulltext_workspace::Workspace,
     show_fulltext: bool,
+    show_problems: bool,
+    problems: problem_workspace::Workspace,
     geography: geography::Geography,
     selected_person_id: Option<PersonId>,
     history_current: Option<PersonId>,
@@ -709,6 +712,8 @@ impl KinforgeApp {
             dashboard: research_dashboard::Dashboard::default(),
             fulltext: fulltext_workspace::Workspace::default(),
             show_fulltext: false,
+            show_problems: false,
+            problems: problem_workspace::Workspace::default(),
             geography: geography::Geography::default(),
             selected_person_id: None,
             history_current: None,
@@ -858,6 +863,8 @@ impl KinforgeApp {
                 self.settings_saving = false;
                 self.family_tree.invalidate_portraits();
                 self.fulltext = fulltext_workspace::Workspace::default();
+                self.show_problems = false;
+                self.problems = problem_workspace::Workspace::default();
                 self.selected_person_id = None;
                 self.history_current = None;
                 self.person_back.clear();
@@ -1938,19 +1945,68 @@ impl KinforgeApp {
         }
     }
 
+    fn navigate_problem(&mut self, action: problem_workspace::Action) {
+        use problem_workspace::Action;
+        if self.has_open_editor() {
+            self.problems.error = Some("Finish or cancel the open editor before reviewing another record.".into());
+            return;
+        }
+        let Some(app) = &self.app else { return; };
+        let result = match action {
+            Action::Person(id) => app.get_person(&id).map(|person| (person.id, None, None)),
+            Action::Event(id) => app.get_event(&id).map(|event| (event.person_id.clone(), Some(event), None)),
+            Action::Relationship(id) => app.get_relationship(&id).map(|rel| (rel.person1_id.clone(), None, Some(rel))),
+        };
+        let (person, event, relationship) = match result {
+            Ok(records) => records,
+            Err(error) => {
+                self.problems.error = Some(format!("Record no longer available: {error}. Refresh the review."));
+                return;
+            }
+        };
+        self.problems.error = None;
+        self.people_search.clear();
+        self.people_directory = people_directory::Directory::default();
+        self.selected_person_id = Some(person);
+        self.profile_jump = Some(if relationship.is_some() { "family" } else if event.is_some() { "facts" } else { "overview" });
+        self.refresh_selected_person();
+        self.current_tab = Tab::People;
+        if let Some(event) = event {
+            self.edit_event = Some(EventEdit::new(event));
+        }
+        if let Some(rel) = relationship {
+            self.edit_rel_search = Default::default();
+            self.edit_relationship = Some((rel.clone(), rel));
+        }
+    }
+
     fn tab_research_dashboard(&mut self, root: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(root, |ui| {
+            let editing = self.has_open_editor();
             let Some(app) = self.app.as_ref() else {
                 return;
             };
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.show_fulltext, false, "Research overview");
-                tracked_control(
-                    ui.selectable_value(&mut self.show_fulltext, true, "Library text search"),
-                    "library-search",
-                );
+                if ui.selectable_label(!self.show_fulltext && !self.show_problems, "Research overview").clicked() {
+                    self.show_fulltext = false;
+                    self.show_problems = false;
+                }
+                if tracked_control(ui.selectable_label(self.show_fulltext, "Library text search"), "library-search").clicked() {
+                    self.show_fulltext = true;
+                    self.show_problems = false;
+                }
+                if tracked_control(ui.selectable_label(self.show_problems, "Family problems"), "research:problems").clicked() {
+                    self.show_problems = true;
+                    self.show_fulltext = false;
+                }
             });
             ui.separator();
+            if self.show_problems {
+                if let Some(action) = self.problems.show(ui, app, &self.people, editing) {
+                    self.navigate_problem(action);
+                }
+                return;
+            }
             if self.show_fulltext {
                 if let Some(action) = self.fulltext.show(ui, app) {
                     self.navigate_fulltext(action);
@@ -4049,6 +4105,9 @@ impl KinforgeApp {
                 ui.label(egui::RichText::new("General").strong().small());
                 if ui.button("  People List  ").clicked() {
                     self.run_report(|app| people_list_report(app.database()));
+                }
+                if tracked_action(ui, "Family integrity report").clicked() {
+                    self.run_report(|app| kinforge_reports::family_integrity::family_integrity_report(app.database()));
                 }
                 ui.add_space(4.0);
 
@@ -6382,6 +6441,38 @@ mod full_window_acceptance {
         click(&ctx, &mut ui, size, "person:cancel");
         assert!(!ui.show_add_person);
         assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn desktop_problem_review_exact_record_navigation_and_stale_findings() {
+        let library = Application::open_in_memory().unwrap();
+        let a = library.add_person(Some("Same"), Some("Name"), Sex::Unknown, None).unwrap();
+        let b = library.add_person(Some("Same"), Some("Name"), Sex::Unknown, None).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        ui.current_tab = Tab::Research;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "research:problems");
+        click(&ctx, &mut ui, size, "problems:refresh");
+        let index = if a.id.as_str() < b.id.as_str() { 1 } else { 0 };
+        click(&ctx, &mut ui, size, &format!("problems:{index}:person:{}", b.id));
+        assert_eq!(ui.current_tab, Tab::People);
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        ui.edit_person = Some((b.clone(), b.clone()));
+        ui.navigate_problem(problem_workspace::Action::Person(a.id.clone()));
+        assert!(ui.edit_person.is_some());
+        assert!(ui.problems.error.is_some());
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        ui.edit_person = None;
+        ui.app.as_ref().unwrap().delete_person(&a.id).unwrap();
+        ui.navigate_problem(problem_workspace::Action::Person(a.id));
+        assert!(ui.problems.error.as_ref().unwrap().contains("Refresh"));
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
     }
 
     #[test]
