@@ -333,6 +333,7 @@ pub(super) fn run() -> eframe::Result {
         Some("relationships") => RELATIONSHIP_VIEWS,
         Some("exchange") => &[("exchange", Tab::ImportExport)],
         Some("problems") => &[("family-problems", Tab::Research)],
+        Some("groups") => &[("person-groups", Tab::People)],
         Some("relative") => &[("relative-entry", Tab::People)],
         _ => panic!(
             "Expected optional tree, foundation, relationships, exchange or relative QA scope"
@@ -385,6 +386,19 @@ pub(super) fn run() -> eframe::Result {
         })
         .map(|p| p.id.clone());
     app.refresh_selected_person();
+    if views.iter().any(|(name, _)| *name == "person-groups") {
+        let db = app.app.as_ref().unwrap();
+        let group = db.create_person_group("Bookmarks — QA").unwrap();
+        let owner = app.selected_person_id.as_ref().unwrap();
+        db.set_person_group_member(&group.id, owner, true).unwrap();
+        if let Some(other) = app.people.iter().find(|p| &p.id != owner) {
+            db.set_person_group_member(&group.id, &other.id, true)
+                .unwrap();
+        }
+        db.create_person_group("Research review — QA").unwrap();
+        app.person_groups.refresh(db);
+        app.person_groups.select_for_qa(group.id);
+    }
     app.selected_source = app.sources.first().map(|s| s.id.clone());
     eframe::run_native(
         "Kinforge private workspace QA",

@@ -11,6 +11,7 @@ pub(crate) struct Workspace {
     members: HashSet<PersonId>,
     pub(crate) new_name: String,
     rename: String,
+    manage_open: bool,
     error: Option<String>,
 }
 impl Workspace {
@@ -35,6 +36,12 @@ impl Workspace {
         } else {
             self.active = None;
         }
+    }
+    #[cfg(feature = "native-qa")]
+    pub(crate) fn select_for_qa(&mut self, id: PersonGroupId) {
+        self.active = Some(id);
+        self.manage_open = true;
+        self.rebuild();
     }
     pub(crate) fn clear_filter(&mut self) {
         self.active = None;
@@ -75,84 +82,106 @@ impl Workspace {
             self.rename.clear();
             self.rebuild();
         }
-        let section = ui.collapsing("Manage groups", |ui| {
-            ui.label("Collections of people, not family relationships.");
-            ui.text_edit_singleline(&mut self.new_name);
-            if crate::tracked_control(
-                ui.add_enabled(
-                    !editing && !self.new_name.trim().is_empty(),
-                    egui::Button::new("Create group"),
-                ),
-                "groups:create",
-            )
-            .clicked()
-            {
-                match app.create_person_group(&self.new_name) {
-                    Ok(group) => {
-                        self.new_name.clear();
-                        self.active = Some(group.id);
-                        self.refresh(app);
-                    }
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-            }
-            if let Some(id) = self.active.clone() {
-                if let Some(person) = selected {
-                    let member = self.members.contains(person);
-                    let action = if member {
-                        "Remove selected person"
-                    } else {
-                        "Add selected person"
-                    };
-                    if crate::tracked_control(
-                        ui.add_enabled(!editing, egui::Button::new(action)),
-                        "groups:membership",
-                    )
-                    .clicked()
-                    {
-                        match app.set_person_group_member(&id, person, !member) {
-                            Ok(()) => self.refresh(app),
-                            Err(e) => self.error = Some(e.to_string()),
-                        }
-                    }
-                }
-                ui.label("Rename selected group");
-                ui.text_edit_singleline(&mut self.rename);
-                if ui
-                    .add_enabled(
-                        !editing && !self.rename.trim().is_empty(),
-                        egui::Button::new("Rename"),
-                    )
-                    .clicked()
+        if crate::tracked_control(ui.button("Manage groups…"), "groups:manage").clicked() {
+            self.manage_open = !self.manage_open;
+        }
+        let mut open = self.manage_open;
+        egui::Window::new("Manage person groups")
+            .id(egui::Id::new("person-group-manager"))
+            .open(&mut open)
+            .default_width(340.0)
+            .max_width(420.0)
+            .max_height(360.0)
+            .default_pos(egui::pos2(420.0, 120.0))
+            .resizable(true)
+            .scroll(true)
+            .show(ui.ctx(), |ui| {
+                ui.label("Collections of people, not family relationships.");
+                ui.label(format!(
+                    "Active collection: {}",
+                    self.groups
+                        .iter()
+                        .find(|g| Some(&g.id) == self.active.as_ref())
+                        .map_or("All people", |g| g.name.as_str())
+                ));
+                ui.separator();
+                ui.text_edit_singleline(&mut self.new_name);
+                if crate::tracked_control(
+                    ui.add_enabled(
+                        !editing && !self.new_name.trim().is_empty(),
+                        egui::Button::new("Create group"),
+                    ),
+                    "groups:create",
+                )
+                .clicked()
                 {
-                    match app.rename_person_group(&id, &self.rename) {
-                        Ok(()) => {
-                            self.rename.clear();
+                    match app.create_person_group(&self.new_name) {
+                        Ok(group) => {
+                            self.new_name.clear();
+                            self.active = Some(group.id);
                             self.refresh(app);
                         }
                         Err(e) => self.error = Some(e.to_string()),
                     }
                 }
-                if ui
-                    .add_enabled(
-                        !editing && self.members.is_empty(),
-                        egui::Button::new("Delete empty group"),
-                    )
-                    .clicked()
-                {
-                    match app.delete_empty_person_group(&id) {
-                        Ok(()) => self.refresh(app),
-                        Err(e) => self.error = Some(e.to_string()),
+                if let Some(id) = self.active.clone() {
+                    if let Some(person) = selected {
+                        ui.small(format!("Selected record: {}", person.as_str()));
+                        let member = self.members.contains(person);
+                        let action = if member {
+                            "Remove selected person"
+                        } else {
+                            "Add selected person"
+                        };
+                        if crate::tracked_control(
+                            ui.add_enabled(!editing, egui::Button::new(action)),
+                            "groups:membership",
+                        )
+                        .clicked()
+                        {
+                            match app.set_person_group_member(&id, person, !member) {
+                                Ok(()) => self.refresh(app),
+                                Err(e) => self.error = Some(e.to_string()),
+                            }
+                        }
+                    }
+                    ui.label("Rename selected group");
+                    ui.text_edit_singleline(&mut self.rename);
+                    if ui
+                        .add_enabled(
+                            !editing && !self.rename.trim().is_empty(),
+                            egui::Button::new("Rename"),
+                        )
+                        .clicked()
+                    {
+                        match app.rename_person_group(&id, &self.rename) {
+                            Ok(()) => {
+                                self.rename.clear();
+                                self.refresh(app);
+                            }
+                            Err(e) => self.error = Some(e.to_string()),
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            !editing && self.members.is_empty(),
+                            egui::Button::new("Delete empty group"),
+                        )
+                        .clicked()
+                    {
+                        match app.delete_empty_person_group(&id) {
+                            Ok(()) => self.refresh(app),
+                            Err(e) => self.error = Some(e.to_string()),
+                        }
                     }
                 }
-            }
-            if ui.button("Refresh groups").clicked() {
-                self.refresh(app);
-            }
-            if let Some(e) = &self.error {
-                ui.label(e);
-            }
-        });
-        crate::tracked_control(section.header_response, "groups:manage");
+                if ui.button("Refresh groups").clicked() {
+                    self.refresh(app);
+                }
+                if let Some(e) = &self.error {
+                    ui.label(e);
+                }
+            });
+        self.manage_open = open;
     }
 }
