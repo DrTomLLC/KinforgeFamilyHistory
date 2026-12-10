@@ -20,3 +20,20 @@ Baseline reviewed 2026-12-09: https://help.rootsmagic.com/RM12/feature-list.html
 | P14 Specialized genealogy utilities | Not fully audited | Date and phonetic utilities, family health/privacy if opted in, historical/religious fields and other documented full-edition functions |
 
 Every row remains open until individual feature inventory, reproducible workflow tests, native interaction, data integrity, and release evidence demonstrate completion. External services require authorization; platform restrictions must be reported rather than relabeled as parity. Prioritize P01-P05 for daily family research, then P06-P10 and P11-P14 in parallel where safe. Update individual gate evidence on every completed release.
+
+
+## 2026-12-10 independent source implementation — pending qualification
+
+The development01 People-directory/existing-relative work remains in its existing checkout; it is not included in this branch. The following report batch is deliberately isolated from that work.
+
+| Requirement | Implementation and acceptance scenario | Status |
+| --- | --- | --- |
+| P08-01 Correct conventional ancestor numbering | Lone maternal parent is slot 3, maternal grandfather slot 6; competing/unknown parents remain visible without false numbering; arbitrary-depth decimal numbering | Source committed; synthetic tests authored, not executed |
+| P08-02 Safe biological lineage traversal | Distinct legitimate pedigree-collapse paths retained; malformed cycles terminate explicitly in both reports | Source committed; synthetic tests authored, not executed |
+| P08-03 Multi-partner family group sheets | Only explicitly recorded shared biological children appear under partner groups; unassigned children and other typed roles remain separate | Source committed; synthetic tests authored, not executed |
+| P08-04 Vital-event evidence preservation | Competing exact/approximate vital dates and explicit joint-event participants retained with event identifiers | Source committed; synthetic tests authored, not executed |
+| P05-01 Relationship problem review | Duplicate links, competing biological parent slots, exact cyclic components and isolated individuals identified without modifying records | Source committed; synthetic tests authored, not executed |
+| P05-02 Chronology problem review | Conflicting exact birth/death dates, death before birth and parent born after child; uncertain dates excluded from exact checks | Source committed; synthetic tests authored, not executed |
+| P05-03 Review command and API | `kinforge report problems` provides exact person, event and relationship identifiers; structured API supports later desktop integration | Source committed; CLI/native qualification pending |
+
+No requirement is closed by this entry. Required next gates: reconcile with development01 work, rustfmt, locked release-mode report and CLI tests, strict workspace Clippy, full regression suite, optimized build, native report interaction, deployment, production integrity and cleanup. No owner visual freeze or paid-parity claim. No private family data in source or fixtures.
