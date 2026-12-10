@@ -335,9 +335,10 @@ pub(super) fn run() -> eframe::Result {
         Some("problems") => &[("family-problems", Tab::Research)],
         Some("groups") => &[("person-groups", Tab::People)],
         Some("bookmarks") => &[("person-bookmarks", Tab::People)],
+        Some("libraries") => &[("library-switch", Tab::People)],
         Some("relative") => &[("relative-entry", Tab::People)],
         _ => panic!(
-            "Expected optional tree, foundation, relationships, exchange, problems, groups, bookmarks or relative QA scope"
+            "Expected optional tree, foundation, relationships, exchange, problems, groups, bookmarks, libraries or relative QA scope"
         ),
     };
     assert!(
@@ -409,6 +410,12 @@ pub(super) fn run() -> eframe::Result {
         }
         app.person_groups.refresh(db);
         app.person_groups.select_bookmarks_for_qa();
+    }
+    if views.iter().any(|(name, _)| *name == "library-switch") {
+        app.db_path_str = "Research library.db".into();
+        app.library_dialog = true;
+        app.library_target = "C:\\Research\\Second library.db".into();
+        app.recent_libraries = vec![PathBuf::from("C:\\Research\\Earlier library.db")];
     }
     app.selected_source = app.sources.first().map(|s| s.id.clone());
     eframe::run_native(

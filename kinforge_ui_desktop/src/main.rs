@@ -1007,7 +1007,24 @@ impl KinforgeApp {
                 }
                 Ok(false) => {
                     let request = self.library_switch.take().expect("pending switch");
-                    self.finish_library_switch(request).err()
+                    match self.finish_library_switch(request) {
+                        Ok(()) => {
+                            // Reset retained widget state as well as the model:
+                            // text edit undo buffers and other temporary UI data
+                            // must not cross library boundaries.
+                            ctx.memory_mut(|memory| {
+                                let options = memory.options.clone();
+                                *memory = egui::Memory::default();
+                                memory.options = options;
+                            });
+                            egui::CentralPanel::default().show_inside(root, |ui| {
+                                ui.label("Library opened.");
+                            });
+                            ctx.request_repaint();
+                            return true;
+                        }
+                        Err(error) => Some(error),
+                    }
                 }
                 Err(error) => Some(error),
             }
@@ -5861,6 +5878,64 @@ mod full_window_acceptance {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn library_switch_dialog_accepts_pointer_input_and_clears_widget_memory() {
+        let dir = std::env::temp_dir().join(format!("kf-switch-dialog-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let cfg = Config {
+            database_path: dir.join("first.db"),
+            backup_on_open: false,
+            backup_on_close: false,
+            automatic_backup_minutes: 0,
+            ..Default::default()
+        };
+        let first = Application::open_desktop(cfg.clone()).unwrap();
+        let a = first
+            .add_person(Some("First"), None, Sex::Unknown, None)
+            .unwrap();
+        let mut target_cfg = cfg;
+        target_cfg.database_path = dir.join("second.db");
+        let second = Application::open_desktop(target_cfg).unwrap();
+        let b = second
+            .add_person(Some("Second"), None, Sex::Unknown, None)
+            .unwrap();
+        let target = second.config.database_path.clone();
+        drop(second);
+        let mut app = KinforgeApp::new();
+        app.db_path_str = first.config.database_path.display().to_string();
+        app.app = Some(first);
+        app.refresh_people();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        click(&ctx, &mut app, size, "library:switch");
+        assert!(app.library_dialog);
+        app.library_target = dir.join("missing.db").display().to_string();
+        click(&ctx, &mut app, size, "library:confirm");
+        assert!(app.library_dialog);
+        assert!(app.library_error.is_some());
+        assert_eq!(app.people, vec![a]);
+        app.library_target = target.display().to_string();
+        let key = egui::Id::new("old-library-private-widget-state");
+        ctx.data_mut(|data| data.insert_temp(key, "Old private draft".to_string()));
+        click(&ctx, &mut app, size, "library:confirm");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, vec![]);
+        }
+        assert_eq!(app.people, vec![b]);
+        assert!(app.library_switch.is_none());
+        assert!(!app.library_dialog);
+        assert!(ctx.data(|data| data.get_temp::<String>(key)).is_none());
+        assert_eq!(app.app.as_ref().unwrap().config.database_path, target);
     }
 
     #[test]

@@ -67,6 +67,16 @@ impl Database {
             "citations",
             "person_groups",
             "person_group_members",
+            "places",
+            "media",
+            "media_links",
+            "managed_originals",
+            "research_tasks",
+            "evidence_claims",
+            "research_cases",
+            "jurisdictions",
+            "fts_index",
+            "fts_state",
         ] {
             let found: bool = conn
                 .query_row(
@@ -79,6 +89,60 @@ impl Database {
                 return Err(KinforgeError::Validation(format!(
                     "Library is missing required table {table}"
                 )));
+            }
+        }
+        let required_triggers = [
+            "protect_joint_event_person",
+            "relationship_no_self_insert",
+            "relationship_no_self_update",
+            "relationship_no_cycle_insert",
+            "relationship_no_cycle_update",
+            "place_no_cycle_insert",
+            "place_no_cycle_update",
+        ];
+        let mut triggers = required_triggers
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        for table in ["people", "person_names", "events", "sources", "places"] {
+            for operation in ["INSERT", "UPDATE", "DELETE"] {
+                triggers.push(format!("fts_dirty_{table}_{operation}"));
+            }
+        }
+        for trigger in triggers {
+            let found: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?1)",
+                    params![trigger],
+                    |row| row.get(0),
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if !found {
+                return Err(KinforgeError::Validation(format!(
+                    "Library is missing required protection trigger {trigger}"
+                )));
+            }
+        }
+        let valid_index_state: bool = conn.query_row(
+            "SELECT COUNT(*)=1 AND COALESCE(MIN(id)=1 AND MIN(dirty) IN (0,1),0) FROM fts_state",
+            [], |row| row.get(0)
+        ).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if !valid_index_state {
+            return Err(KinforgeError::Validation(
+                "Library index state is invalid".into(),
+            ));
+        }
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA foreign_key_check")
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if stmt
+                .exists([])
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?
+            {
+                return Err(KinforgeError::Validation(
+                    "Library contains foreign key violations".into(),
+                ));
             }
         }
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
@@ -3013,6 +3077,49 @@ mod tests {
         assert!(db.list_person_groups().unwrap().contains(&user_group));
         assert_eq!(db.get_person(&a.id).unwrap(), a);
         assert_eq!(db.get_person(&b.id).unwrap(), b);
+    }
+
+    #[test]
+    fn existing_library_rejects_incomplete_schema_and_orphaned_records_without_repair() {
+        let dir =
+            std::env::temp_dir().join(format!("kinforge-switch-validation-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let missing = dir.join("absent.db");
+        assert!(Database::open_existing_current(&missing).is_err());
+        assert!(!missing.exists());
+        for (name, sql) in [
+            ("archive", "DROP TABLE managed_originals;"),
+            ("trigger", "DROP TRIGGER relationship_no_cycle_insert;"),
+            ("index", "DELETE FROM fts_state;"),
+            ("orphan", "PRAGMA foreign_keys=OFF; INSERT INTO person_groups(id,name) VALUES('group','Example'); INSERT INTO person_group_members(group_id,person_id) VALUES('group','missing');"),
+        ] {
+            let path = dir.join(format!("{name}.db"));
+            let db = Database::open(&path).unwrap();
+            db.conn.execute_batch(sql).unwrap();
+            drop(db);
+            let before = std::fs::read(&path).unwrap();
+            assert!(Database::open_existing_current(&path).is_err(),"{name} must be rejected");
+            assert_eq!(std::fs::read(&path).unwrap(),before,"{name} must not be repaired implicitly");
+        }
+        let good = dir.join("good.db");
+        let db = Database::open(&good).unwrap();
+        let person = make_person("Valid", "Person", Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        drop(db);
+        assert_eq!(
+            Database::open_existing_current(&good)
+                .unwrap()
+                .list_people()
+                .unwrap(),
+            vec![person]
+        );
     }
 
     #[test]
