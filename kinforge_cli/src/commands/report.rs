@@ -219,7 +219,10 @@ pub fn handle(cmd: ReportCommands, app: &Application) -> Result<()> {
             print!("{}", ascii_ancestor_tree(app.database(), &pid, depth)?);
         }
         ReportCommands::Problems => {
-            print!("{}", kinforge_reports::family_integrity::family_integrity_report(app.database())?);
+            print!(
+                "{}",
+                kinforge_reports::family_integrity::family_integrity_report(app.database())?
+            );
         }
         ReportCommands::Sources => {
             print!("{}", sources_report(app.database())?);

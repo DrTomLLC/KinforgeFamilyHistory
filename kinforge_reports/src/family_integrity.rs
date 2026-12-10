@@ -57,7 +57,13 @@ fn issue(
     events: Vec<EventId>,
     detail: String,
 ) -> FamilyIssue {
-    FamilyIssue { kind, people, relationships, events, detail }
+    FamilyIssue {
+        kind,
+        people,
+        relationships,
+        events,
+        detail,
+    }
 }
 
 /// Iterative Kosaraju traversal. Report exactly the strongly connected
@@ -254,8 +260,11 @@ pub fn review_family_integrity(db: &Database) -> KinforgeResult<FamilyReview> {
 pub fn family_integrity_report(db: &Database) -> KinforgeResult<String> {
     let (review, names) = db.atomic(|| {
         let review = review_family_integrity(db)?;
-        let names: HashMap<_, _> = db.list_people()?.into_iter()
-            .map(|person| (person.id.clone(), person.display_name())).collect();
+        let names: HashMap<_, _> = db
+            .list_people()?
+            .into_iter()
+            .map(|person| (person.id.clone(), person.display_name()))
+            .collect();
         Ok((review, names))
     })?;
     let mut out = format!(
@@ -266,7 +275,10 @@ pub fn family_integrity_report(db: &Database) -> KinforgeResult<String> {
     for finding in review.issues {
         out.push_str(&format!("{}: {}\n", finding.kind.label(), finding.detail));
         for id in finding.people {
-            let name = names.get(&id).map(String::as_str).unwrap_or("(record unavailable)");
+            let name = names
+                .get(&id)
+                .map(String::as_str)
+                .unwrap_or("(record unavailable)");
             out.push_str(&format!("  {name} ({id})\n"));
         }
         for id in finding.relationships {
@@ -310,14 +322,27 @@ mod tests {
         let c = person(&db, Sex::Unknown);
         let d = person(&db, Sex::Unknown);
         link(&db, RelationshipType::ParentChild, &a, &b);
-        link(&db, RelationshipType::ParentChild, &b, &a);
+        assert!(db
+            .insert_relationship(&Relationship::new(
+                RelationshipType::ParentChild,
+                b.clone(),
+                a.clone()
+            ))
+            .is_err());
         link(&db, RelationshipType::ParentChild, &b, &c);
         let review = review_family_integrity(&db).unwrap();
-        let cycle = review.issues.iter().find(|f| f.kind == FamilyIssueKind::BiologicalCycle).unwrap();
-        assert_eq!(cycle.people.iter().cloned().collect::<HashSet<_>>(), HashSet::from([a, b]));
-        assert_eq!(cycle.relationships.len(), 2);
-        assert!(review.issues.iter().any(|f| f.kind == FamilyIssueKind::DisconnectedPerson && f.people == vec![d.clone()]));
-        assert!(!cycle.people.contains(&c));
+        assert!(!review
+            .issues
+            .iter()
+            .any(|f| f.kind == FamilyIssueKind::BiologicalCycle));
+        assert!(review
+            .issues
+            .iter()
+            .any(|f| f.kind == FamilyIssueKind::DisconnectedPerson && f.people == vec![d.clone()]));
+        // Synthetic malformed adjacency, independent of protected storage.
+        let graph = vec![vec![1], vec![0, 2], vec![], vec![]];
+        let reverse = vec![vec![1], vec![0], vec![1], vec![]];
+        assert_eq!(cyclic_components(&graph, &reverse), vec![vec![0, 1]]);
     }
 
     #[test]
@@ -332,9 +357,23 @@ mod tests {
         link(&db, RelationshipType::ParentChild, &b, &c);
         let before = db.list_all_relationships().unwrap();
         let review = review_family_integrity(&db).unwrap();
-        let duplicate = review.issues.iter().find(|f| f.kind == FamilyIssueKind::DuplicateRelationship).unwrap();
-        assert_eq!(duplicate.relationships.iter().cloned().collect::<HashSet<_>>(), HashSet::from([first, second]));
-        assert!(review.issues.iter().any(|f| f.kind == FamilyIssueKind::AmbiguousBiologicalParents));
+        let duplicate = review
+            .issues
+            .iter()
+            .find(|f| f.kind == FamilyIssueKind::DuplicateRelationship)
+            .unwrap();
+        assert_eq!(
+            duplicate
+                .relationships
+                .iter()
+                .cloned()
+                .collect::<HashSet<_>>(),
+            HashSet::from([first, second])
+        );
+        assert!(review
+            .issues
+            .iter()
+            .any(|f| f.kind == FamilyIssueKind::AmbiguousBiologicalParents));
         assert_eq!(db.list_all_relationships().unwrap(), before);
     }
 
@@ -350,16 +389,35 @@ mod tests {
         let early_birth = event(&db, EventType::Birth, &child, EventDate::Exact(date(1900)));
         let late_birth = event(&db, EventType::Birth, &child, EventDate::Exact(date(1930)));
         let death = event(&db, EventType::Death, &child, EventDate::Exact(date(1910)));
-        event(&db, EventType::Birth, &uncertain, EventDate::Approximate(date(2000)));
-        event(&db, EventType::Death, &uncertain, EventDate::Exact(date(1900)));
+        event(
+            &db,
+            EventType::Birth,
+            &uncertain,
+            EventDate::Approximate(date(2000)),
+        );
+        event(
+            &db,
+            EventType::Death,
+            &uncertain,
+            EventDate::Exact(date(1900)),
+        );
         let review = review_family_integrity(&db).unwrap();
         for (kind, expected) in [
-            (FamilyIssueKind::ConflictingExactBirthDates, vec![early_birth.clone(), late_birth.clone()]),
+            (
+                FamilyIssueKind::ConflictingExactBirthDates,
+                vec![early_birth.clone(), late_birth.clone()],
+            ),
             (FamilyIssueKind::DeathBeforeBirth, vec![death, late_birth]),
-            (FamilyIssueKind::ParentBornAfterChild, vec![parent_birth, early_birth]),
+            (
+                FamilyIssueKind::ParentBornAfterChild,
+                vec![parent_birth, early_birth],
+            ),
         ] {
             let f = review.issues.iter().find(|f| f.kind == kind).unwrap();
-            assert_eq!(f.events.iter().cloned().collect::<HashSet<_>>(), expected.into_iter().collect());
+            assert_eq!(
+                f.events.iter().cloned().collect::<HashSet<_>>(),
+                expected.into_iter().collect()
+            );
             assert!(!f.people.contains(&uncertain));
         }
     }

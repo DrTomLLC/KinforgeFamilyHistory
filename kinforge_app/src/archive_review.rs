@@ -32,17 +32,16 @@ pub struct Scan {
     pub limited: bool,
 }
 fn ordinary(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return false;
-    }
+    let ordinary = !meta.file_type().is_symlink();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return false;
-        }
+        ordinary && meta.file_attributes() & 0x400 == 0
     }
-    true
+    #[cfg(not(windows))]
+    {
+        ordinary
+    }
 }
 fn supported(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
