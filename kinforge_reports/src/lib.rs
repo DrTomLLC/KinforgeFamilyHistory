@@ -1,3 +1,5 @@
+pub mod family_integrity;
+
 use colored::Colorize;
 use kinforge_core::calendar::CivilDate;
 use kinforge_core::{models::*, KinforgeResult};
