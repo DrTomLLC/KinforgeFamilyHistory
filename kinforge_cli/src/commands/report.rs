@@ -53,6 +53,8 @@ pub enum ReportCommands {
         #[arg(long, default_value = "3")]
         depth: u32,
     },
+    /// Review recorded family links and exact-date conflicts without changing data
+    Problems,
     /// All sources with citation counts
     Sources,
     /// Prose narrative biography for a person
@@ -215,6 +217,9 @@ pub fn handle(cmd: ReportCommands, app: &Application) -> Result<()> {
         ReportCommands::AncestorTree { id, depth } => {
             let pid = app.resolve_person_id(&id)?;
             print!("{}", ascii_ancestor_tree(app.database(), &pid, depth)?);
+        }
+        ReportCommands::Problems => {
+            print!("{}", kinforge_reports::family_integrity::family_integrity_report(app.database())?);
         }
         ReportCommands::Sources => {
             print!("{}", sources_report(app.database())?);
