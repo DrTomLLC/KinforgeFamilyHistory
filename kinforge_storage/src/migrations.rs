@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 18;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 19;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -169,6 +169,21 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
         }
         tx.execute_batch("DROP TABLE managed_originals; ALTER TABLE managed_originals_v18 RENAME TO managed_originals;")?;
         tx.execute("INSERT INTO schema_version (version) VALUES (18)", [])?;
+    }
+    if version < 19 {
+        tx.execute_batch(
+            "CREATE TABLE person_groups (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL CHECK(length(trim(name)) > 0)
+             );
+             CREATE TABLE person_group_members (
+                group_id TEXT NOT NULL REFERENCES person_groups(id) ON DELETE RESTRICT,
+                person_id TEXT NOT NULL REFERENCES people(id) ON DELETE RESTRICT,
+                PRIMARY KEY(group_id, person_id)
+             );
+             CREATE INDEX idx_person_group_members_person ON person_group_members(person_id);",
+        )?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (19)", [])?;
     }
     tx.commit()?;
     Ok(())

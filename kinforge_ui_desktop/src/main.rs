@@ -19,6 +19,7 @@ mod native_workspace_qa;
 mod note_preview;
 mod pdf_preview;
 mod people_directory;
+mod person_groups;
 mod person_merge;
 mod print_report;
 mod problem_workspace;
@@ -599,6 +600,7 @@ struct KinforgeApp {
     people: Vec<Person>,
     people_search: String,
     people_directory: people_directory::Directory,
+    person_groups: person_groups::Workspace,
     family_tree: family_tree::Tree,
     tree_search: String,
     portrait: profile::Portrait,
@@ -705,6 +707,7 @@ impl KinforgeApp {
             people: Vec::new(),
             people_search: String::new(),
             people_directory: people_directory::Directory::default(),
+            person_groups: person_groups::Workspace::default(),
             family_tree: family_tree::Tree::default(),
             tree_search: String::new(),
             portrait: profile::Portrait::default(),
@@ -873,6 +876,7 @@ impl KinforgeApp {
                 self.person_relationships.clear();
                 self.people_search.clear();
                 self.people_directory = people_directory::Directory::default();
+                self.person_groups = person_groups::Workspace::default();
                 self.app = Some(a);
                 self.refresh_people();
                 self.refresh_sources();
@@ -890,6 +894,7 @@ impl KinforgeApp {
                 Ok(records) => {
                     self.people = records;
                     self.people_directory.invalidate();
+                    self.person_groups.refresh(app);
                     let valid: std::collections::HashSet<_> =
                         self.people.iter().map(|person| &person.id).collect();
                     self.person_back.retain(|id| valid.contains(id));
@@ -1976,6 +1981,7 @@ impl KinforgeApp {
         self.problems.error = None;
         self.people_search.clear();
         self.people_directory = people_directory::Directory::default();
+        self.person_groups.clear_filter();
         self.selected_person_id = Some(person);
         self.profile_jump = Some(if relationship.is_some() {
             "family"
@@ -2394,12 +2400,28 @@ impl KinforgeApp {
                 }
                 ui.separator();
 
+                let editing = self.has_open_editor();
+                if let Some(app) = &self.app {
+                    self.person_groups
+                        .controls(ui, app, self.selected_person_id.as_ref(), editing);
+                }
                 self.people_directory.controls(ui, &mut self.people_search);
                 let total = self.people.len();
                 let filtered = self
                     .people_directory
                     .indices(&self.people, &self.people_search);
                 let people = &self.people;
+                let group_rows;
+                let filtered = if let Some(members) = self.person_groups.members() {
+                    group_rows = filtered
+                        .iter()
+                        .copied()
+                        .filter(|&i| members.contains(&people[i].id))
+                        .collect::<Vec<_>>();
+                    group_rows.as_slice()
+                } else {
+                    filtered
+                };
 
                 ui.label(
                     egui::RichText::new(format!("{} / {} people", filtered.len(), total))
@@ -6591,6 +6613,38 @@ mod full_window_acceptance {
             ui.app.as_ref().unwrap().get_event(&event.id).unwrap(),
             event
         );
+    }
+
+    #[test]
+    fn person_groups_create_and_filter_exact_same_name_identity() {
+        let library = Application::open_in_memory().unwrap();
+        let a = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "groups:manage");
+        ui.person_groups.new_name = "Bookmarks".into();
+        click(&ctx, &mut ui, size, "groups:create");
+        assert!(ui.person_groups.members().unwrap().is_empty());
+        click(&ctx, &mut ui, size, "groups:membership");
+        assert!(ui.person_groups.members().unwrap().contains(&a.id));
+        assert!(!ui.person_groups.members().unwrap().contains(&b.id));
+        let groups = ui.app.as_ref().unwrap().list_person_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members, vec![a.id.clone()]);
+        click(&ctx, &mut ui, size, "groups:membership");
+        assert!(ui.person_groups.members().unwrap().is_empty());
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 2);
     }
 
     #[test]

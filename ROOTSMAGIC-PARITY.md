@@ -37,3 +37,8 @@ The development01 People-directory/existing-relative work remains in its existin
 | P05-03 Review command and API | `kinforge report problems` provides exact person, event and relationship identifiers; structured API supports later desktop integration | Source committed; CLI/native qualification pending |
 
 No requirement is closed by this entry. Required next gates: reconcile with development01 work, rustfmt, locked release-mode report and CLI tests, strict workspace Clippy, full regression suite, optimized build, native report interaction, deployment, production integrity and cleanup. No owner visual freeze or paid-parity claim. No private family data in source or fixtures.
+
+### P02/P05 static person groups — source qualification 2026-12-10
+
+Schema 19 introduces exact-ID person collections and membership, with transactional validation and protected removal. Native snapshot/restore/reopen, v18 migration, JSON v1.9.0 roundtrip and conflict rollback, explicit GEDCOM omissions, sync manifest counts and full-window group creation/membership tests are implemented. 417 regular optimized Linux tests (130 desktop), zero failures, five opt-in ignored; strict Clippy passed. Temporary fixture storage was RAM-backed after a physical-disk recovery test stalled and was stopped; physical durability and Windows migration/native acceptance remain open. No production schema upgrade or owner visual freeze. Dedicated bookmark shortcuts and smart groups remain open.
+

@@ -384,6 +384,35 @@ impl Application {
         self.db.list_people()
     }
 
+    pub fn create_person_group(&self, name: &str) -> KinforgeResult<PersonGroup> {
+        let group = PersonGroup::new(name.trim());
+        self.db.insert_person_group(&group)?;
+        Ok(group)
+    }
+    pub fn list_person_groups(&self) -> KinforgeResult<Vec<PersonGroup>> {
+        self.db.list_person_groups()
+    }
+    pub fn set_person_group_member(
+        &self,
+        group: &PersonGroupId,
+        person: &PersonId,
+        member: bool,
+    ) -> KinforgeResult<()> {
+        if member {
+            self.db.set_person_group_member(group, person, true)
+        } else {
+            self.protected_atomic(true, || {
+                self.db.set_person_group_member(group, person, false)
+            })
+        }
+    }
+    pub fn rename_person_group(&self, group: &PersonGroupId, name: &str) -> KinforgeResult<()> {
+        self.protected_atomic(true, || self.db.rename_person_group(group, name))
+    }
+    pub fn delete_empty_person_group(&self, group: &PersonGroupId) -> KinforgeResult<()> {
+        self.protected_atomic(true, || self.db.delete_empty_person_group(group))
+    }
+
     pub fn delete_person(&self, id: &PersonId) -> KinforgeResult<()> {
         self.protected_atomic(true, || self.db.delete_person(id))
     }

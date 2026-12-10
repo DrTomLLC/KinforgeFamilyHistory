@@ -48,3 +48,4 @@ define_id!(TaskId);
 define_id!(ClaimId);
 define_id!(ResearchCaseId);
 define_id!(JurisdictionId);
+define_id!(PersonGroupId);

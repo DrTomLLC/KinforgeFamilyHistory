@@ -30,6 +30,8 @@ struct KinforgeExport {
     research_cases: Option<Vec<ResearchCase>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jurisdictions: Option<Vec<JurisdictionRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person_groups: Option<Vec<PersonGroup>>,
 }
 
 pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
@@ -46,7 +48,8 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
     let claims = db.list_claims()?;
     let research_cases = db.list_research_cases()?;
     let jurisdictions = db.list_jurisdictions()?;
-    let version = if !jurisdictions.is_empty() {"1.8.0"} else if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
+    let person_groups = db.list_person_groups()?;
+    let version = if !person_groups.is_empty() {"1.9.0"} else if !jurisdictions.is_empty() {"1.8.0"} else if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
     let export = KinforgeExport {
         version: version.to_string(),
         people: db.list_people()?,
@@ -60,8 +63,9 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
         tasks: Some(db.list_tasks()?),
         originals: Some(db.list_portable_originals()?),
         claims: Some(claims),
-        research_cases: (version == "1.7.0" || version == "1.8.0").then_some(research_cases),
-        jurisdictions: (!jurisdictions.is_empty()).then_some(jurisdictions),
+        research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0").then_some(research_cases),
+        jurisdictions: matches!(version, "1.8.0" | "1.9.0").then_some(jurisdictions),
+        person_groups: (version == "1.9.0").then_some(person_groups),
     };
 
     serde_json::to_writer_pretty(&mut *writer, &export)
@@ -83,25 +87,52 @@ fn import_json_inner<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<I
 }
 
 fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
-    let export: KinforgeExport =
+    let mut export: KinforgeExport =
         serde_json::from_str(content).map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
-    if (export.version == "1.8.0") != export.jurisdictions.is_some() {
+    if let Some(groups) = export.person_groups.as_mut() {
+        let mut group_ids = std::collections::HashSet::new();
+        for group in groups {
+            if !group_ids.insert(group.id.clone())
+                || group.name.trim().is_empty()
+                || group.name != group.name.trim()
+            {
+                return Err(KinforgeError::ImportExport(
+                    "Invalid or duplicate person group".into(),
+                ));
+            }
+            group.members.sort_by_key(PersonId::as_str);
+            if group.members.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(KinforgeError::ImportExport(
+                    "Duplicate person group membership".into(),
+                ));
+            }
+        }
+    }
+    if (export.version == "1.9.0") != export.person_groups.is_some() {
+        return Err(KinforgeError::ImportExport(
+            "Person groups require complete archive v1.9.0".into(),
+        ));
+    }
+    if matches!(export.version.as_str(), "1.8.0" | "1.9.0") != export.jurisdictions.is_some() {
         return Err(KinforgeError::ImportExport(
             "Jurisdictions require complete archive v1.8.0".into(),
         ));
     }
-    if matches!(export.version.as_str(), "1.7.0" | "1.8.0") != export.research_cases.is_some() {
+    if matches!(export.version.as_str(), "1.7.0" | "1.8.0" | "1.9.0")
+        != export.research_cases.is_some()
+    {
         return Err(KinforgeError::ImportExport(
             "Research cases require complete archive v1.7.0".into(),
         ));
     }
-    if !matches!(export.version.as_str(), "1.6.0" | "1.7.0" | "1.8.0")
-        && export.claims.as_ref().is_some_and(|claims| {
-            claims
-                .iter()
-                .any(|c| c.translation.is_some() || c.translation_notes.is_some())
-        })
-    {
+    if !matches!(
+        export.version.as_str(),
+        "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
+    ) && export.claims.as_ref().is_some_and(|claims| {
+        claims
+            .iter()
+            .any(|c| c.translation.is_some() || c.translation_notes.is_some())
+    }) {
         return Err(KinforgeError::ImportExport(
             "Translation fields require archive version 1.6.0".into(),
         ));
@@ -126,13 +157,13 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
                 "Incomplete v1.1.0 archive".into(),
             ))
         }
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0"
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
             if export.media.is_some()
                 && export.media_links.is_some()
                 && export.tasks.is_some()
                 && export.originals.is_some()
                 && export.claims.is_some() => {}
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" => {
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" => {
             return Err(KinforgeError::ImportExport(
                 "Incomplete modern archive".into(),
             ))
@@ -145,7 +176,7 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
     }
     if !matches!(
         export.version.as_str(),
-        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0"
+        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
     ) && export.events.iter().any(|e| {
         e.partner_id.is_some()
             || e.additional_parent_id.is_some()
@@ -157,7 +188,7 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
     }
     if !matches!(
         export.version.as_str(),
-        "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0"
+        "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
     ) && export.events.iter().any(|e| {
         e.description.is_some()
             || matches!(
@@ -265,6 +296,9 @@ fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<Impor
     for case in export.research_cases.unwrap_or_default() {
         db.insert_research_case(&case)?;
     }
+    for group in export.person_groups.unwrap_or_default() {
+        db.insert_person_group(&group)?;
+    }
     for task in export.tasks.unwrap_or_default() {
         db.insert_task(&task)?;
     }
@@ -289,6 +323,10 @@ pub struct ArchiveCounts {
     pub research_cases: usize,
     #[serde(default)]
     pub jurisdictions: usize,
+    #[serde(default)]
+    pub person_groups: usize,
+    #[serde(default)]
+    pub person_group_members: usize,
 }
 
 impl ArchiveCounts {
@@ -306,6 +344,7 @@ impl ArchiveCounts {
             + self.claims
             + self.research_cases
             + self.jurisdictions
+            + self.person_groups
     }
 }
 
@@ -325,6 +364,11 @@ pub fn archive_counts(content: &str) -> KinforgeResult<ArchiveCounts> {
         claims: a.claims.as_ref().map_or(0, Vec::len),
         research_cases: a.research_cases.as_ref().map_or(0, Vec::len),
         jurisdictions: a.jurisdictions.as_ref().map_or(0, Vec::len),
+        person_groups: a.person_groups.as_ref().map_or(0, Vec::len),
+        person_group_members: a
+            .person_groups
+            .as_ref()
+            .map_or(0, |groups| groups.iter().map(|g| g.members.len()).sum()),
     })
 }
 
@@ -417,6 +461,7 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
         optional_filter!(claims);
         optional_filter!(research_cases);
         optional_filter!(jurisdictions);
+        optional_filter!(person_groups);
         if let Some(records) = &mut remote.originals {
             filter_new(
                 records,
@@ -626,6 +671,7 @@ mod transaction_tests {
             claims: None,
             research_cases: None,
             jurisdictions: None,
+            person_groups: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         assert!(import_json(&db, &mut data.as_slice()).is_err());
@@ -699,6 +745,7 @@ mod transaction_tests {
             claims: None,
             research_cases: None,
             jurisdictions: None,
+            person_groups: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         import_json(&db, &mut data.as_slice()).unwrap();
@@ -797,5 +844,50 @@ mod transaction_tests {
         assert!(restored.delete_person(&p.id).is_err());
         assert!(restored.delete_source(&a.id).is_err());
         assert_eq!(restored.list_claims().unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod person_group_exchange_tests {
+    use super::*;
+    #[test]
+    fn group_roundtrip_and_conflicting_additive_import_are_atomic() {
+        let source = Database::open_in_memory().unwrap();
+        let a = Person::new(Sex::Unknown);
+        let b = Person::new(Sex::Unknown);
+        source.insert_person(&a).unwrap();
+        source.insert_person(&b).unwrap();
+        let mut group = PersonGroup::new("Bookmarks");
+        group.members.push(b.id.clone());
+        source.insert_person_group(&group).unwrap();
+        let mut bytes = Vec::new();
+        export_json(&source, &mut bytes).unwrap();
+        let content = String::from_utf8(bytes.clone()).unwrap();
+        assert!(content.contains("1.9.0"));
+        assert_eq!(archive_counts(&content).unwrap().person_groups, 1);
+        assert_eq!(archive_counts(&content).unwrap().person_group_members, 1);
+        let restored = Database::open_in_memory().unwrap();
+        import_json(&restored, &mut bytes.as_slice()).unwrap();
+        assert_eq!(restored.list_person_groups().unwrap(), vec![group.clone()]);
+        assert_eq!(restored.list_people().unwrap().len(), 2);
+        assert_eq!(
+            merge_json_additive(&restored, &content).unwrap().inserted,
+            0
+        );
+        source.rename_person_group(&group.id, "Conflict").unwrap();
+        let mut changed = Vec::new();
+        export_json(&source, &mut changed).unwrap();
+        assert!(merge_json_additive(&restored, &String::from_utf8(changed).unwrap()).is_err());
+        assert_eq!(restored.list_person_groups().unwrap(), vec![group]);
+        let mut invalid: serde_json::Value = serde_json::from_str(&content).unwrap();
+        invalid["person_groups"][0]["members"][0] = serde_json::json!(PersonId::new());
+        let empty = Database::open_in_memory().unwrap();
+        assert!(import_json(
+            &empty,
+            &mut serde_json::to_vec(&invalid).unwrap().as_slice()
+        )
+        .is_err());
+        assert!(empty.list_people().unwrap().is_empty());
+        assert!(empty.list_person_groups().unwrap().is_empty());
     }
 }

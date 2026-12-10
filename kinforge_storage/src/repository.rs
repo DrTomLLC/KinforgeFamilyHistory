@@ -48,6 +48,102 @@ impl Database {
         Ok(Self { conn })
     }
 
+    // User collections are independent of genealogical relationships.
+    pub fn insert_person_group(&self, group: &PersonGroup) -> KinforgeResult<()> {
+        if group.name.trim().is_empty() || group.name != group.name.trim() {
+            return Err(KinforgeError::Validation(
+                "Group name must be nonempty and trimmed".into(),
+            ));
+        }
+        let unique: std::collections::HashSet<_> = group.members.iter().collect();
+        if unique.len() != group.members.len() {
+            return Err(KinforgeError::Validation("Duplicate group member".into()));
+        }
+        self.atomic(|| {
+            self.conn
+                .execute(
+                    "INSERT INTO person_groups(id,name) VALUES (?1,?2)",
+                    params![group.id.as_str(), group.name.trim()],
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            for id in &group.members {
+                self.set_person_group_member(&group.id, id, true)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn list_person_groups(&self) -> KinforgeResult<Vec<PersonGroup>> {
+        self.atomic(|| {
+            let storage = |e: rusqlite::Error| KinforgeError::Storage(e.to_string());
+            let mut stmt = self.conn.prepare("SELECT id,name FROM person_groups ORDER BY name COLLATE NOCASE,id").map_err(storage)?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(storage)?;
+            let mut groups = Vec::new();
+            let mut members = self.conn.prepare("SELECT person_id FROM person_group_members WHERE group_id=?1 ORDER BY person_id").map_err(storage)?;
+            for row in rows {
+                let (id,name) = row.map_err(storage)?;
+                let id = PersonGroupId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                let ids = members.query_map(params![id.as_str()], |r| r.get::<_,String>(0)).map_err(storage)?;
+                let ids = ids.map(|r| PersonId::from_str(&r.map_err(storage)?).map_err(|e| KinforgeError::Storage(e.to_string()))).collect::<KinforgeResult<Vec<_>>>()?;
+                groups.push(PersonGroup { id, name, members: ids });
+            }
+            Ok(groups)
+        })
+    }
+
+    pub fn set_person_group_member(
+        &self,
+        group: &PersonGroupId,
+        person: &PersonId,
+        member: bool,
+    ) -> KinforgeResult<()> {
+        self.atomic(|| {
+            let storage = |e: rusqlite::Error| KinforgeError::Storage(e.to_string());
+            let exists: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM person_groups WHERE id=?1)", params![group.as_str()], |r| r.get(0)).map_err(storage)?;
+            if !exists { return Err(KinforgeError::Validation("Group no longer exists".into())); }
+            self.get_person(person)?;
+            let sql = if member { "INSERT INTO person_group_members(group_id,person_id) VALUES (?1,?2) ON CONFLICT(group_id,person_id) DO NOTHING" }
+                else { "DELETE FROM person_group_members WHERE group_id=?1 AND person_id=?2" };
+            self.conn.execute(sql, params![group.as_str(),person.as_str()]).map_err(storage)?;
+            Ok(())
+        })
+    }
+
+    /// Explicitly rename a collection without changing its members.
+    pub fn rename_person_group(&self, id: &PersonGroupId, name: &str) -> KinforgeResult<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(KinforgeError::Validation("Group name is required".into()));
+        }
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE person_groups SET name=?1 WHERE id=?2",
+                params![name, id.as_str()],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if changed != 1 {
+            return Err(KinforgeError::Validation("Group no longer exists".into()));
+        }
+        Ok(())
+    }
+
+    /// Removal is intentionally limited to empty groups. Existing group
+    /// memberships must be explicitly removed, not cascaded silently.
+    pub fn delete_empty_person_group(&self, id: &PersonGroupId) -> KinforgeResult<()> {
+        let changed = self
+            .conn
+            .execute(
+                "DELETE FROM person_groups WHERE id=?1",
+                params![id.as_str()],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if changed != 1 {
+            return Err(KinforgeError::Validation("Group no longer exists".into()));
+        }
+        Ok(())
+    }
+
     // ── People ───────────────────────────────────────────────────────────────
 
     /// Run an atomic operation; savepoints permit nested repository writes.
@@ -413,6 +509,11 @@ impl Database {
 
     pub fn delete_person(&self, id: &PersonId) -> KinforgeResult<()> {
         self.atomic(|| {
+            let grouped: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM person_group_members WHERE person_id=?1)", params![id.as_str()], |r| r.get(0)).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if grouped {
+                return Err(KinforgeError::Validation("Remove this person from their saved groups before deleting or merging the record".into()));
+            }
+
             self.conn.execute("DELETE FROM media_links WHERE entity_type='Event' AND entity_id IN (SELECT id FROM events WHERE person_id=?1)", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
             self.conn.execute("DELETE FROM media_links WHERE entity_type='Person' AND entity_id=?1", params![id.as_str()]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let affected = self
@@ -2744,7 +2845,7 @@ mod tests {
         )
         .unwrap();
         db.insert_original(&original).unwrap();
-        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DELETE FROM schema_version WHERE version=18;").unwrap();
+        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DROP TABLE person_group_members; DROP TABLE person_groups; DELETE FROM schema_version WHERE version>=18;").unwrap();
         let large = crate::originals::ManagedOriginal::new(
             new.id.clone(),
             "large.bin".into(),
@@ -2777,7 +2878,7 @@ mod tests {
                     .unwrap();
             }
         }
-        db.conn.execute_batch("DROP TABLE fts_state; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
+        db.conn.execute_batch("DROP TABLE fts_state; DROP TABLE person_group_members; DROP TABLE person_groups; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
         run_migrations(&db.conn).unwrap();
         assert!(db.search_fulltext("staletoken").unwrap().is_empty());
         assert_eq!(
@@ -2785,6 +2886,81 @@ mod tests {
             person.id.as_str()
         );
         assert_eq!(db.get_person(&person.id).unwrap(), person);
+    }
+
+    #[test]
+    fn person_groups_survive_native_snapshot_restore_and_reopen() {
+        let dir = std::env::temp_dir().join(format!("kinforge-group-restore-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let live = dir.join("source.db");
+        let snapshot = dir.join("snapshot.db");
+        let restored = dir.join("restored.db");
+        let db = Database::open(&live).unwrap();
+        let a = make_person("Same", "Name", Sex::Unknown);
+        let b = make_person("Same", "Name", Sex::Unknown);
+        db.insert_person(&a).unwrap();
+        db.insert_person(&b).unwrap();
+        let mut group = PersonGroup::new("Review");
+        group.members.push(b.id.clone());
+        db.insert_person_group(&group).unwrap();
+        crate::backup::snapshot_file(&live, &snapshot).unwrap();
+        crate::backup::verify_snapshot(&snapshot).unwrap();
+        crate::backup::restore_to_new_file(&snapshot, &restored).unwrap();
+        let recovered = Database::open(&restored).unwrap();
+        assert_eq!(recovered.list_person_groups().unwrap(), vec![group.clone()]);
+        assert_eq!(recovered.get_person(&a.id).unwrap(), a);
+        assert_eq!(recovered.get_person(&b.id).unwrap(), b);
+        drop(recovered);
+        assert_eq!(
+            Database::open(&restored)
+                .unwrap()
+                .list_person_groups()
+                .unwrap(),
+            vec![group]
+        );
+    }
+
+    #[test]
+    fn person_groups_migrate_preserve_records_and_guard_member_deletion() {
+        let db = make_db();
+        let a = make_person("Same", "Name", Sex::Unknown);
+        let b = make_person("Same", "Name", Sex::Unknown);
+        db.insert_person(&a).unwrap();
+        db.insert_person(&b).unwrap();
+        // Reconstruct v18 only on an isolated in-memory fixture.
+        db.conn.execute_batch("DROP TABLE person_group_members; DROP TABLE person_groups; DELETE FROM schema_version WHERE version=19;").unwrap();
+        run_migrations(&db.conn).unwrap();
+        assert_eq!(db.get_person(&a.id).unwrap(), a);
+        assert_eq!(db.get_person(&b.id).unwrap(), b);
+        assert!(db.list_person_groups().unwrap().is_empty());
+        let mut group = PersonGroup::new("Bookmarks");
+        group.members.push(a.id.clone());
+        db.insert_person_group(&group).unwrap();
+        assert_eq!(db.list_person_groups().unwrap(), vec![group.clone()]);
+        assert!(db.delete_person(&a.id).is_err());
+        assert!(db.delete_empty_person_group(&group.id).is_err());
+        assert_eq!(db.get_person(&a.id).unwrap(), a);
+        db.set_person_group_member(&group.id, &a.id, true).unwrap();
+        assert_eq!(db.list_person_groups().unwrap(), vec![group.clone()]);
+        let mut invalid = PersonGroup::new("Invalid");
+        invalid.members = vec![a.id.clone(), PersonId::new()];
+        assert!(db.insert_person_group(&invalid).is_err());
+        invalid.members = vec![a.id.clone(), a.id.clone()];
+        assert!(db.insert_person_group(&invalid).is_err());
+        assert_eq!(db.list_person_groups().unwrap(), vec![group.clone()]);
+        db.rename_person_group(&group.id, "Reviewed").unwrap();
+        db.set_person_group_member(&group.id, &a.id, false).unwrap();
+        db.delete_empty_person_group(&group.id).unwrap();
+        db.delete_person(&a.id).unwrap();
+        assert_eq!(db.get_person(&b.id).unwrap(), b);
+        assert!(db.list_person_groups().unwrap().is_empty());
     }
 
     #[test]

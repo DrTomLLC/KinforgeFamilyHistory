@@ -31,3 +31,7 @@ pub use research::*;
 pub mod jurisdiction;
 pub use ids::JurisdictionId;
 pub use jurisdiction::*;
+
+pub mod person_group;
+pub use ids::PersonGroupId;
+pub use person_group::PersonGroup;

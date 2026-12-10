@@ -21,6 +21,10 @@ pub struct GedcomCoverage {
     pub managed_originals: usize,
     pub research_tasks: usize,
     pub evidence_claims: usize,
+    pub research_cases: usize,
+    pub jurisdictions: usize,
+    pub person_groups: usize,
+    pub person_group_members: usize,
     pub unused_places: usize,
     pub places_with_coordinates_or_hierarchy: usize,
 }
@@ -37,12 +41,17 @@ impl GedcomCoverage {
             .into_iter()
             .filter_map(|e| e.place_id)
             .collect();
+        let groups = db.list_person_groups()?;
         Ok(Self {
             media: media.len(),
             media_links,
             managed_originals: db.list_original_info()?.len(),
             research_tasks: db.list_tasks()?.len(),
             evidence_claims: db.list_claims()?.len(),
+            research_cases: db.list_research_cases()?.len(),
+            jurisdictions: db.list_jurisdictions()?.len(),
+            person_groups: groups.len(),
+            person_group_members: groups.iter().map(|g| g.members.len()).sum(),
             unused_places: places.iter().filter(|p| !used.contains(&p.id)).count(),
             places_with_coordinates_or_hierarchy: places
                 .iter()
@@ -53,7 +62,7 @@ impl GedcomCoverage {
 }
 impl std::fmt::Display for GedcomCoverage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "GEDCOM is an exchange format, not a native backup. Omitted: {} media records, {} media links, {} managed originals, {} research tasks, {} evidence claims, {} unused places. Location metadata simplified: {} places. Internal identities and Kinforge-specific extensions may not survive external software. Retain a native backup or JSON archive.", self.media,self.media_links,self.managed_originals,self.research_tasks,self.evidence_claims,self.unused_places,self.places_with_coordinates_or_hierarchy)
+        write!(f, "GEDCOM is an exchange format, not a native backup. Omitted: {} media records, {} media links, {} managed originals, {} research tasks, {} evidence claims, {} research cases, {} historical jurisdictions, {} person groups ({} memberships), {} unused places. Location metadata simplified: {} places. Internal identities and Kinforge-specific extensions may not survive external software. Retain a native backup or JSON archive.", self.media,self.media_links,self.managed_originals,self.research_tasks,self.evidence_claims,self.research_cases,self.jurisdictions,self.person_groups,self.person_group_members,self.unused_places,self.places_with_coordinates_or_hierarchy)
     }
 }
 
@@ -156,6 +165,10 @@ mod exchange_coverage_tests {
                 managed_originals: 1,
                 research_tasks: 1,
                 evidence_claims: 1,
+                research_cases: 0,
+                jurisdictions: 0,
+                person_groups: 0,
+                person_group_members: 0,
                 unused_places: 1,
                 places_with_coordinates_or_hierarchy: 1
             }
