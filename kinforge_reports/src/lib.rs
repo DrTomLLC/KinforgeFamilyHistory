@@ -242,9 +242,9 @@ pub fn people_list_report(db: &Database) -> KinforgeResult<String> {
 
 // ─── ancestor report ────────────────────────────────────────────────────────
 
-/// Generate a colored ancestor report with Ahnentafel numbering.
-///
-/// Ahnentafel: subject = 1, father = 2, mother = 3, pat-grandfather = 4, etc.
+/// Generate an ancestor report using the conventional Ahnentafel slots
+/// only for unambiguous recorded biological parents. Missing or competing
+/// parents never cause another individual to shift into the wrong slot.
 pub fn ancestor_report(
     db: &Database,
     person_id: &PersonId,
@@ -258,58 +258,13 @@ pub fn ancestor_report(
             .bright_cyan()
             .on_black()
     ));
-    collect_ancestors(db, person_id, 1, generations, &mut out)?;
+    out.push_str("Numbers follow recorded biological links and recorded sex; they are not proof of parentage.\n");
+    out.push_str("Unnumbered branches contain unresolved or non-unique numbering slots.\n\n");
+    append_lineage(db, person_id, generations, true, &mut out)?;
     Ok(out)
 }
 
-fn collect_ancestors(
-    db: &Database,
-    person_id: &PersonId,
-    ahnentafel: u64,
-    max_gen: u32,
-    out: &mut String,
-) -> KinforgeResult<()> {
-    let person = db.get_person(person_id)?;
-    let gen = ahnentafel.ilog2();
-    let indent = "  ".repeat(gen as usize);
-
-    out.push_str(&format!(
-        "{}[{}] {}\n",
-        indent,
-        ahnentafel.to_string().yellow(),
-        person.display_name().bold()
-    ));
-
-    if gen >= max_gen {
-        return Ok(());
-    }
-
-    let rels = db.list_relationships_for_person(person_id)?;
-    let mut parents: Vec<&PersonId> = rels
-        .iter()
-        .filter(|r| r.rel_type == RelationshipType::ParentChild && r.person2_id == *person_id)
-        .map(|r| &r.person1_id)
-        .collect();
-
-    parents.sort_by_key(|pid| {
-        db.get_person(pid)
-            .map(|p| match p.sex {
-                Sex::Male => 0u8,
-                _ => 1u8,
-            })
-            .unwrap_or(1)
-    });
-
-    for (i, parent_id) in parents.iter().enumerate() {
-        let child_ahnentafel = ahnentafel * 2 + i as u64;
-        collect_ancestors(db, parent_id, child_ahnentafel, max_gen, out)?;
-    }
-    Ok(())
-}
-
-// ─── descendant report ──────────────────────────────────────────────────────
-
-/// Generate a colored descendant report up to a given number of generations.
+/// Generate a descendant report of recorded biological children.
 pub fn descendant_report(
     db: &Database,
     person_id: &PersonId,
@@ -320,52 +275,159 @@ pub fn descendant_report(
         "{}\n\n",
         "  Descendant Report  ".bold().bright_cyan().on_black()
     ));
-    build_descendant_tree(db, person_id, 0, generations, &mut out)?;
+    out.push_str("Recorded biological links only; other family roles appear in the family group sheet.\n\n");
+    append_lineage(db, person_id, generations, false, &mut out)?;
     Ok(out)
 }
 
-fn build_descendant_tree(
+/// Exact decimal multiplication avoids overflowing a fixed-width Ahnentafel
+/// counter on a deep, sparse pedigree.
+fn next_ahnentafel(number: &str, maternal: bool) -> String {
+    let mut carry = u8::from(maternal);
+    let mut digits = Vec::with_capacity(number.len() + 1);
+    for digit in number.bytes().rev() {
+        let value = (digit - b'0') * 2 + carry;
+        digits.push(b'0' + value % 10);
+        carry = value / 10;
+    }
+    if carry != 0 {
+        digits.push(b'0' + carry);
+    }
+    digits.reverse();
+    digits.into_iter().map(char::from).collect()
+}
+
+/// Deduplicate presentation by exact identity without deleting the underlying
+/// relationship records or their evidence. Never conflate matching names.
+fn ordered_people(
+    db: &Database,
+    mut ids: Vec<PersonId>,
+) -> KinforgeResult<Vec<Person>> {
+    ids.sort_by_key(PersonId::as_str);
+    ids.dedup();
+    let mut people = ids
+        .iter()
+        .map(|id| db.get_person(id))
+        .collect::<KinforgeResult<Vec<_>>>()?;
+    people.sort_by_cached_key(|person| {
+        (person.display_name().to_lowercase(), person.id.as_str())
+    });
+    Ok(people)
+}
+
+enum LineageVisit {
+    Enter {
+        id: PersonId,
+        depth: u32,
+        number: Option<String>,
+    },
+    Leave(PersonId),
+}
+
+fn append_lineage(
     db: &Database,
     person_id: &PersonId,
-    depth: u32,
     max_depth: u32,
+    ancestors: bool,
     out: &mut String,
 ) -> KinforgeResult<()> {
-    if depth > max_depth {
-        return Ok(());
-    }
-    let indent = "  ".repeat(depth as usize);
-    let person = db.get_person(person_id)?;
-
-    let birth_year = db.list_events_for_person(person_id).ok().and_then(|evts| {
-        evts.into_iter()
-            .find(|e| matches!(e.event_type, EventType::Birth))
-            .and_then(|e| e.date)
-            .and_then(|d| match d {
-                EventDate::Exact(nd) | EventDate::Approximate(nd) => {
-                    Some(format!("b.{}", nd.year_string()))
-                }
-                _ => None,
-            })
-    });
-
-    if let Some(ref year) = birth_year {
-        out.push_str(&format!(
-            "{}{} {}\n",
-            indent,
-            person.display_name().bold(),
-            format!("({})", year).yellow()
-        ));
-    } else {
-        out.push_str(&format!("{}{}\n", indent, person.display_name().bold()));
-    }
-
-    if depth < max_depth {
-        let rels = db.list_relationships_for_person(person_id)?;
-        for rel in &rels {
-            if rel.rel_type == RelationshipType::ParentChild && rel.person1_id == *person_id {
-                build_descendant_tree(db, &rel.person2_id, depth + 1, max_depth, out)?;
+    use std::collections::HashSet;
+    let mut active_path = HashSet::new();
+    let mut visits = vec![LineageVisit::Enter {
+        id: person_id.clone(),
+        depth: 0,
+        number: ancestors.then(|| "1".into()),
+    }];
+    // Iterative traversal avoids process-stack overflow. An active-path
+    // guard stops malformed cycles but still permits pedigree collapse:
+    // the same ancestor can appear on two distinct legitimate paths.
+    while let Some(visit) = visits.pop() {
+        let (id, depth, number) = match visit {
+            LineageVisit::Leave(id) => {
+                active_path.remove(&id);
+                continue;
             }
+            LineageVisit::Enter { id, depth, number } => (id, depth, number),
+        };
+        let person = db.get_person(&id)?;
+        let indent = "  ".repeat(depth as usize);
+        if !active_path.insert(id.clone()) {
+            out.push_str(&format!(
+                "{indent}[Cycle: branch stopped] {} ({})\n",
+                person.display_name(),
+                person.id
+            ));
+            continue;
+        }
+        if ancestors {
+            out.push_str(&format!(
+                "{indent}[{}] {} ({})\n",
+                number.as_deref().unwrap_or("unnumbered"),
+                person.display_name().bold(),
+                person.id
+            ));
+        } else {
+            out.push_str(&format!(
+                "{indent}{} ({})\n",
+                person.display_name().bold(),
+                person.id
+            ));
+            // Do not select the first competing birth claim or turn an
+            // approximate/ranged date into an apparently exact birth year.
+            let mut dates: Vec<_> = db
+                .list_events_for_person(&id)?
+                .into_iter()
+                .filter(|event| event.event_type == EventType::Birth)
+                .map(|event| {
+                    event.date.map(|date| date.to_string())
+                        .unwrap_or_else(|| "undated".into())
+                })
+                .collect();
+            dates.sort();
+            if !dates.is_empty() {
+                out.push_str(&format!("{indent}  Recorded birth: {}\n", dates.join("; ")));
+            }
+        }
+        visits.push(LineageVisit::Leave(id.clone()));
+        if depth >= max_depth {
+            continue;
+        }
+        let ids = db.list_relationships_for_person(&id)?
+            .into_iter()
+            .filter_map(|rel| {
+                if rel.rel_type != RelationshipType::ParentChild {
+                    return None;
+                }
+                if ancestors && rel.person2_id == id {
+                    Some(rel.person1_id)
+                } else if !ancestors && rel.person1_id == id {
+                    Some(rel.person2_id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let people = ordered_people(db, ids)?;
+        let unique_slots = people.len() <= 2
+            && people.iter().filter(|p| p.sex == Sex::Male).count() <= 1
+            && people.iter().filter(|p| p.sex == Sex::Female).count() <= 1
+            && people.iter().all(|p| p.sex != Sex::Unknown);
+        if ancestors && !people.is_empty() && !unique_slots {
+            out.push_str(&format!(
+                "{indent}  [Parent slots ambiguous: all recorded branches retained]\n"
+            ));
+        }
+        for next in people.into_iter().rev() {
+            let next_number = if ancestors && unique_slots {
+                number.as_deref().map(|n| next_ahnentafel(n, next.sex == Sex::Female))
+            } else {
+                None
+            };
+            visits.push(LineageVisit::Enter {
+                id: next.id,
+                depth: depth + 1,
+                number: next_number,
+            });
         }
     }
     Ok(())
@@ -375,9 +437,8 @@ fn build_descendant_tree(
 
 /// Generate a Family Group Sheet for a person.
 ///
-/// Shows the person's vital events, their spouse(s), and all children with
-/// each child's birth and death dates — the standard genealogical family unit
-/// report.
+/// Groups children by explicitly recorded co-parent links, preserving
+/// separate non-biological roles and all recorded vital-event alternatives.
 pub fn family_group_sheet(db: &Database, person_id: &PersonId) -> KinforgeResult<String> {
     let person = db.get_person(person_id)?;
     let mut out = String::new();
@@ -408,85 +469,112 @@ pub fn family_group_sheet(db: &Database, person_id: &PersonId) -> KinforgeResult
 
     let rels = db.list_relationships_for_person(person_id)?;
 
-    // ── Spouses ─────────────────────────────────────────────────────────
-    let spouses: Vec<&PersonId> = rels
-        .iter()
-        .filter(|r| r.rel_type == RelationshipType::Spouse)
-        .map(|r| {
-            if r.person1_id == *person_id {
-                &r.person2_id
-            } else {
-                &r.person1_id
-            }
-        })
-        .collect();
-
-    if !spouses.is_empty() {
+    let spouses = ordered_people(
+        db,
+        rels.iter()
+            .filter(|r| r.rel_type == RelationshipType::Spouse)
+            .map(|r| {
+                if r.person1_id == *person_id {
+                    r.person2_id.clone()
+                } else {
+                    r.person1_id.clone()
+                }
+            })
+            .collect(),
+    )?;
+    let children = ordered_people(
+        db,
+        rels.iter()
+            .filter(|r| r.rel_type == RelationshipType::ParentChild && r.person1_id == *person_id)
+            .map(|r| r.person2_id.clone())
+            .collect(),
+    )?;
+    // Each partner's family is shown separately. A child appears under a
+    // partner only when both recorded biological parent-child links exist.
+    // A marriage alone never implies parentage. Competing recorded links
+    // remain visible in each applicable group.
+    let mut grouped = std::collections::HashSet::new();
+    for spouse in &spouses {
         out.push_str(&format!(
-            "\n{}\n",
-            format!("  {} Spouse(s)  ", spouses.len())
-                .bold()
-                .bright_cyan()
-                .on_black()
+            "\nSpouse / partner: {} ({})\n",
+            spouse.display_name().bold(),
+            spouse.id
         ));
-        for spouse_id in &spouses {
-            if let Ok(spouse) = db.get_person(spouse_id) {
-                out.push_str(&format!(
-                    "  {} {} {}\n",
-                    fmt_sex(&spouse.sex),
-                    spouse.display_name().bold(),
-                    spouse.id.to_string().bright_black()
-                ));
-                append_vital_events(db, spouse_id, &mut out)?;
+        append_vital_events(db, &spouse.id, &mut out)?;
+        let spouse_children: std::collections::HashSet<_> = db
+            .list_relationships_for_person(&spouse.id)?
+            .into_iter()
+            .filter(|r| r.rel_type == RelationshipType::ParentChild && r.person1_id == spouse.id)
+            .map(|r| r.person2_id)
+            .collect();
+        out.push_str("  Recorded shared biological children:\n");
+        let mut count = 0;
+        for child in &children {
+            if spouse_children.contains(&child.id) {
+                grouped.insert(child.id.clone());
+                count += 1;
+                append_family_child(db, child, &mut out)?;
+            }
+        }
+        if count == 0 {
+            out.push_str("    None recorded.\n");
+        }
+    }
+    out.push_str("\nBiological children not assigned to a recorded partner group:\n");
+    let mut count = 0;
+    for child in &children {
+        if !grouped.contains(&child.id) {
+            count += 1;
+            append_family_child(db, child, &mut out)?;
+        }
+    }
+    if count == 0 {
+        out.push_str("    None recorded.\n");
+    }
+    // Other explicit family roles are intentionally not collapsed into
+    // biological children. Preserve each distinct typed link and its notes.
+    let mut other: Vec<_> = rels.iter().filter(|rel| {
+        rel.person1_id == *person_id && matches!(
+            rel.rel_type,
+            RelationshipType::AdoptiveParent | RelationshipType::StepParent
+                | RelationshipType::Foster | RelationshipType::Godparent
+        )
+    }).collect();
+    other.sort_by_cached_key(|rel| (rel.rel_type.to_string(), rel.person2_id.as_str(), rel.id.as_str()));
+    if !other.is_empty() {
+        out.push_str("\nOther recorded child / godchild relationships:\n");
+        for rel in other {
+            let child = db.get_person(&rel.person2_id)?;
+            let role = match rel.rel_type {
+                RelationshipType::AdoptiveParent => "Adopted child",
+                RelationshipType::StepParent => "Stepchild",
+                RelationshipType::Foster => "Foster child",
+                RelationshipType::Godparent => "Godchild",
+                _ => unreachable!(),
+            };
+            out.push_str(&format!("  {role}:\n"));
+            append_family_child(db, &child, &mut out)?;
+            if let Some(notes) = &rel.notes {
+                out.push_str(&format!("         Relationship notes: {notes}\n"));
             }
         }
     }
-
-    // ── Children ─────────────────────────────────────────────────────────
-    let children: Vec<&PersonId> = rels
-        .iter()
-        .filter(|r| r.rel_type == RelationshipType::ParentChild && r.person1_id == *person_id)
-        .map(|r| &r.person2_id)
-        .collect();
-
-    if !children.is_empty() {
-        out.push_str(&format!(
-            "\n{}\n",
-            format!("  {} Child(ren)  ", children.len())
-                .bold()
-                .bright_cyan()
-                .on_black()
-        ));
-        for (i, child_id) in children.iter().enumerate() {
-            if let Ok(child) = db.get_person(child_id) {
-                let events = db.list_events_for_person(child_id)?;
-                let birth = events
-                    .iter()
-                    .find(|e| matches!(e.event_type, EventType::Birth))
-                    .and_then(|e| e.date.as_ref())
-                    .map(|d| d.to_string())
-                    .unwrap_or_else(|| "?".to_string());
-                let death = events
-                    .iter()
-                    .find(|e| matches!(e.event_type, EventType::Death))
-                    .and_then(|e| e.date.as_ref())
-                    .map(|d| format!(" \u{2013} d.{}", d))
-                    .unwrap_or_default();
-                out.push_str(&format!(
-                    "  {}. {} {} {} {}{}\n",
-                    (i + 1).to_string().yellow(),
-                    fmt_sex(&child.sex),
-                    child.display_name().bold(),
-                    child.id.to_string().bright_black(),
-                    format!("b.{}", birth).yellow(),
-                    death.yellow()
-                ));
-            }
-        }
-    }
-
+    out.push_str("\nRecorded group membership is not proof of parentage; compare source evidence.\n");
     out.push('\n');
     Ok(out)
+}
+
+fn append_family_child(
+    db: &Database,
+    child: &Person,
+    out: &mut String,
+) -> KinforgeResult<()> {
+    out.push_str(&format!(
+        "    {} ({})\n",
+        child.display_name().bold(),
+        child.id
+    ));
+    append_vital_events(db, &child.id, out)
 }
 
 // ─── timeline report ─────────────────────────────────────────────────────────
@@ -575,9 +663,9 @@ fn append_vital_events(
         EventType::Burial,
     ];
     for vt in &vital_types {
-        if let Some(e) = events
+        for e in events
             .iter()
-            .find(|e| std::mem::discriminant(&e.event_type) == std::mem::discriminant(vt))
+            .filter(|e| std::mem::discriminant(&e.event_type) == std::mem::discriminant(vt))
         {
             let date_str = e
                 .date
@@ -2167,4 +2255,116 @@ pub fn anniversary_report(db: &Database, days: u32) -> KinforgeResult<String> {
     }
 
     Ok(out)
+}
+
+
+#[cfg(test)]
+mod family_report_integrity_tests {
+    use super::*;
+
+    fn person(db: &Database, name: &str, sex: Sex) -> PersonId {
+        let mut person = Person::new(sex);
+        person.names.push(PersonName {
+            given: Some(name.into()),
+            surname: None,
+            name_type: NameType::Birth,
+            prefix: None,
+            suffix: None,
+        });
+        db.insert_person(&person).unwrap();
+        person.id
+    }
+
+    fn link(db: &Database, kind: RelationshipType, from: &PersonId, to: &PersonId) {
+        db.insert_relationship(&Relationship::new(kind, from.clone(), to.clone())).unwrap();
+    }
+
+    #[test]
+    fn maternal_only_ancestor_retains_maternal_slot() {
+        let db = Database::open_in_memory().unwrap();
+        let root = person(&db, "Root", Sex::Unknown);
+        let mother = person(&db, "Mother", Sex::Female);
+        let grandfather = person(&db, "MaternalGrandfather", Sex::Male);
+        link(&db, RelationshipType::ParentChild, &mother, &root);
+        link(&db, RelationshipType::ParentChild, &grandfather, &mother);
+        let report = ancestor_report(&db, &root, 2).unwrap();
+        assert!(report.lines().any(|l| l.contains("[3]") && l.contains("Mother")));
+        assert!(report.lines().any(|l| l.contains("[6]") && l.contains("MaternalGrandfather")));
+        assert!(!report.lines().any(|l| l.contains("[2]")));
+    }
+
+    #[test]
+    fn competing_and_unknown_parents_stay_visible_without_false_numbers() {
+        let db = Database::open_in_memory().unwrap();
+        let root = person(&db, "Root", Sex::Unknown);
+        let first = person(&db, "CandidateOne", Sex::Male);
+        let second = person(&db, "CandidateTwo", Sex::Male);
+        let unknown = person(&db, "CandidateThree", Sex::Unknown);
+        for candidate in [&first, &second, &unknown] {
+            link(&db, RelationshipType::ParentChild, candidate, &root);
+        }
+        let report = ancestor_report(&db, &root, 1).unwrap();
+        for name in ["CandidateOne", "CandidateTwo", "CandidateThree"] {
+            assert!(report.lines().any(|l| l.contains("[unnumbered]") && l.contains(name)));
+        }
+        assert!(report.contains("Parent slots ambiguous"));
+        assert!(!report.contains("[2]"));
+        assert!(!report.contains("[3]"));
+    }
+
+    #[test]
+    fn pedigree_collapse_is_not_a_cycle_and_cycle_is_explicit() {
+        let db = Database::open_in_memory().unwrap();
+        let root = person(&db, "Root", Sex::Unknown);
+        let father = person(&db, "Father", Sex::Male);
+        let mother = person(&db, "Mother", Sex::Female);
+        let shared = person(&db, "SharedAncestor", Sex::Male);
+        for (from, to) in [(&father, &root), (&mother, &root), (&shared, &father), (&shared, &mother)] {
+            link(&db, RelationshipType::ParentChild, from, to);
+        }
+        let report = ancestor_report(&db, &root, 2).unwrap();
+        assert!(report.lines().any(|l| l.contains("[4]") && l.contains("SharedAncestor")));
+        assert!(report.lines().any(|l| l.contains("[6]") && l.contains("SharedAncestor")));
+        assert!(!report.contains("Cycle: branch stopped"));
+        link(&db, RelationshipType::ParentChild, &root, &shared);
+        assert!(ancestor_report(&db, &root, 100).unwrap().contains("Cycle: branch stopped"));
+        assert!(descendant_report(&db, &root, 100).unwrap().contains("Cycle: branch stopped"));
+    }
+
+    #[test]
+    fn deep_numbering_does_not_overflow() {
+        let mut number = "1".to_owned();
+        for _ in 0..128 {
+            number = next_ahnentafel(&number, false);
+        }
+        assert_eq!(number, "340282366920938463463374607431768211456");
+        assert_eq!(next_ahnentafel("999", true), "1999");
+    }
+
+    #[test]
+    fn family_groups_require_recorded_coparent_links_and_preserve_other_roles() {
+        let db = Database::open_in_memory().unwrap();
+        let root = person(&db, "Root", Sex::Unknown);
+        let a = person(&db, "PartnerOne", Sex::Unknown);
+        let b = person(&db, "PartnerTwo", Sex::Unknown);
+        let shared = person(&db, "SharedChild", Sex::Unknown);
+        let unassigned = person(&db, "UnassignedChild", Sex::Unknown);
+        let adopted = person(&db, "AdoptedOnly", Sex::Unknown);
+        link(&db, RelationshipType::Spouse, &root, &a);
+        link(&db, RelationshipType::Spouse, &b, &root);
+        link(&db, RelationshipType::ParentChild, &root, &shared);
+        link(&db, RelationshipType::ParentChild, &a, &shared);
+        link(&db, RelationshipType::ParentChild, &root, &unassigned);
+        link(&db, RelationshipType::AdoptiveParent, &root, &adopted);
+        let report = family_group_sheet(&db, &root).unwrap();
+        let one = report.find("PartnerOne").unwrap();
+        let two = report.find("PartnerTwo").unwrap();
+        let ungrouped = report.find("Biological children not assigned").unwrap();
+        assert!(one < two && two < ungrouped);
+        assert!(report[one..two].contains("SharedChild"));
+        assert!(!report[two..ungrouped].contains("SharedChild"));
+        assert!(report[ungrouped..].contains("UnassignedChild"));
+        assert!(report[report.find("Adopted child:").unwrap()..].contains("AdoptedOnly"));
+        assert_eq!(report.matches("SharedChild").count(), 1);
+    }
 }
