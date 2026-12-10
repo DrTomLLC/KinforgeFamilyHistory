@@ -88,6 +88,49 @@ impl Application {
         Self::open_with_backup_policy(config, true)
     }
 
+    /// Open a current-schema library for a session switch. No implicit creation,
+    /// migration or change to the persisted configuration is permitted here.
+    pub fn open_existing_desktop(mut config: Config) -> KinforgeResult<Self> {
+        config.validate()?;
+        config.database_path = std::fs::canonicalize(&config.database_path)?;
+        if !config.database_path.is_file() {
+            return Err(KinforgeError::Validation(
+                "Select an existing local Kinforge database file".into(),
+            ));
+        }
+        #[cfg(windows)]
+        if matches!(config.database_path.components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)))
+        {
+            return Err(KinforgeError::Validation(
+                "Live libraries must reside on local storage, not SMB".into(),
+            ));
+        }
+        if config
+            .secondary_backup_dir
+            .as_ref()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| config.database_path.starts_with(p))
+        {
+            return Err(KinforgeError::Validation(
+                "Restore the backup to a separate local library before opening it".into(),
+            ));
+        }
+        if kinforge_storage::backup::is_snapshot_name(&config.database_path) {
+            return Err(KinforgeError::Validation(
+                "Restore the snapshot to a separate local library first".into(),
+            ));
+        }
+        let db = Database::open_existing_current(&config.database_path)?;
+        Ok(Self {
+            db,
+            config,
+            plugins: Mutex::new(PluginRegistry::new()),
+            last_backup_token: Mutex::new(None),
+            backup_session: std::sync::Arc::new(()),
+        })
+    }
+
     fn open_with_backup_policy(mut config: Config, defer_ordinary: bool) -> KinforgeResult<Self> {
         config.validate()?;
         // Ensure the database parent directory exists.

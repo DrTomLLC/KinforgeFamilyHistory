@@ -583,10 +583,20 @@ fn source_matches(source: &Source, query: &str) -> bool {
             || year.as_deref().is_some_and(|y| y.contains(word))
     })
 }
+struct LibrarySwitch {
+    target: PathBuf,
+    require_backup: bool,
+}
+
 struct KinforgeApp {
     app: Option<Application>,
     open_error: Option<String>,
     db_path_str: String,
+    library_dialog: bool,
+    library_target: String,
+    library_error: Option<String>,
+    library_switch: Option<LibrarySwitch>,
+    recent_libraries: Vec<PathBuf>,
 
     current_tab: Tab,
     immersive_workspace: bool,
@@ -697,6 +707,11 @@ impl KinforgeApp {
             app: None,
             open_error: None,
             db_path_str: "kinforge.db".to_string(),
+            library_dialog: false,
+            library_target: String::new(),
+            library_error: None,
+            library_switch: None,
+            recent_libraries: Vec::new(),
             current_tab: Tab::People,
             immersive_workspace: false,
             appearance: Appearance::default(),
@@ -884,6 +899,193 @@ impl KinforgeApp {
             }
             Err(e) => {
                 self.open_error = Some(e.to_string());
+            }
+        }
+    }
+
+    fn request_library_switch(&mut self, target: &std::path::Path) -> Result<(), String> {
+        if self.has_open_editor()
+            || self.backup_job.is_some()
+            || self.closing_for_backup
+            || self.library_switch.is_some()
+        {
+            return Err(
+                "Finish or cancel editors and backup work before switching libraries.".into(),
+            );
+        }
+        let app = self.app.as_ref().ok_or("No library is open")?;
+        if !app.database().is_file_backed() {
+            return Err("Library switching requires a file-backed library.".into());
+        }
+        let target = target
+            .canonicalize()
+            .map_err(|e| format!("Cannot locate library: {e}"))?;
+        if !target.is_file() {
+            return Err("Select an existing local library file.".into());
+        }
+        if target == app.config.database_path {
+            return Err("This library is already open.".into());
+        }
+        let backup_root = app
+            .config
+            .database_path
+            .parent()
+            .ok_or("Current library has no parent")?
+            .join("backups");
+        if target.starts_with(&backup_root) {
+            return Err("Restore a backup to a separate local library before opening it.".into());
+        }
+        self.library_switch = Some(LibrarySwitch {
+            target,
+            require_backup: app.config.backup_on_close || self.backup_on_open_pending,
+        });
+        self.library_dialog = false;
+        self.library_error = None;
+        Ok(())
+    }
+
+    fn finish_library_switch(&mut self, request: LibrarySwitch) -> Result<(), String> {
+        let app = self.app.as_ref().ok_or("Current library is unavailable")?;
+        let mut config = app.config.clone();
+        let previous = config.database_path.clone();
+        config.database_path = request.target;
+        let next = Application::open_existing_desktop(config).map_err(|e| e.to_string())?;
+        let people = next.list_people().map_err(|e| e.to_string())?;
+        let sources = next.list_sources().map_err(|e| e.to_string())?;
+        next.list_person_groups().map_err(|e| e.to_string())?;
+        let mut fresh = Self::new();
+        fresh.appearance = self.appearance;
+        fresh.appearance_path = self.appearance_path.clone();
+        fresh.interface_scale = self.interface_scale;
+        fresh.startup_config = self.startup_config.clone();
+        fresh.recent_libraries = std::mem::take(&mut self.recent_libraries);
+        fresh
+            .recent_libraries
+            .retain(|p| p != &previous && p != &next.config.database_path);
+        fresh.recent_libraries.insert(0, previous);
+        fresh.recent_libraries.truncate(16);
+        fresh.db_path_str = next.config.database_path.display().to_string();
+        fresh.backup_on_open_pending = next.config.backup_on_open;
+        fresh.backup_next_check = std::time::Instant::now()
+            + std::time::Duration::from_secs(
+                u64::from(next.config.automatic_backup_minutes.max(1)) * 60,
+            );
+        fresh.person_groups.refresh(&next);
+        fresh.people = people;
+        fresh.sources = sources;
+        fresh.app = Some(next);
+        fresh.status_msg = "Library switched. Previous library remains unchanged.".into();
+        *self = fresh;
+        Ok(())
+    }
+
+    /// Suspend edits until the current library's required backup succeeds.
+    fn library_switch_barrier(&mut self, root: &mut egui::Ui) -> bool {
+        if self.library_switch.is_none() {
+            return false;
+        }
+        let ctx = root.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        let fail = if let Some(Err(error)) = self.finish_backup_job() {
+            Some(error)
+        } else if self.backup_job.is_none() {
+            let required = self
+                .library_switch
+                .as_ref()
+                .is_some_and(|r| r.require_backup);
+            let queued = if required {
+                self.queue_ordinary_backup(self.backup_on_open_pending)
+            } else {
+                Ok(false)
+            };
+            match queued {
+                Ok(true) => {
+                    self.backup_on_open_pending = false;
+                    None
+                }
+                Ok(false) => {
+                    let request = self.library_switch.take().expect("pending switch");
+                    self.finish_library_switch(request).err()
+                }
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+        if let Some(error) = fail {
+            if self
+                .library_switch
+                .as_ref()
+                .is_some_and(|r| r.require_backup)
+            {
+                self.backup_on_open_pending = true;
+            }
+            self.library_switch = None;
+            self.library_dialog = true;
+            self.library_error = Some(format!("Library not switched: {error}"));
+            return false;
+        }
+        if let Some(request) = &self.library_switch {
+            let mut cancel = false;
+            egui::CentralPanel::default().show_inside(root, |ui| {
+                ui.heading("Switching library");
+                ui.label(request.target.display().to_string());
+                ui.spinner();
+                ui.label(
+                    "Finishing required verified backup of the current library before switching.",
+                );
+                if let Some(started) = self.backup_started_at {
+                    ui.label(format_elapsed_backup(started.elapsed()));
+                }
+                cancel = ui.button("Keep current library").clicked();
+            });
+            if cancel {
+                self.library_switch = None;
+                self.library_dialog = false;
+                self.status_msg =
+                    "Library switch cancelled. Any existing backup will finish normally.".into();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return true;
+        }
+        false
+    }
+
+    fn library_switch_window(&mut self, ctx: &egui::Context) {
+        if !self.library_dialog {
+            return;
+        }
+        let mut open = true;
+        let mut submit = false;
+        let blocked = self.has_open_editor() || self.backup_job.is_some();
+        egui::Window::new("Switch local library")
+            .id(egui::Id::new("library-switch"))
+            .open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
+                ui.label("Open an existing current-schema Kinforge library. The current library stays open until the switch succeeds.");
+                ui.small("The current backup policy applies. This does not merge, migrate or create a database.");
+                ui.label("Database file");
+                ui.text_edit_singleline(&mut self.library_target);
+                if !self.recent_libraries.is_empty() {
+                    ui.label("Recently opened in this session");
+                    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                        for path in &self.recent_libraries {
+                            if ui.button(path.display().to_string()).clicked() {
+                                self.library_target = path.display().to_string();
+                            }
+                        }
+                    });
+                }
+                if let Some(error) = &self.library_error { ui.label(error); }
+                if blocked { ui.label("Finish editors and backup work before switching."); }
+                submit = tracked_control(ui.add_enabled(!blocked && !self.library_target.trim().is_empty(),egui::Button::new("Open selected library")), "library:confirm").clicked();
+            });
+        self.library_dialog = open;
+        if submit {
+            let target = PathBuf::from(self.library_target.trim());
+            if let Err(error) = self.request_library_switch(&target) {
+                self.library_error = Some(error);
             }
         }
     }
@@ -1080,6 +1282,14 @@ impl KinforgeApp {
             return;
         }
 
+        if self.library_switch_barrier(root) {
+            return;
+        }
+        self.library_switch_window(ctx);
+        if self.library_switch.is_some() {
+            ctx.request_repaint();
+            return;
+        }
         if self.automatic_backup(root) {
             return;
         }
@@ -1211,12 +1421,27 @@ impl KinforgeApp {
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("Research");
-                    ui.label(
-                        egui::RichText::new(library)
-                            .strong()
-                            .color(desktop_style::tone(ui, [113, 198, 220], [24, 103, 128])),
+                    if tracked_control(
+                        ui.add_enabled(
+                            !editing && self.backup_job.is_none(),
+                            egui::Label::new(
+                                egui::RichText::new(format!("{library} ▾")).strong().color(
+                                    desktop_style::tone(ui, [113, 198, 220], [24, 103, 128]),
+                                ),
+                            )
+                            .sense(egui::Sense::click()),
+                        ),
+                        "library:switch",
                     )
-                    .on_hover_text(&self.db_path_str);
+                    .on_hover_text(format!(
+                        "{}\nSwitch to another local library",
+                        self.db_path_str
+                    ))
+                    .clicked()
+                    {
+                        self.library_dialog = true;
+                        self.library_error = None;
+                    }
                     ui.separator();
                     egui::ScrollArea::vertical()
                         .id_salt("navigation-scroll")
@@ -5118,6 +5343,99 @@ mod background_backup_tests {
             assert!(std::time::Instant::now() < deadline, "Worker timed out");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    fn drive_switch(ui: &mut KinforgeApp) {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while ui.library_switch.is_some() {
+            let _ = ctx.run_ui(egui::RawInput::default(), |root| {
+                ui.library_switch_barrier(root);
+            });
+            assert!(std::time::Instant::now() < deadline, "Switch timed out");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn library_switch_preserves_exact_data_and_clears_cross_library_state() {
+        let (fixture, mut ui) = fixture();
+        let old = ui.app.as_ref().unwrap();
+        let a = old
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        old.set_person_bookmark(&a.id, true).unwrap();
+        let old_path = old.config.database_path.clone();
+        let mut cfg = old.config.clone();
+        cfg.database_path = fixture.0.join("other.db");
+        let target = Application::open_desktop(cfg).unwrap();
+        let b = target
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let target_path = target.config.database_path.clone();
+        drop(target);
+        ui.refresh_people();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        ui.report_output = "Old private report".into();
+        ui.people_search = "Old search".into();
+        ui.edit_person = Some((a.clone(), a.clone()));
+        assert!(ui.request_library_switch(&target_path).is_err());
+        ui.edit_person = None;
+        assert!(ui.request_library_switch(&old_path).is_err());
+        let missing = fixture.0.join("missing.db");
+        assert!(ui.request_library_switch(&missing).is_err());
+        assert!(!missing.exists());
+        ui.request_library_switch(&target_path).unwrap();
+        drive_switch(&mut ui);
+        assert_eq!(ui.app.as_ref().unwrap().config.database_path, target_path);
+        assert_eq!(ui.people, vec![b]);
+        assert!(ui.selected_person_id.is_none());
+        assert!(ui.report_output.is_empty());
+        assert!(ui.people_search.is_empty());
+        assert!(ui.person_back.is_empty());
+        assert!(!ui.person_groups.bookmarked(&a.id));
+        assert_eq!(ui.recent_libraries, vec![old_path.clone()]);
+        assert!(ui.app.as_ref().unwrap().config.backup_on_close);
+        ui.request_library_switch(&old_path).unwrap();
+        drive_switch(&mut ui);
+        assert_eq!(ui.people, vec![a.clone()]);
+        assert!(ui.person_groups.bookmarked(&a.id));
+        assert_eq!(ui.recent_libraries, vec![target_path]);
+    }
+
+    #[test]
+    fn library_switch_refuses_failed_backup_and_invalid_target() {
+        let (fixture, mut ui) = fixture();
+        let old = ui.app.as_ref().unwrap();
+        let a = old
+            .add_person(Some("Original"), None, Sex::Unknown, None)
+            .unwrap();
+        let old_path = old.config.database_path.clone();
+        let mut cfg = old.config.clone();
+        cfg.database_path = fixture.0.join("other.db");
+        let target = Application::open_desktop(cfg).unwrap();
+        let path = target.config.database_path.clone();
+        drop(target);
+        std::fs::write(fixture.0.join("secondary"), b"not a directory").unwrap();
+        ui.refresh_people();
+        ui.request_library_switch(&path).unwrap();
+        drive_switch(&mut ui);
+        assert!(ui.library_error.is_some());
+        assert_eq!(ui.app.as_ref().unwrap().config.database_path, old_path);
+        assert_eq!(ui.people, vec![a.clone()]);
+        // Test an invalid target separately with an explicitly disabled backup
+        // policy on this isolated fixture, not the production configuration.
+        ui.app.as_mut().unwrap().config.backup_on_close = false;
+        ui.backup_on_open_pending = false;
+        let invalid = fixture.0.join("invalid.db");
+        std::fs::write(&invalid, b"not sqlite").unwrap();
+        ui.request_library_switch(&invalid).unwrap();
+        drive_switch(&mut ui);
+        assert!(ui.library_error.is_some());
+        assert_eq!(ui.app.as_ref().unwrap().config.database_path, old_path);
+        assert_eq!(ui.people, vec![a]);
+        assert_eq!(std::fs::read(invalid).unwrap(), b"not sqlite");
     }
 
     #[test]

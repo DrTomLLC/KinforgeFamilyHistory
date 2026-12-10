@@ -41,6 +41,51 @@ impl Database {
         Ok(Self { conn })
     }
 
+    /// Switch to an already initialized library without creating or migrating
+    /// a file. Older libraries require the explicit protected startup workflow.
+    pub fn open_existing_current<P: AsRef<Path>>(path: P) -> KinforgeResult<Self> {
+        use rusqlite::OpenFlags;
+        let conn = crate::open_file_connection(
+            path.as_ref(),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let version = crate::migrations::schema_version(&conn)
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if version != crate::migrations::CURRENT_SCHEMA_VERSION {
+            return Err(KinforgeError::Validation(format!(
+                "Not a current Kinforge library (schema {version}); use the protected startup opener for a supported older library"
+            )));
+        }
+        // Reject incomplete or unrelated databases before enabling writes.
+        for table in [
+            "people",
+            "person_names",
+            "relationships",
+            "events",
+            "sources",
+            "citations",
+            "person_groups",
+            "person_group_members",
+        ] {
+            let found: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if !found {
+                return Err(KinforgeError::Validation(format!(
+                    "Library is missing required table {table}"
+                )));
+            }
+        }
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(Self { conn })
+    }
+
     pub fn open_in_memory() -> KinforgeResult<Self> {
         let conn =
             Connection::open_in_memory().map_err(|e| KinforgeError::Storage(e.to_string()))?;
