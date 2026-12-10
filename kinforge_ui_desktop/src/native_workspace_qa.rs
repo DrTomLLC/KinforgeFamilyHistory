@@ -130,6 +130,12 @@ impl Capture {
                 .expect("Recorded QA event");
             self.app.edit_event = Some(EventEdit::new(event));
         }
+        self.app.show_problems = name == "family-problems";
+        if self.app.show_problems {
+            if let Some(app) = self.app.app.as_ref() {
+                self.app.problems.refresh(app);
+            }
+        }
         self.app.show_fulltext = name == "library-search";
         if self.app.show_fulltext {
             if let Some(app) = self.app.app.as_ref() {
@@ -326,6 +332,7 @@ pub(super) fn run() -> eframe::Result {
         Some("foundation") => FOUNDATION_VIEWS,
         Some("relationships") => RELATIONSHIP_VIEWS,
         Some("exchange") => &[("exchange", Tab::ImportExport)],
+        Some("problems") => &[("family-problems", Tab::Research)],
         Some("relative") => &[("relative-entry", Tab::People)],
         _ => panic!(
             "Expected optional tree, foundation, relationships, exchange or relative QA scope"

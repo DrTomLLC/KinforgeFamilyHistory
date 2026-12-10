@@ -21,8 +21,8 @@ mod pdf_preview;
 mod people_directory;
 mod person_merge;
 mod print_report;
-mod profile;
 mod problem_workspace;
+mod profile;
 mod research_dashboard;
 mod spatial_mesh;
 #[cfg(test)]
@@ -1948,19 +1948,28 @@ impl KinforgeApp {
     fn navigate_problem(&mut self, action: problem_workspace::Action) {
         use problem_workspace::Action;
         if self.has_open_editor() {
-            self.problems.error = Some("Finish or cancel the open editor before reviewing another record.".into());
+            self.problems.error =
+                Some("Finish or cancel the open editor before reviewing another record.".into());
             return;
         }
-        let Some(app) = &self.app else { return; };
+        let Some(app) = &self.app else {
+            return;
+        };
         let result = match action {
             Action::Person(id) => app.get_person(&id).map(|person| (person.id, None, None)),
-            Action::Event(id) => app.get_event(&id).map(|event| (event.person_id.clone(), Some(event), None)),
-            Action::Relationship(id) => app.get_relationship(&id).map(|rel| (rel.person1_id.clone(), None, Some(rel))),
+            Action::Event(id) => app
+                .get_event(&id)
+                .map(|event| (event.person_id.clone(), Some(event), None)),
+            Action::Relationship(id) => app
+                .get_relationship(&id)
+                .map(|rel| (rel.person1_id.clone(), None, Some(rel))),
         };
         let (person, event, relationship) = match result {
             Ok(records) => records,
             Err(error) => {
-                self.problems.error = Some(format!("Record no longer available: {error}. Refresh the review."));
+                self.problems.error = Some(format!(
+                    "Record no longer available: {error}. Refresh the review."
+                ));
                 return;
             }
         };
@@ -1968,7 +1977,13 @@ impl KinforgeApp {
         self.people_search.clear();
         self.people_directory = people_directory::Directory::default();
         self.selected_person_id = Some(person);
-        self.profile_jump = Some(if relationship.is_some() { "family" } else if event.is_some() { "facts" } else { "overview" });
+        self.profile_jump = Some(if relationship.is_some() {
+            "family"
+        } else if event.is_some() {
+            "facts"
+        } else {
+            "overview"
+        });
         self.refresh_selected_person();
         self.current_tab = Tab::People;
         if let Some(event) = event {
@@ -1987,15 +2002,31 @@ impl KinforgeApp {
                 return;
             };
             ui.horizontal_wrapped(|ui| {
-                if ui.selectable_label(!self.show_fulltext && !self.show_problems, "Research overview").clicked() {
+                if ui
+                    .selectable_label(
+                        !self.show_fulltext && !self.show_problems,
+                        "Research overview",
+                    )
+                    .clicked()
+                {
                     self.show_fulltext = false;
                     self.show_problems = false;
                 }
-                if tracked_control(ui.selectable_label(self.show_fulltext, "Library text search"), "library-search").clicked() {
+                if tracked_control(
+                    ui.selectable_label(self.show_fulltext, "Library text search"),
+                    "library-search",
+                )
+                .clicked()
+                {
                     self.show_fulltext = true;
                     self.show_problems = false;
                 }
-                if tracked_control(ui.selectable_label(self.show_problems, "Family problems"), "research:problems").clicked() {
+                if tracked_control(
+                    ui.selectable_label(self.show_problems, "Family problems"),
+                    "research:problems",
+                )
+                .clicked()
+                {
                     self.show_problems = true;
                     self.show_fulltext = false;
                 }
@@ -4107,7 +4138,9 @@ impl KinforgeApp {
                     self.run_report(|app| people_list_report(app.database()));
                 }
                 if tracked_action(ui, "Family integrity report").clicked() {
-                    self.run_report(|app| kinforge_reports::family_integrity::family_integrity_report(app.database()));
+                    self.run_report(|app| {
+                        kinforge_reports::family_integrity::family_integrity_report(app.database())
+                    });
                 }
                 ui.add_space(4.0);
 
@@ -6446,8 +6479,12 @@ mod full_window_acceptance {
     #[test]
     fn desktop_problem_review_exact_record_navigation_and_stale_findings() {
         let library = Application::open_in_memory().unwrap();
-        let a = library.add_person(Some("Same"), Some("Name"), Sex::Unknown, None).unwrap();
-        let b = library.add_person(Some("Same"), Some("Name"), Sex::Unknown, None).unwrap();
+        let a = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
         let mut ui = KinforgeApp::new();
         ui.app = Some(library);
         ui.refresh_people();
@@ -6460,7 +6497,12 @@ mod full_window_acceptance {
         click(&ctx, &mut ui, size, "research:problems");
         click(&ctx, &mut ui, size, "problems:refresh");
         let index = if a.id.as_str() < b.id.as_str() { 1 } else { 0 };
-        click(&ctx, &mut ui, size, &format!("problems:{index}:person:{}", b.id));
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("problems:{index}:person:{}", b.id),
+        );
         assert_eq!(ui.current_tab, Tab::People);
         assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
         ui.edit_person = Some((b.clone(), b.clone()));
@@ -6473,6 +6515,82 @@ mod full_window_acceptance {
         ui.navigate_problem(problem_workspace::Action::Person(a.id));
         assert!(ui.problems.error.as_ref().unwrap().contains("Refresh"));
         assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+    }
+
+    #[test]
+    fn problem_review_opens_current_event_and_relationship_and_preserves_drafts() {
+        let library = Application::open_in_memory().unwrap();
+        let a = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let event = Event::new(EventType::Birth, b.id.clone());
+        library.database().insert_event(&event).unwrap();
+        let rel = library
+            .add_relationship(
+                RelationshipType::Spouse,
+                a.id.clone(),
+                b.id.clone(),
+                Some("Original evidence"),
+            )
+            .unwrap();
+        let duplicate = library
+            .add_relationship(
+                RelationshipType::Spouse,
+                b.id.clone(),
+                a.id.clone(),
+                Some("Separate evidence"),
+            )
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.current_tab = Tab::Research;
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "research:problems");
+        click(&ctx, &mut ui, size, "problems:refresh");
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("problems:0:relationship:{}", duplicate.id),
+        );
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        assert_eq!(ui.edit_relationship.as_ref().unwrap().0, duplicate);
+        ui.edit_relationship.as_mut().unwrap().1.notes = Some("Unsaved draft".into());
+        ui.navigate_problem(problem_workspace::Action::Event(event.id.clone()));
+        assert!(ui.edit_event.is_none());
+        assert_eq!(
+            ui.edit_relationship.as_ref().unwrap().1.notes.as_deref(),
+            Some("Unsaved draft")
+        );
+        ui.edit_relationship = None;
+        ui.navigate_problem(problem_workspace::Action::Event(event.id.clone()));
+        assert_eq!(ui.edit_event.as_ref().unwrap().original, event);
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        ui.edit_event = None;
+        assert_eq!(
+            ui.app.as_ref().unwrap().get_relationship(&rel.id).unwrap(),
+            rel
+        );
+        assert_eq!(
+            ui.app
+                .as_ref()
+                .unwrap()
+                .get_relationship(&duplicate.id)
+                .unwrap(),
+            duplicate
+        );
+        assert_eq!(
+            ui.app.as_ref().unwrap().get_event(&event.id).unwrap(),
+            event
+        );
     }
 
     #[test]
