@@ -1020,11 +1020,11 @@ impl Geography {
                             });
                             if self.selected.as_ref() == Some(&place.id) {
                                 self.jurisdictions.show(ui, place, self.historical_year);
-                                let saved = match app.database().list_jurisdictions() {
-                                    Ok(records) => records
-                                        .into_iter()
-                                        .filter(|r| r.place_id == place.id)
-                                        .collect::<Vec<_>>(),
+                                let saved = match app
+                                    .database()
+                                    .list_jurisdictions_for_place(&place.id)
+                                {
+                                    Ok(records) => records,
                                     Err(e) => {
                                         ui.colored_label(egui::Color32::LIGHT_RED, e.to_string());
                                         Vec::new()

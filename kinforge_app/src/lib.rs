@@ -1013,14 +1013,19 @@ impl Application {
         record.validate()?;
         self.db.write_reserved(|| {
             self.db.get_place(&record.place_id)?;
-            if self.db.list_jurisdictions()?.iter().any(|old| {
-                old.place_id == record.place_id
-                    && old.from == record.from
-                    && old.to == record.to
-                    && old.category == record.category
-                    && old.name == record.name
-                    && old.provenance == record.provenance
-            }) {
+            if self
+                .db
+                .list_jurisdictions_for_place(&record.place_id)?
+                .iter()
+                .any(|old| {
+                    old.place_id == record.place_id
+                        && old.from == record.from
+                        && old.to == record.to
+                        && old.category == record.category
+                        && old.name == record.name
+                        && old.provenance == record.provenance
+                })
+            {
                 return Err(KinforgeError::Validation(
                     "Identical jurisdiction evidence already exists".into(),
                 ));

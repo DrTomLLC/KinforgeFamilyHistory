@@ -145,6 +145,26 @@ impl Database {
                 )));
             }
         }
+        for (table, index, column) in [
+            ("events", "idx_events_place", "place_id"),
+            ("places", "idx_places_parent", "parent_id"),
+            ("places", "idx_places_name", "name"),
+        ] {
+            let valid: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_index_list(?1) WHERE name=?2 AND partial=0)
+                  AND (SELECT COUNT(*) FROM pragma_index_info(?2))=1
+                  AND EXISTS(SELECT 1 FROM pragma_index_info(?2) WHERE seqno=0 AND name=?3)",
+                    params![table, index, column],
+                    |row| row.get(0),
+                )
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if !valid {
+                return Err(KinforgeError::Validation(format!(
+                    "Library is missing or has a damaged locality index {index}"
+                )));
+            }
+        }
         let valid_index_state: bool = conn.query_row(
             "SELECT COUNT(*)=1 AND COALESCE(MIN(id)=1 AND MIN(dirty) IN (0,1),0) FROM fts_state",
             [], |row| row.get(0)
@@ -1050,24 +1070,60 @@ impl Database {
     }
 
     pub fn list_places(&self) -> KinforgeResult<Vec<Place>> {
+        self.query_places(
+            "SELECT id,name,latitude,longitude,parent_id FROM places ORDER BY name",
+            [],
+        )
+    }
+
+    pub fn list_child_places(&self, id: &PlaceId) -> KinforgeResult<Vec<Place>> {
+        self.query_places("SELECT id,name,latitude,longitude,parent_id FROM places WHERE parent_id=?1 ORDER BY name,id", params![id.as_str()])
+    }
+
+    /// Exact stored name, not case-folded or inferred geographic identity.
+    pub fn list_places_with_exact_name(&self, name: &str) -> KinforgeResult<Vec<Place>> {
+        self.query_places(
+            "SELECT id,name,latitude,longitude,parent_id FROM places WHERE name=?1 ORDER BY id",
+            params![name],
+        )
+    }
+
+    fn query_places(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> KinforgeResult<Vec<Place>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM places ORDER BY name")
+            .prepare(sql)
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        let ids: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        ids.iter()
-            .map(|id| {
-                let pid =
-                    PlaceId::from_str(id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-                self.get_place(&pid)
+        let rows = stmt
+            .query_map(parameters, |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<f64>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
             })
-            .collect()
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        rows.map(|row| {
+            let (id, name, latitude, longitude, parent) =
+                row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Ok(Place {
+                id: PlaceId::from_str(&id).map_err(|e| KinforgeError::Storage(e.to_string()))?,
+                name,
+                latitude,
+                longitude,
+                parent_id: parent
+                    .as_deref()
+                    .map(PlaceId::from_str)
+                    .transpose()
+                    .map_err(|e| KinforgeError::Storage(e.to_string()))?,
+            })
+        })
+        .collect()
     }
 
     /// Only identical recorded locality metadata can be consolidated without loss.
@@ -1096,11 +1152,11 @@ impl Database {
                 }
                 next = self.get_place(&id)?.parent_id;
             }
-            let mut children: Vec<_> = self.list_places()?.into_iter().filter(|p| p.parent_id.as_ref() == Some(&source.id)).collect();
+            let mut children = self.list_child_places(&source.id)?;
             children.sort_by_key(|p| p.id.as_str());
             let mut events = self.list_events_for_place(&source.id)?;
             events.sort_by_key(|e| e.id.as_str());
-            let jurisdictions = self.list_jurisdictions()?.into_iter().filter(|r| r.place_id == source.id).collect();
+            let jurisdictions = self.list_jurisdictions_for_place(&source.id)?;
             Ok(PlaceMergeReview { source, target, events, children, jurisdictions })
         })
     }
@@ -1298,12 +1354,33 @@ impl Database {
         Ok(())
     }
     pub fn list_jurisdictions(&self) -> KinforgeResult<Vec<JurisdictionRecord>> {
+        self.query_jurisdictions(
+            "SELECT id,place_id,payload FROM jurisdictions ORDER BY id",
+            [],
+        )
+    }
+
+    pub fn list_jurisdictions_for_place(
+        &self,
+        id: &PlaceId,
+    ) -> KinforgeResult<Vec<JurisdictionRecord>> {
+        self.query_jurisdictions(
+            "SELECT id,place_id,payload FROM jurisdictions WHERE place_id=?1 ORDER BY id",
+            params![id.as_str()],
+        )
+    }
+
+    fn query_jurisdictions(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> KinforgeResult<Vec<JurisdictionRecord>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id,place_id,payload FROM jurisdictions ORDER BY id")
+            .prepare(sql)
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(parameters, |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -3115,7 +3192,7 @@ mod tests {
         )
         .unwrap();
         db.insert_original(&original).unwrap();
-        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DROP TABLE person_group_members; DROP TABLE person_groups; DELETE FROM schema_version WHERE version>=18;").unwrap();
+        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=18;").unwrap();
         let large = crate::originals::ManagedOriginal::new(
             new.id.clone(),
             "large.bin".into(),
@@ -3148,7 +3225,7 @@ mod tests {
                     .unwrap();
             }
         }
-        db.conn.execute_batch("DROP TABLE fts_state; DROP TABLE person_group_members; DROP TABLE person_groups; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
+        db.conn.execute_batch("DROP TABLE fts_state; DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
         run_migrations(&db.conn).unwrap();
         assert!(db.search_fulltext("staletoken").unwrap().is_empty());
         assert_eq!(
@@ -3322,6 +3399,180 @@ mod tests {
     }
 
     #[test]
+    fn locality_index_migration_preserves_records_and_rolls_back_on_conflict() {
+        let db = make_db();
+        let region = Place::new("Region");
+        let mut town = Place::new("Town");
+        town.parent_id = Some(region.id.clone());
+        let other = Place::new("Town");
+        for place in [&region, &town, &other] {
+            db.insert_place(place).unwrap();
+        }
+        let person = make_person("Synthetic", "Resident", Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let mut event = Event::new(EventType::Birth, person.id.clone());
+        event.place_id = Some(town.id.clone());
+        event.notes = Some("Verbatim register".into());
+        db.insert_event(&event).unwrap();
+        let jurisdiction = JurisdictionRecord {
+            id: JurisdictionId::new(),
+            place_id: town.id.clone(),
+            from: kinforge_core::calendar::CivilDate::parse_iso("1800-01-01").unwrap(),
+            to: kinforge_core::calendar::CivilDate::parse_iso("1900-01-01").unwrap(),
+            category: "Civil".into(),
+            name: "District".into(),
+            provenance: "Register, page 3".into(),
+        };
+        db.insert_jurisdiction(&jurisdiction).unwrap();
+        let places = db.list_places().unwrap();
+        db.conn.execute_batch("DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version=20; CREATE INDEX idx_places_parent ON places(name);").unwrap();
+        assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 19);
+        assert!(run_migrations(&db.conn).is_err());
+        assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 19);
+        let count: i64 = db.conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_events_place','idx_places_name')", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+        db.conn
+            .execute_batch("DROP INDEX idx_places_parent")
+            .unwrap();
+        run_migrations(&db.conn).unwrap();
+        run_migrations(&db.conn).unwrap();
+        assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 20);
+        assert_eq!(db.list_places().unwrap(), places);
+        assert_eq!(db.get_person(&person.id).unwrap(), person);
+        assert_eq!(db.list_events_for_place(&town.id).unwrap(), vec![event]);
+        assert_eq!(
+            db.list_child_places(&region.id).unwrap(),
+            vec![town.clone()]
+        );
+        assert_eq!(
+            db.list_jurisdictions_for_place(&town.id).unwrap(),
+            vec![jurisdiction]
+        );
+        assert!(db
+            .list_jurisdictions_for_place(&other.id)
+            .unwrap()
+            .is_empty());
+        assert!(db.list_events_for_place(&other.id).unwrap().is_empty());
+        assert!(db.list_places_with_exact_name("town").unwrap().is_empty());
+        let same = db.list_places_with_exact_name("Town").unwrap();
+        assert_eq!(same.len(), 2);
+        assert!(same.contains(&town) && same.contains(&other));
+        for (sql, param, index) in [
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM events WHERE place_id=?1 ORDER BY rowid",
+                town.id.as_str(),
+                "idx_events_place",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM places WHERE parent_id=?1",
+                region.id.as_str(),
+                "idx_places_parent",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM places WHERE name=?1",
+                town.name.clone(),
+                "idx_places_name",
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT id FROM jurisdictions WHERE place_id=?1",
+                town.id.as_str(),
+                "jurisdictions_place",
+            ),
+        ] {
+            let plan: String = db
+                .conn
+                .query_row(sql, params![param], |r| r.get(3))
+                .unwrap();
+            assert!(plan.contains(index), "Unexpected plan: {plan}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Synthetic large-locality benchmark; run explicitly"]
+    fn benchmark_scoped_locality_retrieval_preserves_exact_records() {
+        let db = make_db();
+        let region = Place::new("Region");
+        let mut selected = Place::new("Selected");
+        selected.parent_id = Some(region.id.clone());
+        let person = make_person("Synthetic", "Resident", Sex::Unknown);
+        let mut child = Place::new("Child");
+        child.parent_id = Some(selected.id.clone());
+        let mut event = Event::new(EventType::Birth, person.id.clone());
+        event.place_id = Some(selected.id.clone());
+        let evidence = JurisdictionRecord {
+            id: JurisdictionId::new(),
+            place_id: selected.id.clone(),
+            from: kinforge_core::calendar::CivilDate::parse_iso("1800-01-01").unwrap(),
+            to: kinforge_core::calendar::CivilDate::parse_iso("1900-01-01").unwrap(),
+            category: "Civil".into(),
+            name: "District".into(),
+            provenance: "Synthetic register".into(),
+        };
+        db.atomic(|| {
+            for p in [&region, &selected, &child] {
+                db.insert_place(p)?;
+            }
+            db.insert_person(&person)?;
+            db.insert_event(&event)?;
+            db.insert_jurisdiction(&evidence)?;
+            for i in 0..20000 {
+                let mut place = Place::new(format!("Unrelated {i}"));
+                place.parent_id = Some(region.id.clone());
+                db.insert_place(&place)?;
+                let mut other = Event::new(EventType::Residence, person.id.clone());
+                other.place_id = Some(place.id.clone());
+                db.insert_event(&other)?;
+                let mut jurisdiction = evidence.clone();
+                jurisdiction.id = JurisdictionId::new();
+                jurisdiction.place_id = place.id.clone();
+                db.insert_jurisdiction(&jurisdiction)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = db.change_token().unwrap();
+        let t = std::time::Instant::now();
+        let places = db.list_places().unwrap();
+        let children: Vec<_> = places
+            .iter()
+            .filter(|p| p.parent_id.as_ref() == Some(&selected.id))
+            .cloned()
+            .collect();
+        let same: Vec<_> = places
+            .into_iter()
+            .filter(|p| p.name == selected.name)
+            .collect();
+        let events: Vec<_> = db
+            .list_all_events()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.place_id.as_ref() == Some(&selected.id))
+            .collect();
+        let jurisdictions: Vec<_> = db
+            .list_jurisdictions()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.place_id == selected.id)
+            .collect();
+        let scan = t.elapsed();
+        let t = std::time::Instant::now();
+        let scoped = (
+            db.list_child_places(&selected.id).unwrap(),
+            db.list_places_with_exact_name(&selected.name).unwrap(),
+            db.list_events_for_place(&selected.id).unwrap(),
+            db.list_jurisdictions_for_place(&selected.id).unwrap(),
+        );
+        let indexed = t.elapsed();
+        assert_eq!(scoped, (children, same, events, jurisdictions));
+        assert_eq!(
+            scoped,
+            (vec![child], vec![selected], vec![event], vec![evidence])
+        );
+        assert_eq!(db.change_token().unwrap(), before);
+        println!("20003 places, 20001 events and 20001 jurisdictions: scan={scan:?}, indexed={indexed:?}");
+    }
+
+    #[test]
     fn person_groups_migrate_preserve_records_and_guard_member_deletion() {
         let db = make_db();
         let a = make_person("Same", "Name", Sex::Unknown);
@@ -3329,7 +3580,7 @@ mod tests {
         db.insert_person(&a).unwrap();
         db.insert_person(&b).unwrap();
         // Reconstruct v18 only on an isolated in-memory fixture.
-        db.conn.execute_batch("DROP TABLE person_group_members; DROP TABLE person_groups; DELETE FROM schema_version WHERE version=19;").unwrap();
+        db.conn.execute_batch("DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=19;").unwrap();
         run_migrations(&db.conn).unwrap();
         assert_eq!(db.get_person(&a.id).unwrap(), a);
         assert_eq!(db.get_person(&b.id).unwrap(), b);

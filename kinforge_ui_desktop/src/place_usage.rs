@@ -17,34 +17,24 @@ impl Usage {
         let db = app.database();
         let token = db.change_token()?;
         let mut result = db.atomic(|| {
-            let places = db.list_places()?;
-            let place = places
-                .iter()
-                .find(|p| &p.id == id)
-                .cloned()
-                .ok_or_else(|| {
-                    KinforgeError::Validation("Selected place no longer exists".into())
-                })?;
-            let parent = places
-                .iter()
-                .find(|p| Some(&p.id) == place.parent_id.as_ref())
-                .cloned();
-            let mut duplicates: Vec<_> = places
-                .iter()
+            let place = db.get_place(id)?;
+            let parent = place
+                .parent_id
+                .as_ref()
+                .map(|id| db.get_place(id))
+                .transpose()?;
+            let mut duplicates: Vec<_> = db
+                .list_places_with_exact_name(&place.name)?
+                .into_iter()
                 .filter(|p| {
                     p.id != place.id
-                        && p.name == place.name
                         && p.latitude == place.latitude
                         && p.longitude == place.longitude
                         && p.parent_id == place.parent_id
                 })
-                .cloned()
                 .collect();
             duplicates.sort_by_key(|p| p.id.as_str());
-            let mut children: Vec<_> = places
-                .into_iter()
-                .filter(|p| p.parent_id.as_ref() == Some(id))
-                .collect();
+            let mut children = db.list_child_places(id)?;
             children.sort_by(|a, b| {
                 a.name
                     .to_lowercase()
@@ -53,11 +43,7 @@ impl Usage {
             });
             let mut events = db.list_events_for_place(id)?;
             event_order::sort_events(&mut events);
-            let jurisdictions = db
-                .list_jurisdictions()?
-                .into_iter()
-                .filter(|r| &r.place_id == id)
-                .collect();
+            let jurisdictions = db.list_jurisdictions_for_place(id)?;
 
             Ok(Self {
                 place,

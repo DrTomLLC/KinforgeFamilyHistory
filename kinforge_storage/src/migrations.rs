@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 19;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 20;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -184,6 +184,16 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
              CREATE INDEX idx_person_group_members_person ON person_group_members(person_id);",
         )?;
         tx.execute("INSERT INTO schema_version (version) VALUES (19)", [])?;
+    }
+    if version < 20 {
+        // Index-only migration: no historical assertions or recorded locations
+        // are rewritten. Creation and version advancement share the transaction.
+        tx.execute_batch(
+            "CREATE INDEX idx_events_place ON events(place_id);
+                          CREATE INDEX idx_places_parent ON places(parent_id);
+                          CREATE INDEX idx_places_name ON places(name);",
+        )?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (20)", [])?;
     }
     tx.commit()?;
     Ok(())
