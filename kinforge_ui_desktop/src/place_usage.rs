@@ -8,6 +8,7 @@ pub(super) struct Usage {
     pub(super) children: Vec<Place>,
     pub(super) duplicates: Vec<Place>,
     pub(super) events: Vec<Event>,
+    pub(super) jurisdictions: Vec<JurisdictionRecord>,
     token: (u64, i64),
 }
 
@@ -52,12 +53,19 @@ impl Usage {
             });
             let mut events = db.list_events_for_place(id)?;
             event_order::sort_events(&mut events);
+            let jurisdictions = db
+                .list_jurisdictions()?
+                .into_iter()
+                .filter(|r| &r.place_id == id)
+                .collect();
+
             Ok(Self {
                 place,
                 parent,
                 children,
                 duplicates,
                 events,
+                jurisdictions,
                 token,
             })
         })?;

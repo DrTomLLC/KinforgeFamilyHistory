@@ -316,6 +316,10 @@ pub(crate) enum Action {
 }
 
 impl Geography {
+    pub(super) fn has_jurisdiction_draft(&self) -> bool {
+        self.jurisdiction_editor.has_draft()
+    }
+
     #[cfg(test)]
     pub(crate) fn panel_visibility(&self) -> (bool, bool) {
         (self.controls_open, self.locations_open)
@@ -1026,7 +1030,13 @@ impl Geography {
                                         Vec::new()
                                     }
                                 };
-                                self.jurisdiction_editor.show(ui, app, place, &saved);
+                                self.jurisdiction_editor.show(
+                                    ui,
+                                    app,
+                                    place,
+                                    &saved,
+                                    super::tracked_control,
+                                );
                                 for e in events
                                     .iter()
                                     .filter(|e| e.place_id.as_ref() == Some(&place.id))

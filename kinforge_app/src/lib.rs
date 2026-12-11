@@ -1007,6 +1007,28 @@ impl Application {
         })
     }
 
+    /// Append a sourced historical assertion, never replace an earlier one.
+    /// Validate and reject exact duplicates under the same writer reservation.
+    pub fn add_jurisdiction_evidence(&self, record: &JurisdictionRecord) -> KinforgeResult<()> {
+        record.validate()?;
+        self.db.write_reserved(|| {
+            self.db.get_place(&record.place_id)?;
+            if self.db.list_jurisdictions()?.iter().any(|old| {
+                old.place_id == record.place_id
+                    && old.from == record.from
+                    && old.to == record.to
+                    && old.category == record.category
+                    && old.name == record.name
+                    && old.provenance == record.provenance
+            }) {
+                return Err(KinforgeError::Validation(
+                    "Identical jurisdiction evidence already exists".into(),
+                ));
+            }
+            self.db.insert_jurisdiction(record)
+        })
+    }
+
     pub fn review_place_merge(
         &self,
         source: &PlaceId,

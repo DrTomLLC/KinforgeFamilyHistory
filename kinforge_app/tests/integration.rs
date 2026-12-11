@@ -4096,3 +4096,53 @@ fn reviewed_place_merge_preserves_dependencies_and_recovery() {
         vec![citation]
     );
 }
+
+#[test]
+fn sourced_jurisdiction_append_preserves_competing_assertions_and_event_location() {
+    let a = app();
+    let db = a.database();
+    let place = Place::new("Recorded locality");
+    let other = Place::new("Recorded locality");
+    db.insert_place(&place).unwrap();
+    db.insert_place(&other).unwrap();
+    let person = Person::new(Sex::Unknown);
+    db.insert_person(&person).unwrap();
+    let mut event = Event::new(EventType::Birth, person.id.clone());
+    event.place_id = Some(place.id.clone());
+    db.insert_event(&event).unwrap();
+    let original = JurisdictionRecord {
+        id: JurisdictionId::new(),
+        place_id: place.id.clone(),
+        from: CivilDate::parse_iso("1800-01-01").unwrap(),
+        to: CivilDate::parse_iso("1900-01-01").unwrap(),
+        category: "Civil".into(),
+        name: "Historic district".into(),
+        provenance: "Register A, page 10".into(),
+    };
+    a.add_jurisdiction_evidence(&original).unwrap();
+    let mut duplicate = original.clone();
+    duplicate.id = JurisdictionId::new();
+    assert!(a.add_jurisdiction_evidence(&duplicate).is_err());
+    let mut alternative = duplicate.clone();
+    alternative.name = "Different district".into();
+    alternative.provenance = "Register B, page 20".into();
+    a.add_jurisdiction_evidence(&alternative).unwrap();
+    let mut distinct = original.clone();
+    distinct.id = JurisdictionId::new();
+    distinct.place_id = other.id.clone();
+    a.add_jurisdiction_evidence(&distinct).unwrap();
+    let mut invalid = original.clone();
+    invalid.id = JurisdictionId::new();
+    invalid.provenance.clear();
+    assert!(a.add_jurisdiction_evidence(&invalid).is_err());
+    invalid.provenance = "Source".into();
+    invalid.place_id = PlaceId::new();
+    assert!(a.add_jurisdiction_evidence(&invalid).is_err());
+    let records = db.list_jurisdictions().unwrap();
+    assert_eq!(records.len(), 3);
+    for r in [&original, &alternative, &distinct] {
+        assert!(records.contains(r));
+    }
+    assert_eq!(db.get_event(&event.id).unwrap(), event);
+    assert_eq!(db.get_place(&place.id).unwrap(), place);
+}

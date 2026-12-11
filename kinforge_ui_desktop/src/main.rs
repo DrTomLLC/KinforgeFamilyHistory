@@ -660,6 +660,7 @@ struct KinforgeApp {
     place_edit: Option<PlaceEdit>,
     place_filter: String,
     place_usage: Option<place_usage::Usage>,
+    place_jurisdiction_editor: historical_jurisdiction::Editor,
     place_merge_review: Option<kinforge_app::PlaceMergeReview>,
     place_merge_acknowledged: bool,
     rel_notes: String,
@@ -779,6 +780,7 @@ impl KinforgeApp {
             place_edit: None,
             place_filter: String::new(),
             place_usage: None,
+            place_jurisdiction_editor: Default::default(),
             place_merge_review: None,
             place_merge_acknowledged: false,
             rel_notes: String::new(),
@@ -2570,6 +2572,8 @@ impl KinforgeApp {
     fn has_open_editor(&self) -> bool {
         self.selected_transfer.is_some()
             || self.place_merge_review.is_some()
+            || self.place_jurisdiction_editor.has_draft()
+            || self.geography.has_jurisdiction_draft()
             || self.confirm_delete_person.is_some()
             || self.merge_dialog.is_some()
             || self.edit_person.is_some()
@@ -3972,9 +3976,10 @@ impl KinforgeApp {
         };
         let Some(app) = self.app.as_ref() else { return };
         let current = usage.current(app);
+        let mut jurisdiction_editor = std::mem::take(&mut self.place_jurisdiction_editor);
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.horizontal_wrapped(|ui| {
-                back = tracked_control(ui.button("All places"), "place-usage:back").clicked();
+                back = tracked_control(ui.add_enabled(!jurisdiction_editor.has_draft(), egui::Button::new("All places")), "place-usage:back").clicked();
                 ui.heading(&usage.place.name);
                 if tracked_control(ui.button("Refresh"), "place-usage:refresh").clicked() {
                     next = Some(usage.place.id.clone());
@@ -3987,7 +3992,7 @@ impl KinforgeApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Recorded hierarchy");
                 if let Some(parent) = &usage.parent {
-                    if tracked_control(ui.add_enabled(current, egui::Button::new(format!("Parent: {}", parent.name))), "place-usage:parent").clicked() {
+                    if tracked_control(ui.add_enabled(current && !jurisdiction_editor.has_draft(), egui::Button::new(format!("Parent: {}", parent.name))), "place-usage:parent").clicked() {
                         next = Some(parent.id.clone());
                     }
                 } else if usage.place.parent_id.is_none() {
@@ -3998,7 +4003,7 @@ impl KinforgeApp {
                 ui.label(format!("{} immediate child localities", usage.children.len()));
                 for child in &usage.children {
                     ui.push_id(child.id.as_str(), |ui| {
-                        if tracked_control(ui.add_enabled(current, egui::Button::new(&child.name)), &format!("place-usage:child:{}", child.id)).on_hover_text(child.id.as_str()).clicked() {
+                        if tracked_control(ui.add_enabled(current && !jurisdiction_editor.has_draft(), egui::Button::new(&child.name)), &format!("place-usage:child:{}", child.id)).on_hover_text(child.id.as_str()).clicked() {
                             next = Some(child.id.clone());
                         }
                     });
@@ -4014,6 +4019,12 @@ impl KinforgeApp {
                     }
                     ui.separator();
                 }
+                if current {
+                    jurisdiction_editor.show(ui, app, &usage.place, &usage.jurisdictions, tracked_control);
+                } else if jurisdiction_editor.has_draft() {
+                    ui.label("Refresh the locality inspection to continue the retained jurisdiction draft.");
+                }
+                ui.separator();
                 ui.heading(format!("Recorded events ({})", usage.events.len()));
                 ui.small("Only events explicitly assigned to this locality. Child localities are not included.");
                 if usage.events.is_empty() {
@@ -4029,15 +4040,20 @@ impl KinforgeApp {
                             if let Some(parent) = &record.additional_parent_id {
                                 ui.label(format!("Additional parent: {}", self.person_label(parent)));
                             }
-                            if tracked_control(ui.add_enabled(current && !editing, egui::Button::new("Open event")), &format!("place-usage:event:{}", record.id)).clicked() {
+                            if tracked_control(ui.add_enabled(current && !editing && !jurisdiction_editor.has_draft(), egui::Button::new("Open event")), &format!("place-usage:event:{}", record.id)).clicked() {
                                 event = Some(record.id.clone());
                             }
                         });
+                        historical_jurisdiction::show_event_candidates(ui, record, &usage.jurisdictions);
                     });
                 }
             });
         });
+        self.place_jurisdiction_editor = jurisdiction_editor;
         if let Some(target) = merge {
+            if self.place_jurisdiction_editor.has_draft() {
+                return;
+            }
             match app.review_place_merge(&usage.place.id, &target) {
                 Ok(review) => {
                     self.place_merge_review = Some(review);
@@ -4063,6 +4079,9 @@ impl KinforgeApp {
                         "Place usage changed. Refresh before opening the event.".into()
                 }
             }
+        } else if current && !usage.current(app) {
+            let id = usage.place.id.clone();
+            self.inspect_place(&id);
         }
     }
 
@@ -7730,6 +7749,70 @@ mod full_window_acceptance {
         assert!(ui.person_groups.bookmarked(&a.id));
         assert!(ui.person_groups.bookmarked(&c.id));
         assert!(!ui.person_groups.bookmarked(&b.id));
+    }
+
+    #[test]
+    fn place_inspector_adds_jurisdiction_and_protects_draft_navigation() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let parent = Place::new("Synthetic region");
+        let mut place = Place::new("Synthetic locality");
+        place.parent_id = Some(parent.id.clone());
+        db.insert_place(&parent).unwrap();
+        db.insert_place(&place).unwrap();
+        let existing = JurisdictionRecord {
+            id: JurisdictionId::new(),
+            place_id: place.id.clone(),
+            from: kinforge_core::calendar::CivilDate::parse_iso("1800-01-01").unwrap(),
+            to: kinforge_core::calendar::CivilDate::parse_iso("1900-01-01").unwrap(),
+            category: "Civil".into(),
+            name: "District".into(),
+            provenance: "Register A".into(),
+        };
+        app.add_jurisdiction_evidence(&existing).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.current_tab = Tab::Places;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", place.id));
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("jurisdiction:alternative:{}", existing.id),
+        );
+        assert!(ui.place_jurisdiction_editor.has_draft());
+        click(&ctx, &mut ui, size, "place-usage:back");
+        assert_eq!(ui.place_usage.as_ref().unwrap().place.id, place.id);
+        click(&ctx, &mut ui, size, "place-usage:parent");
+        assert_eq!(ui.place_usage.as_ref().unwrap().place.id, place.id);
+        click(&ctx, &mut ui, size, "jurisdiction:save");
+        assert!(ui.place_jurisdiction_editor.has_draft());
+        assert_eq!(
+            ui.app
+                .as_ref()
+                .unwrap()
+                .database()
+                .list_jurisdictions()
+                .unwrap(),
+            vec![existing.clone()]
+        );
+        click(&ctx, &mut ui, size, "jurisdiction:provenance");
+        frame(
+            &ctx,
+            &mut ui,
+            size,
+            vec![egui::Event::Text("Register B".into())],
+        );
+        click(&ctx, &mut ui, size, "jurisdiction:save");
+        assert!(!ui.place_jurisdiction_editor.has_draft());
+        let records = &ui.place_usage.as_ref().unwrap().jurisdictions;
+        assert_eq!(records.len(), 2);
+        assert!(records.contains(&existing));
+        assert!(records.iter().any(|r| r.provenance == "Register B"));
     }
 
     #[test]

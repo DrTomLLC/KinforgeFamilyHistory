@@ -201,47 +201,51 @@ impl Draft {
     }
 }
 impl Editor {
+    pub(super) fn has_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         app: &kinforge_app::Application,
         place: &Place,
         saved: &[kinforge_core::models::JurisdictionRecord],
+        track: fn(egui::Response, &str) -> egui::Response,
     ) {
-        ui.collapsing(format!("Saved jurisdiction evidence ({})",saved.len()),|ui|{
+        egui::CollapsingHeader::new(format!("Saved jurisdiction evidence ({})",saved.len())).id_salt("saved-jurisdiction-evidence").default_open(true).show(ui,|ui|{
             ui.small("These dated assertions are saved with the library and its JSON archive. Entries are preserved; corrections are additional sourced alternatives, not silent overwrites.");
             for r in saved{
                 ui.separator();ui.strong(format!("{}: {}",r.category,r.name));
-                ui.label(format!("{} to {} (inclusive)",r.from,r.to));
+                ui.label(format!("{} to {} (inclusive) | {}",r.from,r.to,r.id));
                 ui.add(egui::Label::new(&r.provenance).wrap());
-                if ui.small_button("Prepare alternative from this record").clicked()&&self.draft.is_none(){
+                if track(ui.add_enabled(self.draft.is_none(),egui::Button::new("Prepare alternative from this record").small()),&format!("jurisdiction:alternative:{}",r.id)).clicked(){
                     self.draft=Some(Draft{place:place.id.clone(),from:r.from.iso(),to:r.to.iso(),category:r.category.clone(),name:r.name.clone(),provenance:String::new()});self.message=None;
                 }
             }
-            if ui.add_enabled(self.draft.is_none(),egui::Button::new("Add sourced jurisdiction")).clicked(){
+            if track(ui.add_enabled(self.draft.is_none(),egui::Button::new("Add sourced jurisdiction")),"jurisdiction:add").clicked(){
                 self.draft=Some(Draft{place:place.id.clone(),from:String::new(),to:String::new(),category:String::new(),name:String::new(),provenance:String::new()});self.message=None;
             }
             if let Some(d)=&mut self.draft{
                 if d.place!=place.id{
                     ui.label("Draft belongs to a different place. Return to it or discard explicitly.");
-                    if ui.button("Discard draft").clicked(){self.draft=None;}
+                    if track(ui.button("Discard draft"),"jurisdiction:discard").clicked(){self.draft=None;}
                 }else{
-                    ui.label("Inclusive start date (YYYY-MM-DD)");ui.text_edit_singleline(&mut d.from);
-                    ui.label("Inclusive end date (YYYY-MM-DD)");ui.text_edit_singleline(&mut d.to);
-                    ui.label("Jurisdiction category");ui.text_edit_singleline(&mut d.category);
-                    ui.label("Historical name");ui.text_edit_singleline(&mut d.name);
-                    ui.label("Source citation, locator and reasoning");ui.text_edit_multiline(&mut d.provenance);
+                    ui.label("Inclusive start date (YYYY-MM-DD)");track(ui.text_edit_singleline(&mut d.from),"jurisdiction:from");
+                    ui.label("Inclusive end date (YYYY-MM-DD)");track(ui.text_edit_singleline(&mut d.to),"jurisdiction:to");
+                    ui.label("Jurisdiction category");track(ui.text_edit_singleline(&mut d.category),"jurisdiction:category");
+                    ui.label("Historical name");track(ui.text_edit_singleline(&mut d.name),"jurisdiction:name");
+                    ui.label("Source citation, locator and reasoning");track(ui.text_edit_multiline(&mut d.provenance),"jurisdiction:provenance");
                     ui.horizontal_wrapped(|ui|{
-                        if ui.button("Save new jurisdiction evidence").clicked(){
+                        if track(ui.button("Save new jurisdiction evidence"),"jurisdiction:save").clicked(){
                             let result=d.record().and_then(|r|{
-                                if saved.iter().any(|old|old.from==r.from&&old.to==r.to&&old.category==r.category&&old.name==r.name&&old.provenance==r.provenance){return Err("Identical jurisdiction evidence already exists".into());}
-                                app.database().insert_jurisdiction(&r).map_err(|e|e.to_string())
+                                app.add_jurisdiction_evidence(&r).map_err(|e|e.to_string())
                             });
                             match result{Ok(())=>{self.message=Some("Saved. Earlier assertions retained.".into());},Err(e)=>self.message=Some(format!("Not saved: {e}"))}
                         }
                     });
                     if self.message.as_deref()==Some("Saved. Earlier assertions retained."){self.draft=None;}
-                    else if ui.button("Discard draft").clicked(){self.draft=None;self.message=None;}
+                    else if track(ui.button("Discard draft"),"jurisdiction:discard").clicked(){self.draft=None;self.message=None;}
                 }
             }
             if let Some(message)=&self.message{ui.add(egui::Label::new(message).wrap());}
