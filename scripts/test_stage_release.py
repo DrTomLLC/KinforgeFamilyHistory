@@ -89,6 +89,56 @@ class StageTests(unittest.TestCase):
         self.archive(duplicate=True)
         with self.assertRaises(s.StageError): self.run_stage()
 
+    def test_nonportable_archive_members_rejected(self):
+        for i, member in enumerate(("nested//result.txt", "nested./result.txt",
+                                    "nested /result.txt", "CON.txt", "nested/NUL.log",
+                                    "nested/bad?.txt", "nested/COM1.txt",
+                                    "nested/LPT\u00b2.txt", "nested/bad\x01.txt")):
+            with self.subTest(member=member):
+                root = self.base / f"nonportable-{i}"
+                root.mkdir()
+                self.archive(member)
+                with self.assertRaises(s.StageError):
+                    s.stage(self.source, root, reserve=0)
+                self.assertEqual(list(root.iterdir()), [])
+
+    def test_archive_file_directory_collision_rejected(self):
+        for i, members in enumerate((("report", "report/result.txt"),
+                                     ("Report", "report/result.txt"),
+                                     ("report/result.txt", "report"),
+                                     ("Report/a.txt", "report/b.txt"))):
+            with self.subTest(members=members):
+                file = self.source / "private-qualification.zip"
+                data = b"SYNTHETIC QA ONLY"
+                digest = hashlib.sha256(data).hexdigest()
+                with zipfile.ZipFile(file, "w") as z:
+                    for member in members:
+                        z.writestr(member, data)
+                    z.writestr("SHA256SUMS.txt", "".join(
+                        f"{digest}  {member}\n" for member in members))
+                (self.source / "QUALIFICATION.txt").write_text(
+                    "Archive SHA256 " + s.hash_file(file))
+                root = self.base / f"collision-{i}"
+                root.mkdir()
+                with self.assertRaises(s.StageError):
+                    s.stage(self.source, root, reserve=0)
+                self.assertEqual(list(root.iterdir()), [])
+
+    def test_nested_archive_siblings_stage_and_verify(self):
+        file = self.source / "private-qualification.zip"
+        members = ("report/a.txt", "report/b.txt", "report/nested/c.txt")
+        data = b"SYNTHETIC QA ONLY"
+        digest = hashlib.sha256(data).hexdigest()
+        with zipfile.ZipFile(file, "w") as z:
+            for member in members:
+                z.writestr(member, data)
+            z.writestr("SHA256SUMS.txt", "".join(
+                f"{digest}  {member}\n" for member in members))
+        (self.source / "QUALIFICATION.txt").write_text(
+            "Archive SHA256 " + s.hash_file(file))
+        self.assertEqual(self.run_stage(), ("staged and verified", self.final))
+        self.assertEqual(self.run_stage(), ("already verified", self.final))
+
     def test_existing_release_never_overwritten(self):
         self.run_stage()
         before = (self.final / 'kinforge.exe').read_bytes()

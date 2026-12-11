@@ -9,7 +9,7 @@ import argparse
 import contextlib
 import hashlib
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
 import stat
@@ -84,14 +84,34 @@ def check_archive(path: Path, byte_budget: int) -> None:
             raise StageError('Duplicate or case-colliding archive member')
         if sum(item.file_size for item in items) > byte_budget:
             raise StageError('Evidence archive exceeds uncompressed byte budget')
+        # Require a single portable spelling for each directory and file.
+        # A valid ZIP may otherwise represent two incompatible Windows paths.
+        paths: dict[tuple[int, str], tuple[str, bool, int]] = {}
         for item in items:
             name = item.filename
-            parts = PurePosixPath(name).parts
+            parts = name.split('/')
             mode = item.external_attr >> 16
-            if (not parts or name.startswith('/') or '\\' in name or ':' in name
-                    or any(part in ('.', '..') for part in name.split('/'))
-                    or item.is_dir() or stat.S_ISLNK(mode) or item.flag_bits & 1):
+            if (item.orig_filename != name or item.is_dir()
+                    or stat.S_ISLNK(mode) or item.flag_bits & 1):
                 raise StageError('Unsafe or unsupported evidence archive member')
+            for part in parts:
+                stem = part.split('.', 1)[0].rstrip(' ').upper()
+                if (not part or part.endswith((' ', '.'))
+                        or any(ord(c) < 32 or c in '<>:"\\|?*' for c in part)
+                        or stem in ('CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$')
+                        or re.fullmatch(r'(COM|LPT)[1-9\u00b9\u00b2\u00b3]', stem)):
+                    raise StageError('Nonportable evidence archive member')
+            parent = 0
+            for i, part in enumerate(parts):
+                key = (parent, part.casefold())
+                is_file = i == len(parts) - 1
+                existing = paths.get(key)
+                if existing is None:
+                    existing = (part, is_file, len(paths) + 1)
+                    paths[key] = existing
+                elif existing[:2] != (part, is_file):
+                    raise StageError('Conflicting evidence archive paths')
+                parent = existing[2]
         info = archive.getinfo('SHA256SUMS.txt')
         if info.file_size > CHUNK:
             raise StageError('Oversized evidence manifest')
