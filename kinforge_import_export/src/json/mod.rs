@@ -1,7 +1,7 @@
 use kinforge_core::{models::*, KinforgeError, KinforgeResult};
 use kinforge_storage::Database;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 
 use crate::ImportStats;
 
@@ -79,16 +79,25 @@ pub fn import_json<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<Imp
 }
 
 fn import_json_inner<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<ImportStats> {
-    let mut content = String::new();
-    reader.read_to_string(&mut content)?;
-
-    let export = parse_archive(&content)?;
-    insert_archive(db, export)
+    // Deserialize directly from a bounded buffer, without retaining a second
+    // complete UTF-8 copy of the archive. Validation precedes all inserts.
+    let export: KinforgeExport = serde_json::from_reader(BufReader::new(reader)).map_err(|e| {
+        if let Some(kind) = e.io_error_kind() {
+            KinforgeError::Io(std::io::Error::new(kind, e))
+        } else {
+            KinforgeError::ImportExport(e.to_string())
+        }
+    })?;
+    insert_archive(db, validate_archive(export)?)
 }
 
 fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
-    let mut export: KinforgeExport =
+    let export: KinforgeExport =
         serde_json::from_str(content).map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
+    validate_archive(export)
+}
+
+fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport> {
     if let Some(groups) = export.person_groups.as_mut() {
         let mut group_ids = std::collections::HashSet::new();
         for group in groups {
@@ -478,6 +487,80 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
 
 #[cfg(test)]
 mod transaction_tests {
+    // Intentionally yields very short reads, including within UTF-8 sequences.
+    // A whole-input read_to_string/read_to_end is forbidden by this fixture.
+    struct Chunked<'a> {
+        data: &'a [u8],
+        fail_at_end: bool,
+    }
+    impl std::io::Read for Chunked<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.data.is_empty() && self.fail_at_end {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "synthetic reader failure",
+                ));
+            }
+            let n = self.data.len().min(buf.len()).min(3);
+            buf[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+
+        fn read_to_string(&mut self, _: &mut String) -> std::io::Result<usize> {
+            panic!("must not buffer whole archive as a string");
+        }
+
+        fn read_to_end(&mut self, _: &mut Vec<u8>) -> std::io::Result<usize> {
+            panic!("must not buffer whole archive as bytes");
+        }
+    }
+
+    #[test]
+    fn buffered_import_accepts_short_reads_and_rejects_invalid_streams_atomically() {
+        let source = Database::open_in_memory().unwrap();
+        let mut person = Person::new(Sex::Unknown);
+        person.notes = Some("Gr\u{00fc}\u{00df}e \u{6771}\u{4eac}".into());
+        source.insert_person(&person).unwrap();
+        let mut bytes = Vec::new();
+        export_json(&source, &mut bytes).unwrap();
+
+        let dest = Database::open_in_memory().unwrap();
+        let existing = Person::new(Sex::Female);
+        dest.insert_person(&existing).unwrap();
+        let mut truncated = bytes.clone();
+        truncated.truncate(truncated.len() - 5);
+        let mut trailing = bytes.clone();
+        trailing.extend_from_slice(b" false");
+        for invalid in [&truncated, &trailing, &vec![0xff]] {
+            assert!(import_json(
+                &dest,
+                &mut Chunked {
+                    data: invalid,
+                    fail_at_end: false
+                }
+            )
+            .is_err());
+            assert_eq!(dest.list_people().unwrap(), vec![existing.clone()]);
+        }
+        assert!(matches!(
+            import_json(&dest, &mut Chunked { data: &bytes, fail_at_end: true }),
+            Err(KinforgeError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe
+        ));
+        assert_eq!(dest.list_people().unwrap(), vec![existing.clone()]);
+        let stats = import_json(
+            &dest,
+            &mut Chunked {
+                data: &bytes,
+                fail_at_end: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(stats.people, 1);
+        assert_eq!(dest.get_person(&person.id).unwrap(), person);
+        assert_eq!(dest.get_person(&existing.id).unwrap(), existing);
+    }
+
     #[test]
     fn jurisdictions_round_trip_merge_and_reject_loss_or_conflicting_ids() {
         use kinforge_core::calendar::CivilDate;
