@@ -9,6 +9,7 @@ pub(super) struct Usage {
     pub(super) duplicates: Vec<Place>,
     pub(super) events: Vec<Event>,
     pub(super) jurisdictions: Vec<JurisdictionRecord>,
+    pub(super) locality_assertions: Vec<LocalityAssertion>,
     token: (u64, i64),
 }
 
@@ -44,6 +45,7 @@ impl Usage {
             let mut events = db.list_events_for_place(id)?;
             event_order::sort_events(&mut events);
             let jurisdictions = db.list_jurisdictions_for_place(id)?;
+            let locality_assertions = db.list_locality_assertions_for_place(id)?;
 
             Ok(Self {
                 place,
@@ -52,6 +54,7 @@ impl Usage {
                 duplicates,
                 events,
                 jurisdictions,
+                locality_assertions,
                 token,
             })
         })?;

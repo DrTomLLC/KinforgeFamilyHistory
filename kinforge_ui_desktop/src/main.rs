@@ -22,6 +22,7 @@ mod people_directory;
 mod person_groups;
 mod person_merge;
 mod place_directory;
+mod locality_editor;
 mod place_usage;
 mod print_report;
 mod problem_workspace;
@@ -674,6 +675,7 @@ struct KinforgeApp {
     place_name_only: bool,
     place_usage: Option<place_usage::Usage>,
     place_jurisdiction_editor: historical_jurisdiction::Editor,
+    locality_editor: locality_editor::Editor,
     place_merge_review: Option<kinforge_app::PlaceMergeReview>,
     place_merge_acknowledged: bool,
     rel_notes: String,
@@ -802,6 +804,7 @@ impl KinforgeApp {
             place_name_only: false,
             place_usage: None,
             place_jurisdiction_editor: Default::default(),
+            locality_editor: Default::default(),
             place_merge_review: None,
             place_merge_acknowledged: false,
             rel_notes: String::new(),
@@ -2653,6 +2656,7 @@ impl KinforgeApp {
             || self.repository_addition.is_some()
             || self.repository_record_edit.is_some()
             || self.place_jurisdiction_editor.has_draft()
+            || self.locality_editor.has_draft()
             || self.geography.has_jurisdiction_draft()
             || self.confirm_delete_person.is_some()
             || self.merge_dialog.is_some()
@@ -4259,6 +4263,10 @@ impl KinforgeApp {
                 }
                 ui.heading(format!("Child localities ({})", review.children.len()));
                 for place in &review.children { ui.label(format!("{} ({})", place.name, place.id)); }
+                ui.heading(format!("Locality assertions to reassign ({})", review.locality_assertions.len()));
+                for record in &review.locality_assertions { ui.label(format!("{} | {} | {}",record.description(),record.recorded_period(),record.provenance)); }
+                ui.heading(format!("Existing assertions at retained locality ({})", review.target_locality_assertions.len()));
+                for record in &review.target_locality_assertions { ui.label(format!("{} | {} | {}",record.description(),record.recorded_period(),record.provenance)); }
                 ui.heading(format!("Sourced jurisdictions ({})", review.jurisdictions.len()));
                 for record in &review.jurisdictions {
                     ui.label(format!("{} | {} | {} | {}", record.name, record.category, record.provenance, record.id));
@@ -4309,11 +4317,12 @@ impl KinforgeApp {
         let Some(app) = self.app.as_ref() else { return };
         let current = usage.current(app);
         let mut jurisdiction_editor = std::mem::take(&mut self.place_jurisdiction_editor);
+        let mut locality_editor = std::mem::take(&mut self.locality_editor);
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.horizontal_wrapped(|ui| {
-                back = tracked_control(ui.add_enabled(!jurisdiction_editor.has_draft(), egui::Button::new("All places")), "place-usage:back").clicked();
+                back = tracked_control(ui.add_enabled(!jurisdiction_editor.has_draft() && !locality_editor.has_draft(), egui::Button::new("All places")), "place-usage:back").clicked();
                 ui.heading(&usage.place.name);
-                similar = tracked_control(ui.add_enabled(!editing && !jurisdiction_editor.has_draft(), egui::Button::new("Find similar names")), "place-usage:similar").clicked();
+                similar = tracked_control(ui.add_enabled(!editing && !jurisdiction_editor.has_draft() && !locality_editor.has_draft(), egui::Button::new("Find similar names")), "place-usage:similar").clicked();
                 if tracked_control(ui.button("Refresh"), "place-usage:refresh").clicked() {
                     next = Some(usage.place.id.clone());
                 }
@@ -4325,7 +4334,7 @@ impl KinforgeApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Recorded hierarchy");
                 if let Some(parent) = &usage.parent {
-                    if tracked_control(ui.add_enabled(current && !jurisdiction_editor.has_draft(), egui::Button::new(format!("Parent: {}", parent.name))), "place-usage:parent").clicked() {
+                    if tracked_control(ui.add_enabled(current && !jurisdiction_editor.has_draft() && !locality_editor.has_draft(), egui::Button::new(format!("Parent: {}", parent.name))), "place-usage:parent").clicked() {
                         next = Some(parent.id.clone());
                     }
                 } else if usage.place.parent_id.is_none() {
@@ -4336,7 +4345,7 @@ impl KinforgeApp {
                 ui.label(format!("{} immediate child localities", usage.children.len()));
                 for child in &usage.children {
                     ui.push_id(child.id.as_str(), |ui| {
-                        if tracked_control(ui.add_enabled(current && !jurisdiction_editor.has_draft(), egui::Button::new(&child.name)), &format!("place-usage:child:{}", child.id)).on_hover_text(child.id.as_str()).clicked() {
+                        if tracked_control(ui.add_enabled(current && !jurisdiction_editor.has_draft() && !locality_editor.has_draft(), egui::Button::new(&child.name)), &format!("place-usage:child:{}", child.id)).on_hover_text(child.id.as_str()).clicked() {
                             next = Some(child.id.clone());
                         }
                     });
@@ -4352,11 +4361,13 @@ impl KinforgeApp {
                     }
                     ui.separator();
                 }
-                if current {
+                if current && !locality_editor.has_draft() {
                     jurisdiction_editor.show(ui, app, &usage.place, &usage.jurisdictions, tracked_control);
                 } else if jurisdiction_editor.has_draft() {
                     ui.label("Refresh the locality inspection to continue the retained jurisdiction draft.");
                 }
+                ui.separator();
+                locality_editor.show(ui, app, &usage.place, &usage.locality_assertions, current, !editing && !jurisdiction_editor.has_draft());
                 ui.separator();
                 ui.heading(format!("Recorded events ({})", usage.events.len()));
                 ui.small("Only events explicitly assigned to this locality. Child localities are not included.");
@@ -4373,7 +4384,7 @@ impl KinforgeApp {
                             if let Some(parent) = &record.additional_parent_id {
                                 ui.label(format!("Additional parent: {}", self.person_label(parent)));
                             }
-                            if tracked_control(ui.add_enabled(current && !editing && !jurisdiction_editor.has_draft(), egui::Button::new("Open event")), &format!("place-usage:event:{}", record.id)).clicked() {
+                            if tracked_control(ui.add_enabled(current && !editing && !jurisdiction_editor.has_draft() && !locality_editor.has_draft(), egui::Button::new("Open event")), &format!("place-usage:event:{}", record.id)).clicked() {
                                 event = Some(record.id.clone());
                             }
                         });
@@ -4383,12 +4394,13 @@ impl KinforgeApp {
             });
         });
         self.place_jurisdiction_editor = jurisdiction_editor;
+        self.locality_editor = locality_editor;
         if similar {
             self.place_filter = usage.place.name.clone();
             self.place_name_only = true;
             self.place_usage = None;
         } else if let Some(target) = merge {
-            if self.place_jurisdiction_editor.has_draft() {
+            if self.place_jurisdiction_editor.has_draft() || self.locality_editor.has_draft() {
                 return;
             }
             match app.review_place_merge(&usage.place.id, &target) {
@@ -4432,14 +4444,14 @@ impl KinforgeApp {
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Historical places");
             ui.horizontal_wrapped(|ui| {
-                tracked_control(ui.add(egui::TextEdit::singleline(&mut self.place_filter).hint_text("Place, hierarchy, id: UUID or jurisdiction: name")), "place:search");
+                tracked_control(ui.add(egui::TextEdit::singleline(&mut self.place_filter).hint_text("Place, hierarchy, alias: name, jurisdiction: name, id: UUID")), "place:search");
                 if ui.button("Clear").clicked() { self.place_filter.clear(); self.place_name_only = false; }
                 tracked_control(ui.checkbox(&mut self.place_name_only, "Similar recorded name"), "place:name-only");
                 if ui.add_enabled(!editing, egui::Button::new("Add place")).clicked() {
                     self.place_edit = Some(PlaceEdit::new(None));
                 }
             });
-            ui.small("Search ignores case, punctuation and spacing. Use jurisdiction: name for dated source assertions, not proof of a locality alias or identity.");
+            ui.small("Search ignores case, punctuation and spacing. Use alias: name or jurisdiction: name for separately sourced assertions, not proof of identity.");
             let Some(app) = &self.app else { return };
             if let Err(e) = self.place_directory.refresh(app) {
                 ui.colored_label(egui::Color32::RED, e.to_string());
@@ -4465,12 +4477,18 @@ impl KinforgeApp {
                                 _ => String::new(),
                             };
                             let matched = entry.jurisdiction_matches(&self.place_filter);
-                            let evidence = if matched.is_empty() {
+                            let aliases = entry.alias_matches(&self.place_filter);
+                            let evidence = if !aliases.is_empty() {
+                                format!(" | {} recorded name assertion(s)", aliases.len())
+                            } else if matched.is_empty() {
                                 String::new()
                             } else {
                                 format!(" | {} jurisdiction assertion(s)", matched.len())
                             };
                             let mut detail = format!("{}\nExact place ID: {}", entry.label, place.id);
+                            for record in aliases {
+                                detail.push_str(&format!("\n{} | {}\nSource: {}",record.description(),record.recorded_period(),record.provenance));
+                            }
                             for record in matched {
                                 detail.push_str(&format!("\n{} ({}; {} to {})\nSource: {}", record.name, record.category, record.from, record.to, record.provenance));
                             }

@@ -1,7 +1,7 @@
 //! Cached place directory. Search normalization never modifies recorded names.
 use kinforge_app::Application;
 use kinforge_core::{
-    models::{JurisdictionRecord, Place, PlaceId},
+    models::{JurisdictionRecord, LocalityAssertion, LocalityValue, Place, PlaceId},
     KinforgeError, KinforgeResult,
 };
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,7 @@ pub(super) struct Entry {
     search_label: String,
     search_name: String,
     jurisdictions: Vec<(JurisdictionRecord, String)>,
+    aliases: Vec<(LocalityAssertion, String)>,
 }
 
 #[derive(Default)]
@@ -50,7 +51,18 @@ fn jurisdiction_key(raw: &str) -> Option<String> {
         .map(|_| search_key(&raw[prefix.len()..]))
 }
 
+fn alias_key(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let prefix = "alias:";
+    raw.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(prefix))
+        .map(|_| search_key(&raw[prefix.len()..]))
+}
+
 impl Entry {
+    pub(super) fn alias_matches(&self, raw: &str) -> Vec<&LocalityAssertion> {
+        let Some(key) = alias_key(raw).filter(|key| !key.is_empty()) else { return Vec::new(); };
+        self.aliases.iter().filter(|(_, name)|name.contains(&key)).map(|(record,_)|record).collect()
+    }
     pub(super) fn jurisdiction_matches(&self, raw: &str) -> Vec<&JurisdictionRecord> {
         let Some(key) = jurisdiction_key(raw).filter(|key| !key.is_empty()) else {
             return Vec::new();
@@ -70,7 +82,14 @@ impl Directory {
         if self.token == Some(token) {
             return Ok(());
         }
-        let (places, records) = db.atomic(|| Ok((db.list_places()?, db.list_jurisdictions()?)))?;
+        let (places, records, assertions) = db.atomic(|| Ok((db.list_places()?, db.list_jurisdictions()?, db.list_locality_assertions()?)))?;
+        let mut aliases: HashMap<_,Vec<_>> = HashMap::new();
+        for record in assertions {
+            if let LocalityValue::Name {text,..} = &record.value {
+                let key = search_key(text);
+                aliases.entry(record.place_id.clone()).or_default().push((record,key));
+            }
+        }
         let mut jurisdiction_map: HashMap<_, Vec<_>> = HashMap::new();
         for record in records {
             let key = search_key(&record.name);
@@ -113,6 +132,7 @@ impl Directory {
                 search_name: search_key(&place.name),
                 label,
                 jurisdictions: jurisdiction_map.remove(&place.id).unwrap_or_default(),
+                aliases: aliases.remove(&place.id).unwrap_or_default(),
             });
         }
         self.entries = entries;
@@ -141,6 +161,7 @@ impl Directory {
         .ok();
         let key = search_key(trimmed);
         let jurisdiction = jurisdiction_key(trimmed);
+        let alias = alias_key(trimmed);
         self.filtered = self
             .entries
             .iter()
@@ -150,6 +171,8 @@ impl Directory {
                     &e.place.id == id
                 } else if explicit {
                     false
+                } else if let Some(key) = &alias {
+                    !key.is_empty() && e.aliases.iter().any(|(_, name)|name.contains(key))
                 } else if let Some(key) = &jurisdiction {
                     !key.is_empty() && e.jurisdictions.iter().any(|(_, name)| name.contains(key))
                 } else if trimmed.is_empty() {

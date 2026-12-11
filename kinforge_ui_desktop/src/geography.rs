@@ -20,6 +20,7 @@ fn map_zoom_at(center: [f64; 2], old: f32, new: f32, area: egui::Rect, p: egui::
 
 pub(crate) struct Geography {
     selected: Option<PlaceId>,
+    assertion_preview: Option<LocalityAssertion>,
     globe_view: bool,
     controls_open: bool,
     locations_open: bool,
@@ -52,6 +53,7 @@ impl Default for Geography {
     fn default() -> Self {
         Self {
             selected: None,
+            assertion_preview: None,
             globe_view: true,
             controls_open: false,
             locations_open: false,
@@ -426,6 +428,7 @@ impl Geography {
         }
     }
     pub(crate) fn focus_location(&mut self, place: &Place) {
+        self.assertion_preview = None;
         self.selected = Some(place.id.clone());
         self.focus_only = false;
         self.period_filter = false;
@@ -916,6 +919,18 @@ impl Geography {
                     }
                 }
             }
+            if let Some(record) = &self.assertion_preview {
+                if self.selected.as_ref() == Some(&record.place_id) {
+                    if let LocalityValue::Coordinates {latitude,longitude,..} = record.value {
+                        let at=project(latitude,longitude);
+                        if area.contains(at) {
+                            let color=egui::Color32::from_rgb(255,196,100);
+                            painter.circle_stroke(at,10.0,egui::Stroke::new(2.0,color));
+                            painter.text(at+egui::vec2(14.0,0.0),egui::Align2::LEFT_CENTER,"Source assertion (preview)",egui::FontId::proportional(12.0),color);
+                        }
+                    }
+                }
+            }
             let mut label_rects: Vec<egui::Rect> = Vec::new();
             for (place, _, _) in &plotted {
                 let at = positions[&place.id];
@@ -1020,6 +1035,30 @@ impl Geography {
                             });
                             if self.selected.as_ref() == Some(&place.id) {
                                 self.jurisdictions.show(ui, place, self.historical_year);
+                                ui.collapsing("Sourced locality assertions", |ui| {
+                                    match app.database().list_locality_assertions_for_place(&place.id) {
+                                        Ok(records) => for record in records {
+                                            ui.group(|ui| {
+                                                ui.label(record.description());
+                                                ui.label(record.recorded_period());
+                                                ui.label(format!("Source: {}",record.provenance));
+                                                if let Some(notes)=&record.notes {ui.label(notes);}
+                                                if let LocalityValue::Coordinates {latitude,longitude,..}=record.value {
+                                                    if ui.button("Preview assertion on map (no record changes)").clicked() {
+                                                        self.assertion_preview=Some(record.clone());
+                                                        self.globe_view=false;
+                                                        self.center=[longitude,latitude];
+                                                        self.zoom=8.0;
+                                                    }
+                                                }
+                                            });
+                                        },
+                                        Err(e) => {ui.colored_label(egui::Color32::LIGHT_RED,e.to_string());}
+                                    }
+                                    if self.assertion_preview.is_some() && ui.button("Clear assertion preview").clicked() {
+                                        self.assertion_preview=None;
+                                    }
+                                });
                                 let saved = match app
                                     .database()
                                     .list_jurisdictions_for_place(&place.id)
