@@ -2836,6 +2836,14 @@ impl KinforgeApp {
                         .controls(ui, app, self.selected_person_id.as_ref(), editing);
                 }
                 self.people_directory.controls(ui, &mut self.people_search);
+                if (self.people_directory.has_filters(&self.people_search) || self.person_groups.members().is_some())
+                    && tracked_control(ui.small_button("Clear all filters"), "people:clear-all-filters")
+                        .on_hover_text("Clear search, directory and collection filters; keep the current sort order.")
+                        .clicked()
+                {
+                    self.people_directory.clear_filters(&mut self.people_search);
+                    self.person_groups.clear_filter();
+                }
                 let mut reveal_selected = false;
                 let total = self.people.len();
                 let filtered = self
@@ -2859,11 +2867,8 @@ impl KinforgeApp {
                         .small()
                         .color(desktop_style::tone(ui, [160, 171, 184], [73, 91, 108])),
                 );
-                if self
-                    .selected_person_id
-                    .as_ref()
-                    .is_some_and(|id| !filtered.iter().any(|&index| &people[index].id == id))
-                {
+                let navigation = people_directory::ListNavigation::new(people, filtered, self.selected_person_id.as_ref());
+                if self.selected_person_id.is_some() && navigation.position.is_none() {
                     ui.small("Selected individual is outside this list.");
                     if self.selected_person_id.as_ref().is_some_and(|id| people.iter().any(|person| &person.id == id)) {
                         reveal_selected = tracked_control(ui.small_button("Find selected person"), "people:reveal-selected")
@@ -2874,9 +2879,25 @@ impl KinforgeApp {
                 ui.add_space(2.0);
 
                 let mut chosen = None;
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 28.0, filtered.len(), |ui, visible| {
+                let mut requested_row = None;
+                ui.horizontal_wrapped(|ui| {
+                    if tracked_control(ui.add_enabled(!editing && navigation.previous.is_some(), egui::Button::new("Previous")), "people:previous").clicked() {
+                        requested_row = navigation.previous;
+                    }
+                    if tracked_control(ui.add_enabled(!editing && navigation.next.is_some(), egui::Button::new("Next")), "people:next").clicked() {
+                        requested_row = navigation.next;
+                    }
+                    if let Some(position) = navigation.position {
+                        ui.small(format!("{} / {}", position + 1, filtered.len()));
+                    }
+                });
+                let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if let Some(position) = requested_row {
+                    let person = &people[filtered[position]];
+                    chosen = Some((person.id.clone(), person.display_name()));
+                    scroll = scroll.vertical_scroll_offset(position as f32 * (28.0 + ui.spacing().item_spacing.y));
+                }
+                scroll.show_rows(ui, 28.0, filtered.len(), |ui, visible| {
                         for &index in &filtered[visible] {
                             let person = &people[index];
                             let name = person.display_name();
@@ -7432,6 +7453,49 @@ mod full_window_acceptance {
         click(&ctx, &mut ui, size, "bookmarks:filter");
         assert!(ui.person_groups.members().is_none());
         assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn people_navigation_respects_collection_filter_and_clear_all() {
+        let library = Application::open_in_memory().unwrap();
+        let a = library
+            .add_person(Some("Able"), Some("Name"), Sex::Female, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Baker"), Some("Name"), Sex::Female, None)
+            .unwrap();
+        let c = library
+            .add_person(Some("Charlie"), Some("Name"), Sex::Female, None)
+            .unwrap();
+        library.set_person_bookmark(&a.id, true).unwrap();
+        library.set_person_bookmark(&c.id, true).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        ui.people_directory.order = people_directory::Order::GivenAscending;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "bookmarks:filter");
+        click(&ctx, &mut ui, size, "people:next");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&c.id));
+        click(&ctx, &mut ui, size, "people:next");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&c.id));
+        click(&ctx, &mut ui, size, "people:previous");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&a.id));
+        click(&ctx, &mut ui, size, "people:clear-all-filters");
+        assert!(ui.person_groups.members().is_none());
+        assert_eq!(
+            ui.people_directory.order,
+            people_directory::Order::GivenAscending
+        );
+        click(&ctx, &mut ui, size, "people:next");
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        assert!(ui.person_groups.bookmarked(&a.id));
+        assert!(ui.person_groups.bookmarked(&c.id));
+        assert!(!ui.person_groups.bookmarked(&b.id));
     }
 
     #[test]

@@ -15,6 +15,30 @@ pub(crate) fn copy_person_id(ui: &mut egui::Ui, id: &PersonId) -> egui::Response
     response
 }
 
+/// Positions in the current filtered, sorted result set, not database indices.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ListNavigation {
+    pub(crate) position: Option<usize>,
+    pub(crate) previous: Option<usize>,
+    pub(crate) next: Option<usize>,
+}
+impl ListNavigation {
+    pub(crate) fn new(people: &[Person], rows: &[usize], selected: Option<&PersonId>) -> Self {
+        let position = selected.and_then(|id| rows.iter().position(|&i| &people[i].id == id));
+        let previous = position.and_then(|i| i.checked_sub(1));
+        let next = match (selected, position) {
+            (_, Some(i)) if i + 1 < rows.len() => Some(i + 1),
+            (None, _) if !rows.is_empty() => Some(0),
+            _ => None,
+        };
+        Self {
+            position,
+            previous,
+            next,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Order {
     #[default]
@@ -127,6 +151,17 @@ impl Directory {
         self.rows.clear();
     }
 
+    pub(crate) fn has_filters(&self, query: &str) -> bool {
+        !query.is_empty() || self.sex != SexFilter::All || self.name != NameFilter::All
+    }
+
+    pub(crate) fn clear_filters(&mut self, query: &mut String) {
+        self.sex = SexFilter::All;
+        self.name = NameFilter::All;
+        query.clear();
+        self.invalidate();
+    }
+
     /// Focus an exact record, removing directory filters but preserving sort order.
     pub(crate) fn focus_person(&mut self, query: &mut String, id: &PersonId) {
         self.sex = SexFilter::All;
@@ -163,7 +198,10 @@ impl Directory {
                     ui.selectable_value(&mut self.name, filter, filter.label());
                 }
                 ui.separator();
-                if ui.button("Reset search, sort and filters").clicked() {
+                if ui
+                    .button("Reset directory search, sort and filters")
+                    .clicked()
+                {
                     *self = Self::default();
                     query.clear();
                     ui.close();
@@ -361,6 +399,87 @@ mod tests {
                 vec![egui::OutputCommand::CopyText(people[index].id.to_string())]
             );
         }
+    }
+
+    #[test]
+    fn navigation_uses_filtered_order_and_exact_identity_without_wrapping() {
+        let people = [
+            person("Same", "Name", Sex::Female),
+            person("Same", "Name", Sex::Female),
+            person("Other", "Name", Sex::Male),
+            Person::new(Sex::Unknown),
+        ];
+        let rows = [3, 1, 0];
+        let nav = |id| ListNavigation::new(&people, &rows, id);
+        assert_eq!(
+            nav(None),
+            ListNavigation {
+                position: None,
+                previous: None,
+                next: Some(0)
+            }
+        );
+        assert_eq!(
+            nav(Some(&people[3].id)),
+            ListNavigation {
+                position: Some(0),
+                previous: None,
+                next: Some(1)
+            }
+        );
+        assert_eq!(
+            nav(Some(&people[1].id)),
+            ListNavigation {
+                position: Some(1),
+                previous: Some(0),
+                next: Some(2)
+            }
+        );
+        assert_eq!(
+            nav(Some(&people[0].id)),
+            ListNavigation {
+                position: Some(2),
+                previous: Some(1),
+                next: None
+            }
+        );
+        assert_eq!(
+            nav(Some(&people[2].id)),
+            ListNavigation {
+                position: None,
+                previous: None,
+                next: None
+            }
+        );
+        assert_eq!(
+            ListNavigation::new(&people, &[], None),
+            ListNavigation {
+                position: None,
+                previous: None,
+                next: None
+            }
+        );
+    }
+
+    #[test]
+    fn clearing_directory_filters_preserves_order_and_invalidates_cached_results() {
+        let people = [
+            person("Zoe", "Name", Sex::Female),
+            person("Amy", "Name", Sex::Male),
+        ];
+        let mut directory = Directory {
+            order: Order::GivenAscending,
+            sex: SexFilter::Female,
+            name: NameFilter::Named,
+            ..Default::default()
+        };
+        let mut query = "Zoe".to_owned();
+        assert!(directory.has_filters(&query));
+        assert_eq!(directory.indices(&people, &query), &[0]);
+        directory.clear_filters(&mut query);
+        assert!(!directory.has_filters(&query));
+        assert_eq!(directory.order, Order::GivenAscending);
+        assert_eq!(directory.indices(&people, &query), &[1, 0]);
     }
 
     #[test]
