@@ -7528,6 +7528,93 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn selected_transfer_full_window_pointer_review_cancel_and_commit() {
+        let dir = std::env::temp_dir().join(format!("kf-transfer-window-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let source = Application::open(Config {
+            database_path: dir.join("source.db"),
+            backup_on_open: false,
+            ..Config::default()
+        })
+        .unwrap();
+        let destination_path = dir.join("destination.db");
+        let destination = Application::open(Config {
+            database_path: destination_path.clone(),
+            backup_on_open: false,
+            ..Config::default()
+        })
+        .unwrap();
+        let a = source
+            .add_person(Some("Same"), Some("Name"), Sex::Female, None)
+            .unwrap();
+        let b = source
+            .add_person(Some("Same"), Some("Name"), Sex::Female, None)
+            .unwrap();
+        let c = source
+            .add_person(Some("Excluded"), None, Sex::Unknown, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(source);
+        ui.refresh_people();
+        ui.selected_person_id = Some(a.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        for commit in [false, true] {
+            click(&ctx, &mut ui, size, "people:copy-selected");
+            assert!(ui.selected_transfer.is_some());
+            click(&ctx, &mut ui, size, &format!("transfer:person:{}", b.id));
+            click(&ctx, &mut ui, size, "transfer:destination");
+            frame(
+                &ctx,
+                &mut ui,
+                size,
+                vec![egui::Event::Text(destination_path.display().to_string())],
+            );
+            click(&ctx, &mut ui, size, "transfer:review");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while ui.selected_transfer.as_ref().unwrap().busy() {
+                assert!(std::time::Instant::now() < deadline);
+                frame(&ctx, &mut ui, size, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            click(&ctx, &mut ui, size, "transfer:confirm");
+            assert!(destination.list_people().unwrap().is_empty());
+            assert!(!ui.selected_transfer.as_ref().unwrap().busy());
+            if !commit {
+                click(&ctx, &mut ui, size, "transfer:cancel");
+                assert!(ui.selected_transfer.is_none());
+                continue;
+            }
+            click(&ctx, &mut ui, size, "transfer:acknowledge");
+            click(&ctx, &mut ui, size, "transfer:confirm");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while ui.selected_transfer.as_ref().unwrap().busy() {
+                assert!(std::time::Instant::now() < deadline);
+                frame(&ctx, &mut ui, size, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            click(&ctx, &mut ui, size, "transfer:done");
+            assert!(ui.selected_transfer.is_none());
+        }
+        assert_eq!(destination.list_people().unwrap().len(), 2);
+        assert_eq!(destination.get_person(&a.id).unwrap(), a);
+        assert_eq!(destination.get_person(&b.id).unwrap(), b);
+        assert!(destination.get_person(&c.id).is_err());
+        assert_eq!(destination.recovery_details().unwrap().points.len(), 1);
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 3);
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&a.id));
+    }
+
+    #[test]
     fn reveal_selected_person_clears_directory_and_group_filters() {
         let library = Application::open_in_memory().unwrap();
         let a = library

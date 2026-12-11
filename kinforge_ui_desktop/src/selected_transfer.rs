@@ -146,7 +146,7 @@ impl Workspace {
                 } else {
                     ui.label("No records changed; no new recovery point required.");
                 }
-                done = ui.button("Done").clicked();
+                done = crate::tracked_control(ui.button("Done"), "transfer:done").clicked();
             });
             return done.then(|| {
                 format!(
@@ -164,7 +164,7 @@ impl Workspace {
             ui.heading("Copy selected people to another library");
             ui.label("Additive transfer only. No existing records are overwritten or deleted.");
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((ui.available_height() - 112.0).max(80.0)).show(ui, |ui| {
                 if let Some(review) = &self.review {
                     ui.heading("Review transfer");
                     ui.collapsing("Exact reviewed individuals", |ui| {
@@ -185,11 +185,7 @@ impl Workspace {
                     ui.label(format!("Managed original bytes included: {}", report.selected_original_bytes));
                     ui.label("Research cases and groups are not copied. External files are not copied. Included notes, sources and documents are not redacted.");
                     ui.label("Destination changes require a fresh review. A recovery point is required before additions are committed.");
-                    ui.checkbox(&mut self.acknowledged, "I reviewed the scope, exclusions and privacy implications.");
-                    ui.horizontal_wrapped(|ui| {
-                        apply = ui.add_enabled(self.acknowledged, egui::Button::new("Confirm protected copy")).clicked();
-                        back = ui.button("Change selection").clicked();
-                    });
+
                 } else {
                     ui.label("Select exact individuals; relatives are not automatically selected.");
                     ui.label(format!("{} selected", self.selected.len()));
@@ -211,7 +207,7 @@ impl Workspace {
                                     let mut changed = false;
                                     let label = format!("{}  ({})", person.display_name(), person.id);
                                     ui.horizontal(|ui| {
-                                        changed = ui.checkbox(&mut checked, "").on_hover_text(&label).changed();
+                                        changed = crate::tracked_control(ui.checkbox(&mut checked, "").on_hover_text(&label), &format!("transfer:person:{}", person.id)).changed();
                                         ui.add(egui::Label::new(&label).truncate()).on_hover_text(&label);
                                     });
                                     if changed {
@@ -222,12 +218,20 @@ impl Workspace {
                             }
                         });
                     ui.label("Destination: existing local Kinforge database file");
-                    ui.add(egui::TextEdit::singleline(&mut self.destination).desired_width(f32::INFINITY));
-                    prepare = ui.add_enabled(!self.selected.is_empty() && !self.destination.trim().is_empty(), egui::Button::new("Review transfer")).clicked();
+                    crate::tracked_control(ui.add(egui::TextEdit::singleline(&mut self.destination).desired_width(f32::INFINITY)), "transfer:destination");
+                    prepare = crate::tracked_control(ui.add_enabled(!self.selected.is_empty() && !self.destination.trim().is_empty(), egui::Button::new("Review transfer")), "transfer:review").clicked();
                 }
                 if let Some(error) = &self.error { ui.label(error); }
-                cancel = ui.button("Cancel transfer").clicked();
             });
+            ui.separator();
+            if self.review.is_some() {
+                crate::tracked_control(ui.checkbox(&mut self.acknowledged, "I reviewed the scope, exclusions and privacy implications."), "transfer:acknowledge");
+                ui.horizontal_wrapped(|ui| {
+                    apply = crate::tracked_control(ui.add_enabled(self.acknowledged, egui::Button::new("Confirm protected copy")), "transfer:confirm").clicked();
+                    back = crate::tracked_control(ui.button("Change selection"), "transfer:back").clicked();
+                });
+            }
+            cancel = crate::tracked_control(ui.button("Cancel transfer"), "transfer:cancel").clicked();
         });
         if cancel {
             return Some("Transfer cancelled; no records copied.".into());
