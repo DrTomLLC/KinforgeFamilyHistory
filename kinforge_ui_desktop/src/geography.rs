@@ -720,7 +720,7 @@ impl Geography {
             if ui
                 .horizontal_wrapped(|ui| {
                     ui.label(format!(
-                        "Source assertion preview ? {description}; recorded location unchanged."
+                        "Source assertion preview: {description}; recorded location unchanged."
                     ));
                     crate::tracked_control(ui.button("Clear preview"), "geo:clear-preview")
                         .clicked()
