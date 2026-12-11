@@ -589,6 +589,7 @@ fn source_matches(source: &Source, query: &str) -> bool {
 }
 struct LibrarySwitch {
     target: PathBuf,
+    create_new: bool,
     require_backup: bool,
 }
 
@@ -975,6 +976,14 @@ impl KinforgeApp {
     }
 
     fn request_library_switch(&mut self, target: &std::path::Path) -> Result<(), String> {
+        self.request_library_change(target, false)
+    }
+
+    fn request_library_change(
+        &mut self,
+        target: &std::path::Path,
+        create_new: bool,
+    ) -> Result<(), String> {
         if self.has_open_editor()
             || self.backup_job.is_some()
             || self.closing_for_backup
@@ -988,12 +997,36 @@ impl KinforgeApp {
         if !app.database().is_file_backed() {
             return Err("Library switching requires a file-backed library.".into());
         }
-        let target = target
-            .canonicalize()
-            .map_err(|e| format!("Cannot locate library: {e}"))?;
-        if !target.is_file() {
-            return Err("Select an existing local library file.".into());
-        }
+        let target = if create_new {
+            let parent = target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."))
+                .canonicalize()
+                .map_err(|e| format!("Cannot locate destination folder: {e}"))?;
+            if !parent.is_dir() {
+                return Err("Choose an existing folder.".into());
+            }
+            let path = parent.join(target.file_name().ok_or("Enter a new .db filename.")?);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    return Err(
+                        "A file already exists at this destination. Choose a new filename.".into(),
+                    )
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            path
+        } else {
+            let path = target
+                .canonicalize()
+                .map_err(|e| format!("Cannot locate library: {e}"))?;
+            if !path.is_file() {
+                return Err("Select an existing local library file.".into());
+            }
+            path
+        };
         if target == app.config.database_path {
             return Err("This library is already open.".into());
         }
@@ -1008,6 +1041,7 @@ impl KinforgeApp {
         }
         self.library_switch = Some(LibrarySwitch {
             target,
+            create_new,
             require_backup: app.config.backup_on_close || self.backup_on_open_pending,
         });
         self.library_dialog = false;
@@ -1020,7 +1054,12 @@ impl KinforgeApp {
         let mut config = app.config.clone();
         let previous = config.database_path.clone();
         config.database_path = request.target;
-        let next = Application::open_existing_desktop(config).map_err(|e| e.to_string())?;
+        let next = if request.create_new {
+            Application::create_new_desktop(config)
+        } else {
+            Application::open_existing_desktop(config)
+        }
+        .map_err(|e| e.to_string())?;
         let people = next.list_people().map_err(|e| e.to_string())?;
         let sources = next.list_sources().map_err(|e| e.to_string())?;
         next.list_person_groups().map_err(|e| e.to_string())?;
@@ -1160,6 +1199,7 @@ impl KinforgeApp {
         }
         let mut open = true;
         let mut submit = false;
+        let mut create = false;
         let mut remember = self.remember_recent_libraries;
         let mut forget = false;
         let blocked = self.has_open_editor() || self.backup_job.is_some();
@@ -1167,7 +1207,7 @@ impl KinforgeApp {
             .id(egui::Id::new("library-switch"))
             .open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
                 ui.label("Open an existing current-schema Kinforge library. The current library stays open until the switch succeeds.");
-                ui.small("The current backup policy applies. This does not merge, migrate or create a database.");
+                ui.small("The current backup policy applies. To start a separate empty library, enter a new .db path and choose Create new library. Existing files are never overwritten.");
                 ui.label("Database file");
                 ui.text_edit_singleline(&mut self.library_target);
                 if !self.recent_libraries.is_empty() {
@@ -1187,7 +1227,11 @@ impl KinforgeApp {
                 if let Some(error) = &self.recent_history_error { ui.label(error); }
                 if let Some(error) = &self.library_error { ui.label(error); }
                 if blocked { ui.label("Finish editors and backup work before switching."); }
-                submit = tracked_control(ui.add_enabled(!blocked && !self.library_target.trim().is_empty(),egui::Button::new("Open selected library")), "library:confirm").clicked();
+                ui.horizontal_wrapped(|ui| {
+                    let ready = !blocked && !self.library_target.trim().is_empty();
+                    submit = tracked_control(ui.add_enabled(ready,egui::Button::new("Open selected library")), "library:confirm").clicked();
+                    create = tracked_control(ui.add_enabled(ready,egui::Button::new("Create new empty library")), "library:create").clicked();
+                });
             });
         self.library_dialog = open;
         if remember != self.remember_recent_libraries {
@@ -1196,9 +1240,14 @@ impl KinforgeApp {
         if forget {
             self.forget_recent_history();
         }
-        if submit {
+        if submit || create {
             let target = PathBuf::from(self.library_target.trim());
-            if let Err(error) = self.request_library_switch(&target) {
+            let result = if create {
+                self.request_library_change(&target, true)
+            } else {
+                self.request_library_switch(&target)
+            };
+            if let Err(error) = result {
                 self.library_error = Some(error);
             }
         }
@@ -5545,6 +5594,70 @@ mod background_backup_tests {
         assert_eq!(ui.people, vec![a.clone()]);
         assert!(ui.person_groups.bookmarked(&a.id));
         assert_eq!(ui.recent_libraries, vec![target_path]);
+    }
+
+    #[test]
+    fn new_library_creation_is_isolated_and_no_overwrite() {
+        let (fixture, mut ui) = fixture();
+        let old = ui.app.as_ref().unwrap();
+        let a = old
+            .add_person(Some("Original"), None, Sex::Unknown, None)
+            .unwrap();
+        let previous = old.config.database_path.clone();
+        let mut cfg = old.config.clone();
+        let new_path = fixture.0.join("New library.db");
+        let existing = fixture.0.join("existing.db");
+        std::fs::write(&existing, b"unrelated original").unwrap();
+        assert!(ui.request_library_change(&existing, true).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"unrelated original");
+        assert!(ui.request_library_change(&previous, true).is_err());
+        let sidecar_path = fixture.0.join("sidecar.db");
+        let sidecar = fixture.0.join("sidecar.db-wal");
+        std::fs::write(&sidecar, b"existing sidecar").unwrap();
+        cfg.database_path = sidecar_path.clone();
+        assert!(Application::create_new_desktop(cfg).is_err());
+        assert!(!sidecar_path.exists());
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"existing sidecar");
+        ui.refresh_people();
+        ui.request_library_change(&new_path, true).unwrap();
+        drive_switch(&mut ui);
+        assert!(ui.library_error.is_none());
+        assert_eq!(
+            ui.app.as_ref().unwrap().config.database_path,
+            new_path.canonicalize().unwrap()
+        );
+        assert!(ui.people.is_empty());
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_person_groups()
+            .unwrap()
+            .is_empty());
+        assert!(ui.app.as_ref().unwrap().config.backup_on_close);
+        ui.request_library_switch(&previous).unwrap();
+        drive_switch(&mut ui);
+        assert_eq!(ui.people, vec![a]);
+        assert!(new_path.exists());
+    }
+
+    #[test]
+    fn new_library_creation_refuses_failed_backup() {
+        let (fixture, mut ui) = fixture();
+        let old = ui.app.as_ref().unwrap();
+        let a = old
+            .add_person(Some("Original"), None, Sex::Unknown, None)
+            .unwrap();
+        let previous = old.config.database_path.clone();
+        let new_path = fixture.0.join("New library.db");
+        std::fs::write(fixture.0.join("secondary"), b"blocked").unwrap();
+        ui.refresh_people();
+        ui.request_library_change(&new_path, true).unwrap();
+        drive_switch(&mut ui);
+        assert!(ui.library_error.is_some());
+        assert!(!new_path.exists());
+        assert_eq!(ui.people, vec![a]);
+        assert_eq!(ui.app.as_ref().unwrap().config.database_path, previous);
     }
 
     #[test]

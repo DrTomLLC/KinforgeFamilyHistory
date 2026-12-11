@@ -922,3 +922,8 @@ The switch creates no database, performs no schema migration, and does not combi
 
 The library selector also provides an optional "Remember recent libraries on this device" preference. By default only session history is retained. Enabling saves up to 16 recent absolute library paths in a separate local desktop preference, not in family records or the startup configuration. The startup screen lists saved libraries for explicit opening only; a missing, older-schema or invalid saved path cannot create, replace or migrate a file. Clearing recent history removes the saved path list, and disabling persistence writes an empty disabled preference. Neither operation deletes a genealogy library. This preference is not intended for concurrent multiwindow editing.
 
+
+### Create a separate empty library
+
+In the active library selector, enter a new .db filename in an existing local folder and choose Create new empty library. This is separate from opening an existing library. The current library's required backup must pass before the new file is published. Kinforge initializes and verifies an empty schema in memory, then uses its existing atomic, no-overwrite snapshot publication path. An existing destination, SQLite sidecar, or recognized backup filename is rejected. The previous library remains unchanged and can be reopened using the selector. If opening a successfully published empty library later fails, the new file is retained for review rather than automatically deleted. A native folder chooser and dedicated startup creation wizard remain separate requirements.
+

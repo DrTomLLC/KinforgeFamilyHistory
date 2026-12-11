@@ -131,6 +131,58 @@ impl Application {
         })
     }
 
+    /// Explicitly create a new empty library using verified, no-overwrite
+    /// snapshot publication. Never initialize or replace an existing file.
+    pub fn create_new_desktop(mut config: Config) -> KinforgeResult<Self> {
+        config.validate()?;
+        let path = &config.database_path;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        if !parent.is_dir()
+            || path
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_none_or(|x| !x.eq_ignore_ascii_case("db"))
+        {
+            return Err(KinforgeError::Validation(
+                "Choose an existing local folder and a new .db filename".into(),
+            ));
+        }
+        config.database_path = parent.join(
+            path.file_name()
+                .ok_or_else(|| KinforgeError::Validation("Missing filename".into()))?,
+        );
+        #[cfg(windows)]
+        if matches!(parent.components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)))
+        {
+            return Err(KinforgeError::Validation(
+                "Live libraries must reside on local storage, not SMB".into(),
+            ));
+        }
+        if parent.components().any(|c| {
+            c.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("backups")
+        }) || config
+            .secondary_backup_dir
+            .as_ref()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| parent.starts_with(p))
+            || kinforge_storage::backup::is_snapshot_name(&config.database_path)
+        {
+            return Err(KinforgeError::Validation(
+                "Choose a separate library location outside backup storage".into(),
+            ));
+        }
+        let empty = Database::open_in_memory()?;
+        empty.snapshot(&config.database_path)?;
+        Self::open_existing_desktop(config)
+    }
+
     fn open_with_backup_policy(mut config: Config, defer_ordinary: bool) -> KinforgeResult<Self> {
         config.validate()?;
         // Ensure the database parent directory exists.
