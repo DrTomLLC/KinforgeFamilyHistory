@@ -908,6 +908,20 @@ impl Database {
         .collect()
     }
 
+    /// Exact recorded locality only, never events inferred from a parent place.
+    pub fn list_events_for_place(&self, place_id: &PlaceId) -> KinforgeResult<Vec<Event>> {
+        fetch_event_rows(
+            &self.conn,
+            "SELECT id, person_id, event_type, date_kind, date_value, date_value2, place_id, notes, partner_id, additional_parent_id, description, custom_type
+             FROM events WHERE place_id = ?1 ORDER BY rowid",
+            Some(&place_id.as_str()),
+        )
+        .map_err(|e| KinforgeError::Storage(e.to_string()))?
+        .into_iter()
+        .map(assemble_event)
+        .collect()
+    }
+
     pub fn list_all_events(&self) -> KinforgeResult<Vec<Event>> {
         fetch_event_rows(
             &self.conn,

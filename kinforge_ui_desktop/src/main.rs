@@ -21,6 +21,7 @@ mod pdf_preview;
 mod people_directory;
 mod person_groups;
 mod person_merge;
+mod place_usage;
 mod print_report;
 mod problem_workspace;
 mod profile;
@@ -658,6 +659,7 @@ struct KinforgeApp {
     rel_reverse: bool,
     place_edit: Option<PlaceEdit>,
     place_filter: String,
+    place_usage: Option<place_usage::Usage>,
     rel_notes: String,
     status_msg: String,
 
@@ -774,6 +776,7 @@ impl KinforgeApp {
             rel_reverse: false,
             place_edit: None,
             place_filter: String::new(),
+            place_usage: None,
             rel_notes: String::new(),
             status_msg: String::new(),
             sources: Vec::new(),
@@ -3878,7 +3881,106 @@ impl KinforgeApp {
         });
     }
 
+    fn inspect_place(&mut self, id: &PlaceId) {
+        let Some(app) = &self.app else { return };
+        match place_usage::Usage::capture(app, id) {
+            Ok(usage) => self.place_usage = Some(usage),
+            Err(error) => self.status_msg = error.to_string(),
+        }
+    }
+
+    fn tab_place_usage(&mut self, root: &mut egui::Ui) {
+        let mut next = None;
+        let mut event = None;
+        let mut back = false;
+        let editing = self.has_open_editor();
+        let Some(usage) = self.place_usage.as_ref() else {
+            return;
+        };
+        let Some(app) = self.app.as_ref() else { return };
+        let current = usage.current(app);
+        egui::CentralPanel::default().show_inside(root, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                back = tracked_control(ui.button("All places"), "place-usage:back").clicked();
+                ui.heading(&usage.place.name);
+                if tracked_control(ui.button("Refresh"), "place-usage:refresh").clicked() {
+                    next = Some(usage.place.id.clone());
+                }
+            });
+            ui.label(format!("Exact place ID: {}", usage.place.id));
+            if !current {
+                ui.label("This inspection is stale. Refresh before opening an event.");
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Recorded hierarchy");
+                if let Some(parent) = &usage.parent {
+                    if tracked_control(ui.add_enabled(current, egui::Button::new(format!("Parent: {}", parent.name))), "place-usage:parent").clicked() {
+                        next = Some(parent.id.clone());
+                    }
+                } else if usage.place.parent_id.is_none() {
+                    ui.label("No parent locality recorded.");
+                } else {
+                    ui.label("Recorded parent locality is missing.");
+                }
+                ui.label(format!("{} immediate child localities", usage.children.len()));
+                for child in &usage.children {
+                    ui.push_id(child.id.as_str(), |ui| {
+                        if tracked_control(ui.add_enabled(current, egui::Button::new(&child.name)), &format!("place-usage:child:{}", child.id)).on_hover_text(child.id.as_str()).clicked() {
+                            next = Some(child.id.clone());
+                        }
+                    });
+                }
+                ui.separator();
+                ui.heading(format!("Recorded events ({})", usage.events.len()));
+                ui.small("Only events explicitly assigned to this locality. Child localities are not included.");
+                if usage.events.is_empty() {
+                    ui.label("No events recorded at this exact locality.");
+                }
+                for record in &usage.events {
+                    ui.push_id(record.id.as_str(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{} | {} | {}", record.event_type, record.date.as_ref().map(ToString::to_string).unwrap_or_else(|| "Undated".into()), self.person_label(&record.person_id)));
+                            if let Some(partner) = &record.partner_id {
+                                ui.label(format!("Partner: {}", self.person_label(partner)));
+                            }
+                            if let Some(parent) = &record.additional_parent_id {
+                                ui.label(format!("Additional parent: {}", self.person_label(parent)));
+                            }
+                            if tracked_control(ui.add_enabled(current && !editing, egui::Button::new("Open event")), &format!("place-usage:event:{}", record.id)).clicked() {
+                                event = Some(record.id.clone());
+                            }
+                        });
+                    });
+                }
+            });
+        });
+        if back {
+            self.place_usage = None;
+        } else if let Some(id) = next {
+            self.inspect_place(&id);
+        } else if let Some(id) = event {
+            // Resolve again against storage: never open an editor for a moved or
+            // removed event based on a retained list row.
+            match app.database().get_event(&id) {
+                Ok(record)
+                    if usage.current(app) && record.place_id.as_ref() == Some(&usage.place.id) =>
+                {
+                    self.navigate_fulltext(fulltext_workspace::Action::Event(record));
+                }
+                _ => {
+                    self.status_msg =
+                        "Place usage changed. Refresh before opening the event.".into()
+                }
+            }
+        }
+    }
+
     fn tab_places(&mut self, root: &mut egui::Ui) {
+        if self.place_usage.is_some() {
+            self.tab_place_usage(root);
+            return;
+        }
+        let mut inspect = None;
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Historical places");
             ui.horizontal(|ui| {
@@ -3911,11 +4013,22 @@ impl KinforgeApp {
                             if ui.button("Edit").clicked() && self.place_edit.is_none() {
                                 self.place_edit = Some(PlaceEdit::new(Some(place.clone())));
                             }
+                            if tracked_control(
+                                ui.small_button("Inspect"),
+                                &format!("place:inspect:{}", place.id),
+                            )
+                            .clicked()
+                            {
+                                inspect = Some(place.id.clone());
+                            }
                         });
                     });
                 }
             });
         });
+        if let Some(id) = inspect {
+            self.inspect_place(&id);
+        }
     }
 
     fn place_window(&mut self, ctx: &egui::Context) {
@@ -7526,6 +7639,95 @@ mod full_window_acceptance {
         assert!(ui.person_groups.bookmarked(&a.id));
         assert!(ui.person_groups.bookmarked(&c.id));
         assert!(!ui.person_groups.bookmarked(&b.id));
+    }
+
+    #[test]
+    fn place_inspection_navigates_hierarchy_and_opens_exact_event() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let region = Place::new("Synthetic region");
+        let mut town = Place::new("Synthetic town");
+        town.parent_id = Some(region.id.clone());
+        let duplicate = Place::new("Synthetic town");
+        for place in [&region, &town, &duplicate] {
+            db.insert_place(place).unwrap();
+        }
+        let person = app
+            .add_person(Some("Synthetic"), Some("Researcher"), Sex::Unknown, None)
+            .unwrap();
+        let mut event = Event::new(EventType::Birth, person.id.clone());
+        event.place_id = Some(town.id.clone());
+        db.insert_event(&event).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.current_tab = Tab::Places;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", region.id));
+        assert_eq!(ui.place_usage.as_ref().unwrap().place.id, region.id);
+        assert!(ui.place_usage.as_ref().unwrap().events.is_empty());
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("place-usage:child:{}", town.id),
+        );
+        assert_eq!(ui.place_usage.as_ref().unwrap().events, vec![event.clone()]);
+        click(&ctx, &mut ui, size, "place-usage:parent");
+        assert_eq!(ui.place_usage.as_ref().unwrap().place.id, region.id);
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("place-usage:child:{}", town.id),
+        );
+        event.notes = Some("New source evidence".into());
+        ui.app
+            .as_ref()
+            .unwrap()
+            .database()
+            .update_event(&event)
+            .unwrap();
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("place-usage:event:{}", event.id),
+        );
+        assert!(ui.edit_event.is_none());
+        click(&ctx, &mut ui, size, "place-usage:refresh");
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("place-usage:event:{}", event.id),
+        );
+        assert_eq!(ui.current_tab, Tab::People);
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&person.id));
+        assert_eq!(ui.edit_event.as_ref().unwrap().original, event);
+        ui.edit_event.as_mut().unwrap().draft.notes = Some("Reviewed source evidence".into());
+        click(&ctx, &mut ui, size, "Save changes");
+        assert!(ui.edit_event.is_none(), "{}", ui.status_msg);
+        let saved = ui
+            .app
+            .as_ref()
+            .unwrap()
+            .database()
+            .get_event(&event.id)
+            .unwrap();
+        assert_eq!(saved.notes.as_deref(), Some("Reviewed source evidence"));
+        assert_eq!(saved.place_id.as_ref(), Some(&town.id));
+        ui.current_tab = Tab::Places;
+        click(&ctx, &mut ui, size, "place-usage:back");
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("place:inspect:{}", duplicate.id),
+        );
+        assert!(ui.place_usage.as_ref().unwrap().events.is_empty());
     }
 
     #[test]
