@@ -19,6 +19,15 @@ pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
 }
 
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    run_migrations_guarded(conn, |_| Ok(()))
+}
+
+/// Run the recovery barrier after acquiring the writer reservation and
+/// checking the actual schema version, before any schema changes.
+pub(crate) fn run_migrations_guarded(
+    conn: &Connection,
+    guard: impl FnOnce(i64) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
     if schema_version(conn)? > CURRENT_SCHEMA_VERSION {
         return Err(rusqlite::Error::InvalidQuery);
     }
@@ -28,16 +37,18 @@ pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
     )?;
 
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let version = schema_version(&tx)?;
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    if version < CURRENT_SCHEMA_VERSION {
+        guard(version)?;
+    }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER NOT NULL
         );",
     )?;
-
-    let version = schema_version(&tx)?;
-    if version > CURRENT_SCHEMA_VERSION {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
 
     if version < 1 {
         tx.execute_batch(MIGRATION_1)?;

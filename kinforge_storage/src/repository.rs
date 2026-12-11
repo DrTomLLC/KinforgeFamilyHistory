@@ -51,6 +51,28 @@ impl Database {
         Ok(Self { conn })
     }
 
+    /// Keep a mandatory recovery barrier inside the migration writer reservation.
+    /// The callback must not attempt to write to the live database.
+    pub fn open_with_migration_guard<P: AsRef<Path>>(
+        path: P,
+        guard: impl FnOnce(i64) -> KinforgeResult<()>,
+    ) -> KinforgeResult<Self> {
+        let conn = crate::open_file_connection(path.as_ref(), rusqlite::OpenFlags::default())
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let mut guard_error = None;
+        let result = crate::migrations::run_migrations_guarded(&conn, |version| {
+            guard(version).map_err(|e| {
+                guard_error = Some(e);
+                rusqlite::Error::InvalidQuery
+            })
+        });
+        if let Some(error) = guard_error {
+            return Err(error);
+        }
+        result.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(Self { conn })
+    }
+
     /// Switch to an already initialized library without creating or migrating
     /// a file. Older libraries require the explicit protected startup workflow.
     pub fn open_existing_current<P: AsRef<Path>>(path: P) -> KinforgeResult<Self> {
@@ -3396,6 +3418,65 @@ mod tests {
                 .unwrap(),
             vec![group]
         );
+    }
+
+    #[test]
+    fn migration_guard_holds_writer_reservation_and_rejects_without_schema_change() {
+        let dir = std::env::temp_dir().join(format!("kf-migration-guard-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("family.db");
+        let db = Database::open(&path).unwrap();
+        db.conn.execute_batch("DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version=20;").unwrap();
+        let competitor =
+            crate::open_file_connection(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .unwrap();
+        competitor.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let result = Database::open_with_migration_guard(&path, |version| {
+            assert_eq!(version, 19);
+            assert_eq!(crate::migrations::schema_version(&competitor).unwrap(), 19);
+            let error = competitor.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            Err(KinforgeError::Validation(
+                "Synthetic recovery refusal".into(),
+            ))
+        });
+        assert!(
+            matches!(result, Err(KinforgeError::Validation(s)) if s=="Synthetic recovery refusal")
+        );
+        assert_eq!(crate::migrations::schema_version(&competitor).unwrap(), 19);
+        competitor
+            .execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+            .unwrap();
+        let migrated = Database::open_with_migration_guard(&path, |version| {
+            assert_eq!(version, 19);
+            assert_eq!(
+                competitor
+                    .execute_batch("BEGIN IMMEDIATE")
+                    .unwrap_err()
+                    .sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            crate::migrations::schema_version(&migrated.conn).unwrap(),
+            20
+        );
+        Database::open_with_migration_guard(&path, |_| {
+            panic!("Current schema must not repeat recovery")
+        })
+        .unwrap();
     }
 
     #[test]

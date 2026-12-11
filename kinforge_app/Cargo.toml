@@ -17,5 +17,6 @@ thiserror = { workspace = true }
 same-file = "=1.0.6"
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 kinforge_query = { workspace = true }
 kinforge_reports = { workspace = true }

@@ -1564,6 +1564,7 @@ dependencies = [
  "kinforge_query",
  "kinforge_reports",
  "kinforge_storage",
+ "rusqlite",
  "same-file",
  "serde",
  "serde_json",
