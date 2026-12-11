@@ -5,6 +5,9 @@ use std::io::{BufReader, Read, Write};
 
 use crate::ImportStats;
 
+mod selection;
+pub use selection::{SelectedArchive, SelectionReport};
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KinforgeExport {
@@ -48,6 +51,13 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
 
 // Caller must hold a consistent database transaction.
 fn collect_archive(db: &Database) -> KinforgeResult<KinforgeExport> {
+    let mut archive = collect_archive_metadata(db)?;
+    archive.originals = Some(db.list_portable_originals()?);
+    Ok(archive)
+}
+
+// Shared snapshot metadata; original bytes are loaded only after scope selection.
+fn collect_archive_metadata(db: &Database) -> KinforgeResult<KinforgeExport> {
     let media = db.list_media()?;
     let mut media_links = Vec::new();
     for item in &media {
@@ -70,7 +80,7 @@ fn collect_archive(db: &Database) -> KinforgeResult<KinforgeExport> {
         media: Some(media),
         media_links: Some(media_links),
         tasks: Some(db.list_tasks()?),
-        originals: Some(db.list_portable_originals()?),
+        originals: Some(Vec::new()),
         claims: Some(claims),
         research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0").then_some(research_cases),
         jurisdictions: matches!(version, "1.8.0" | "1.9.0").then_some(jurisdictions),
