@@ -8205,6 +8205,51 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn map_assertion_preview_closes_panel_and_clears_without_mutating_locality() {
+        let app = Application::open_in_memory().unwrap();
+        let place = app
+            .add_place("Synthetic locality", Some(47.), Some(6.), None)
+            .unwrap();
+        let record = LocalityAssertion {
+            id: LocalityAssertionId::new(),
+            place_id: place.id.clone(),
+            value: LocalityValue::Coordinates {
+                latitude: 48.,
+                longitude: 7.,
+                uncertainty_metres: Some(100.),
+            },
+            from: None,
+            to: None,
+            provenance: "Synthetic map".into(),
+            notes: None,
+        };
+        app.add_locality_assertion(&place, &record).unwrap();
+        let token = app.database().change_token().unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.current_tab = Tab::Geography;
+        ui.geography.focus_location(&place);
+        ui.geography.open_map();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "geo:locations");
+        click(&ctx, &mut ui, size, "geo:assertions");
+        click(&ctx, &mut ui, size, &format!("geo:preview:{}", record.id));
+        assert_eq!(ui.geography.previewed_assertion(), Some(&record));
+        assert_eq!(ui.geography.panel_visibility(), (false, false));
+        click(&ctx, &mut ui, size, "geo:clear-preview");
+        assert!(ui.geography.previewed_assertion().is_none());
+        let db = ui.app.as_ref().unwrap().database();
+        assert_eq!(db.get_place(&place.id).unwrap(), place);
+        assert_eq!(
+            db.list_locality_assertions_for_place(&place.id).unwrap(),
+            vec![record]
+        );
+        assert_eq!(db.change_token().unwrap(), token);
+    }
+
+    #[test]
     fn locality_assertion_editor_cancel_save_and_alias_navigation() {
         let app = Application::open_in_memory().unwrap();
         let place = app

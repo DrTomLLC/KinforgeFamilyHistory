@@ -18,6 +18,29 @@ fn map_zoom_at(center: [f64; 2], old: f32, new: f32, area: egui::Rect, p: egui::
     ]
 }
 
+/// Reserve preview text before ordinary place labels; keep it clear of recorded markers.
+fn preview_label_rect(
+    area: egui::Rect,
+    at: egui::Pos2,
+    size: egui::Vec2,
+    recorded: &[egui::Pos2],
+) -> Option<egui::Rect> {
+    [
+        at + egui::vec2(14., -size.y / 2.),
+        at + egui::vec2(-size.x / 2., -size.y - 14.),
+        at + egui::vec2(-size.x / 2., 14.),
+        at + egui::vec2(-size.x - 14., -size.y / 2.),
+    ]
+    .into_iter()
+    .map(|pos| egui::Rect::from_min_size(pos, size))
+    .find(|rect| {
+        area.contains_rect(*rect)
+            && recorded.iter().all(|point| {
+                !rect.intersects(egui::Rect::from_center_size(*point, egui::vec2(16., 16.)))
+            })
+    })
+}
+
 pub(crate) struct Geography {
     selected: Option<PlaceId>,
     assertion_preview: Option<LocalityAssertion>,
@@ -326,6 +349,11 @@ impl Geography {
     pub(crate) fn panel_visibility(&self) -> (bool, bool) {
         (self.controls_open, self.locations_open)
     }
+    #[cfg(test)]
+    pub(crate) fn previewed_assertion(&self) -> Option<&LocalityAssertion> {
+        self.assertion_preview.as_ref()
+    }
+
     #[cfg(feature = "native-qa")]
     #[allow(dead_code)] // shared by the standalone globe example
     pub(crate) fn qa_panels(&mut self, controls: bool, locations: bool) {
@@ -354,24 +382,29 @@ impl Geography {
         self.globe.focus(lat, lon);
         self.globe.magnify(zoom);
     }
-    #[cfg(feature = "native-qa")]
-    #[allow(dead_code)] // shared by the standalone geographic example
-    pub(crate) fn qa_assertion_preview(&mut self, place: &Place, assertion: LocalityAssertion) {
-        assert_eq!(place.id, assertion.place_id);
+    fn preview_coordinate_assertion(&mut self, assertion: LocalityAssertion) {
         let LocalityValue::Coordinates {
             latitude,
             longitude,
             ..
         } = assertion.value
         else {
-            panic!("QA coordinate assertion required");
+            return;
         };
-        self.focus_location(place);
         self.assertion_preview = Some(assertion);
         self.globe_view = false;
         self.center = [longitude, latitude];
         self.zoom = 8.0;
-        self.locations_open = true;
+        // The map is the result of this action, not the floating evidence window.
+        self.locations_open = false;
+    }
+
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)] // shared by the standalone geographic example
+    pub(crate) fn qa_assertion_preview(&mut self, place: &Place, assertion: LocalityAssertion) {
+        assert_eq!(place.id, assertion.place_id);
+        self.focus_location(place);
+        self.preview_coordinate_assertion(assertion);
     }
     pub(crate) fn open_map(&mut self) {
         self.globe_view = false;
@@ -682,8 +715,24 @@ impl Geography {
             plotted.len(),
             visible.len() - plotted.len()
         ));
+        if let Some(record) = &self.assertion_preview {
+            let description = record.description();
+            if ui
+                .horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Source assertion preview ? {description}; recorded location unchanged."
+                    ));
+                    crate::tracked_control(ui.button("Clear preview"), "geo:clear-preview")
+                        .clicked()
+                })
+                .inner
+            {
+                self.assertion_preview = None;
+            }
+        }
         let mut action = None;
         let previous_selection = self.selected.clone();
+        let mut location_bounds = ui.available_rect_before_wrap();
         if self.globe_view {
             let coordinate_index: HashMap<_, _> = plotted
                 .iter()
@@ -776,6 +825,7 @@ impl Geography {
                 }
                 ui.small("Drag to pan | wheel to zoom at pointer");
             });
+            location_bounds = ui.available_rect_before_wrap();
             let width = ui.available_width().max(240.0);
             let (rect, drag) = ui.allocate_exact_size(
                 egui::vec2(
@@ -951,30 +1001,38 @@ impl Geography {
                     }
                 }
             }
-            if let Some(record) = &self.assertion_preview {
-                if self.selected.as_ref() == Some(&record.place_id) {
-                    if let LocalityValue::Coordinates {
-                        latitude,
-                        longitude,
-                        ..
-                    } = record.value
-                    {
-                        let at = project(latitude, longitude);
-                        if area.contains(at) {
-                            let color = egui::Color32::from_rgb(255, 196, 100);
-                            painter.circle_stroke(at, 10.0, egui::Stroke::new(2.0_f32, color));
-                            painter.text(
-                                at + egui::vec2(14.0, 0.0),
-                                egui::Align2::LEFT_CENTER,
-                                "Source assertion (preview)",
-                                egui::FontId::proportional(12.0),
-                                color,
-                            );
-                        }
-                    }
-                }
-            }
             let mut label_rects: Vec<egui::Rect> = Vec::new();
+            let preview = self.assertion_preview.as_ref().and_then(|record| {
+                if self.selected.as_ref() != Some(&record.place_id) {
+                    return None;
+                }
+                let LocalityValue::Coordinates {
+                    latitude,
+                    longitude,
+                    ..
+                } = record.value
+                else {
+                    return None;
+                };
+                let at = project(latitude, longitude);
+                if !area.contains(at) {
+                    return None;
+                }
+                let color = egui::Color32::from_rgb(255, 196, 100);
+                let galley = painter.layout_no_wrap(
+                    "Source assertion (preview)".into(),
+                    egui::FontId::proportional(12.0),
+                    color,
+                );
+                let recorded: Vec<_> = positions.values().copied().collect();
+                let label =
+                    preview_label_rect(area, at, galley.size() + egui::vec2(8., 4.), &recorded);
+                label_rects.push(egui::Rect::from_center_size(at, egui::vec2(24., 24.)));
+                if let Some(rect) = label {
+                    label_rects.push(rect);
+                }
+                Some((at, color, galley, label))
+            });
             for (place, _, _) in &plotted {
                 let at = positions[&place.id];
                 if !area.contains(at) {
@@ -1017,6 +1075,13 @@ impl Geography {
                     counts.get(&place.id).copied().unwrap_or(0)
                 ));
             }
+            if let Some((at, color, galley, label)) = preview {
+                painter.circle_stroke(at, 10.0, egui::Stroke::new(2.0_f32, color));
+                if let Some(label) = label {
+                    painter.rect_filled(label, 3.0, egui::Color32::from_rgb(25, 32, 42));
+                    painter.galley(label.min + egui::vec2(4., 2.), galley, color);
+                }
+            }
         }
         if self.selected != previous_selection && self.selected.is_some() {
             self.locations_open = true;
@@ -1025,9 +1090,11 @@ impl Geography {
             let mut open = self.locations_open;
             egui::Window::new("Locations & evidence")
                 .id(egui::Id::new("geo_location_details"))
+                .default_pos(location_bounds.min + egui::vec2(12., 12.))
+                .constrain_to(location_bounds)
                 .open(&mut open)
-                .default_width(440.)
-                .max_height(420.)
+                .default_width((location_bounds.width() - 24.).clamp(220., 440.))
+                .max_height((location_bounds.height() - 52.).clamp(100., 420.))
                 .vscroll(true)
                 .show(ui.ctx(), |ui| {
                     if let Some(place) = self
@@ -1078,7 +1145,7 @@ impl Geography {
                             });
                             if self.selected.as_ref() == Some(&place.id) {
                                 self.jurisdictions.show(ui, place, self.historical_year);
-                                ui.collapsing("Sourced locality assertions", |ui| {
+                                let section = ui.collapsing("Sourced locality assertions", |ui| {
                                     match app.database().list_locality_assertions_for_place(&place.id) {
                                         Ok(records) => for record in records {
                                             ui.group(|ui| {
@@ -1086,13 +1153,9 @@ impl Geography {
                                                 ui.label(record.recorded_period());
                                                 ui.label(format!("Source: {}",record.provenance));
                                                 if let Some(notes)=&record.notes {ui.label(notes);}
-                                                if let LocalityValue::Coordinates {latitude,longitude,..}=record.value {
-                                                    if ui.button("Preview assertion on map (no record changes)").clicked() {
-                                                        self.assertion_preview=Some(record.clone());
-                                                        self.globe_view=false;
-                                                        self.center=[longitude,latitude];
-                                                        self.zoom=8.0;
-                                                    }
+                                                if matches!(record.value, LocalityValue::Coordinates { .. })
+                                                    && crate::tracked_control(ui.button("Preview assertion on map (no record changes)"), &format!("geo:preview:{}", record.id)).clicked() {
+                                                        self.preview_coordinate_assertion(record.clone());
                                                 }
                                             });
                                         },
@@ -1102,6 +1165,7 @@ impl Geography {
                                         self.assertion_preview=None;
                                     }
                                 });
+                                crate::tracked_control(section.header_response, "geo:assertions");
                                 let saved = match app
                                     .database()
                                     .list_jurisdictions_for_place(&place.id)
@@ -1154,7 +1218,7 @@ impl Geography {
                         }
                     });
                 });
-            self.locations_open = open;
+            self.locations_open = open && self.locations_open;
         }
         action
     }
@@ -1162,6 +1226,22 @@ impl Geography {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn assertion_label_avoids_recorded_markers_and_canvas_edges() {
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 200.));
+        let at = egui::pos2(150., 100.);
+        let size = egui::vec2(120., 20.);
+        let marker = egui::pos2(180., 100.);
+        let label = super::preview_label_rect(area, at, size, &[marker]).unwrap();
+        assert!(area.contains_rect(label));
+        assert!(!label.intersects(egui::Rect::from_center_size(marker, egui::vec2(16., 16.))));
+        assert!(label.max.y < at.y);
+        let edge = super::preview_label_rect(area, egui::pos2(295., 100.), size, &[]).unwrap();
+        assert!(area.contains_rect(edge));
+        let too_small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(50., 50.));
+        assert!(super::preview_label_rect(too_small, egui::pos2(25., 25.), size, &[]).is_none());
+    }
+
     #[test]
     fn historical_overlay_requires_provenance_dates_and_valid_coordinates() {
         let lines=super::parse_historical("Example boundary\t1800\t1820\tSynthetic test source\t10,20 11,21\nLater boundary\t1821\t1840\tSynthetic test source\t12,22 13,23").unwrap();

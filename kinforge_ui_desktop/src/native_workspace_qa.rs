@@ -63,6 +63,7 @@ const RELATIONSHIP_VIEWS: &[(&str, Tab)] = &[
 const LOCALITY_VIEWS: &[(&str, Tab)] = &[
     ("locality-search", Tab::Places),
     ("locality-inspector", Tab::Places),
+    ("locality-evidence", Tab::Geography),
     ("locality-map", Tab::Geography),
 ];
 struct Capture {
@@ -217,7 +218,7 @@ impl Capture {
         }
         if matches!(
             name,
-            "locality-search" | "locality-inspector" | "locality-map"
+            "locality-search" | "locality-inspector" | "locality-evidence" | "locality-map"
         ) {
             let (place, alias, date, coordinate) = {
                 let app = self.app.app.as_ref().expect("Isolated QA library");
@@ -249,6 +250,11 @@ impl Capture {
             if name == "locality-inspector" {
                 self.app.inspect_place(&place.id);
                 assert!(self.app.place_usage.is_some());
+            }
+            if name == "locality-evidence" {
+                self.app.geography.focus_location(&place);
+                self.app.geography.open_map();
+                self.app.geography.qa_panels(false, true);
             }
             if name == "locality-map" {
                 self.app.geography.qa_assertion_preview(&place, coordinate);
