@@ -77,6 +77,14 @@ pub struct SyncResult {
     pub snapshot_path: Option<PathBuf>,
 }
 
+/// Advisory exact-identity reconciliation of a particular snapshot generation.
+#[derive(Debug)]
+pub struct SyncPreview {
+    pub snapshot_path: PathBuf,
+    pub records_to_add: usize,
+    pub identical_records: usize,
+}
+
 /// Local-vs-remote comparison returned by `sync_status`.
 #[derive(Debug)]
 pub struct SyncStatus {
@@ -237,6 +245,20 @@ impl FileSyncBackend {
             return Err(error("Snapshot manifest counts do not match its archive"));
         }
         Ok(Some((path, bundle)))
+    }
+
+    /// Check the selected generation without inserting records.
+    /// Conflicts fail closed; insertion constraints are checked on pull.
+    pub fn preview_pull(&self, db: &Database) -> KinforgeResult<SyncPreview> {
+        let (snapshot_path, bundle) = self
+            .read_bundle()?
+            .ok_or_else(|| error("No snapshot generation found"))?;
+        let stats = bundle.archive.preview_additive(db)?;
+        Ok(SyncPreview {
+            snapshot_path,
+            records_to_add: stats.inserted,
+            identical_records: stats.identical,
+        })
     }
 
     pub fn read_manifest(&self) -> KinforgeResult<Option<SyncManifest>> {
@@ -580,6 +602,87 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
         assert!(backend.pull(dst.database()).is_err());
         assert!(dst.list_people().unwrap().is_empty());
+    }
+
+    #[test]
+    fn preview_reports_exact_additions_without_writes_and_detects_later_conflict() {
+        let source = app();
+        let first = source
+            .add_person(Some("Same"), None, Sex::Unknown, None)
+            .unwrap();
+        let second = source
+            .add_person(Some("Same"), None, Sex::Unknown, None)
+            .unwrap();
+        let destination = app();
+        destination.database().insert_person(&first).unwrap();
+        let dir = temp_sync_dir();
+        let backend = FileSyncBackend::new(dir.to_path_buf());
+        let path = backend
+            .push(source.database())
+            .unwrap()
+            .snapshot_path
+            .unwrap();
+        let exact = FileSyncBackend::new(path.clone());
+        let preview = exact.preview_pull(destination.database()).unwrap();
+        assert_eq!(preview.snapshot_path, path);
+        assert_eq!(preview.records_to_add, 1);
+        assert_eq!(preview.identical_records, 1);
+        assert_eq!(destination.list_people().unwrap(), vec![first.clone()]);
+        let mut changed = first.clone();
+        changed.notes = Some("Independent research".into());
+        destination.database().update_person(&changed).unwrap();
+        assert!(exact.preview_pull(destination.database()).is_err());
+        assert!(exact.pull(destination.database()).is_err());
+        assert_eq!(destination.list_people().unwrap(), vec![changed]);
+        destination.database().update_person(&first).unwrap();
+        assert_eq!(
+            exact.pull(destination.database()).unwrap().records_pulled,
+            1
+        );
+        assert_eq!(destination.get_person(&second.id).unwrap(), second);
+        let repeat = exact.preview_pull(destination.database()).unwrap();
+        assert_eq!(repeat.records_to_add, 0);
+        assert_eq!(repeat.identical_records, 2);
+    }
+
+    #[test]
+    fn legacy_snapshot_versions_remain_readable_by_typed_archive() {
+        let source = app();
+        let person = source
+            .add_person(Some("Legacy"), None, Sex::Unknown, None)
+            .unwrap();
+        let dir = temp_sync_dir();
+        let backend = FileSyncBackend::new(dir.to_path_buf());
+        let path = backend
+            .push(source.database())
+            .unwrap()
+            .snapshot_path
+            .unwrap();
+        let mut bundle: serde_json::Value =
+            serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+        for version in ["2.0.0", "2.1.0"] {
+            bundle["manifest"]["export_version"] = version.into();
+            let counts = bundle["manifest"]["counts"].as_object_mut().unwrap();
+            counts.remove("person_groups");
+            counts.remove("person_group_members");
+            if version == "2.0.0" {
+                counts.remove("jurisdictions");
+            }
+            fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
+            let destination = app();
+            assert_eq!(
+                backend
+                    .preview_pull(destination.database())
+                    .unwrap()
+                    .records_to_add,
+                1
+            );
+            assert_eq!(
+                backend.pull(destination.database()).unwrap().records_pulled,
+                1
+            );
+            assert_eq!(destination.get_person(&person.id).unwrap(), person);
+        }
     }
 
     #[test]

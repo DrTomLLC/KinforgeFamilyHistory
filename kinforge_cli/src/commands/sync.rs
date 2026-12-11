@@ -25,6 +25,13 @@ pub enum SyncCommands {
         dir: PathBuf,
     },
 
+    /// Preview exact-ID additions and conflicts without importing records
+    Preview {
+        /// Snapshot directory or exact generation file
+        #[arg(value_name = "DIR_OR_FILE")]
+        dir: PathBuf,
+    },
+
     /// Compare local database counts against the remote sync manifest
     Status {
         /// Path to the shared snapshot directory (pull/status also accept an exact generation file)
@@ -98,6 +105,16 @@ pub fn handle(cmd: SyncCommands, app: &Application) -> Result<()> {
                     .bright_black()
             );
             println!();
+        }
+
+        SyncCommands::Preview { dir } => {
+            let preview = FileSyncBackend::new(&dir).preview_pull(app.database())?;
+            println!("Snapshot: {}", preview.snapshot_path.display());
+            println!("Records to add: {}", preview.records_to_add);
+            println!("Identical records to skip: {}", preview.identical_records);
+            println!("No conflicting record identifiers found. No records imported.");
+            println!("Advisory only: pull rechecks conflicts and validates insertion constraints.");
+            println!("Select the exact snapshot path above for the subsequent pull.");
         }
 
         SyncCommands::Status { dir } => {

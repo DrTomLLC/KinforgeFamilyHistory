@@ -105,6 +105,13 @@ impl PortableArchive {
     pub fn merge_additive(self, db: &Database) -> KinforgeResult<AdditiveMergeStats> {
         merge_archive_additive(db, self.0)
     }
+
+    /// Compare record identities and contents without inserting anything.
+    /// Foreign-key and other insertion constraints are still checked at commit.
+    /// This preview is advisory: a later transfer must reconcile again.
+    pub fn preview_additive(self, db: &Database) -> KinforgeResult<AdditiveMergeStats> {
+        db.atomic(|| reconcile_archive(db, self.0).map(|(_, stats)| stats))
+    }
 }
 
 pub fn import_json<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<ImportStats> {
@@ -468,60 +475,69 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
 
 fn merge_archive_additive(
     db: &Database,
-    mut remote: KinforgeExport,
+    remote: KinforgeExport,
 ) -> KinforgeResult<AdditiveMergeStats> {
     db.atomic(|| {
-        let local = collect_archive(db)?;
-        let mut stats = AdditiveMergeStats::default();
-        macro_rules! filter {
-            ($field:ident) => {
+        let (additions, stats) = reconcile_archive(db, remote)?;
+        insert_archive(db, additions)?;
+        Ok(stats)
+    })
+}
+
+// Caller holds a consistent database transaction. Never inserts records.
+fn reconcile_archive(
+    db: &Database,
+    mut remote: KinforgeExport,
+) -> KinforgeResult<(KinforgeExport, AdditiveMergeStats)> {
+    let local = collect_archive(db)?;
+    let mut stats = AdditiveMergeStats::default();
+    macro_rules! filter {
+        ($field:ident) => {
+            filter_new(
+                &mut remote.$field,
+                &local.$field,
+                stringify!($field),
+                |r| r.id.to_string(),
+                &mut stats,
+            )?
+        };
+    }
+    filter!(people);
+    filter!(places);
+    filter!(sources);
+    filter!(events);
+    filter!(relationships);
+    filter!(citations);
+    macro_rules! optional_filter {
+        ($field:ident) => {
+            if let Some(records) = &mut remote.$field {
                 filter_new(
-                    &mut remote.$field,
-                    &local.$field,
+                    records,
+                    local.$field.as_deref().unwrap_or_default(),
                     stringify!($field),
                     |r| r.id.to_string(),
                     &mut stats,
-                )?
-            };
-        }
-        filter!(people);
-        filter!(places);
-        filter!(sources);
-        filter!(events);
-        filter!(relationships);
-        filter!(citations);
-        macro_rules! optional_filter {
-            ($field:ident) => {
-                if let Some(records) = &mut remote.$field {
-                    filter_new(
-                        records,
-                        local.$field.as_deref().unwrap_or_default(),
-                        stringify!($field),
-                        |r| r.id.to_string(),
-                        &mut stats,
-                    )?;
-                }
-            };
-        }
-        optional_filter!(media);
-        optional_filter!(media_links);
-        optional_filter!(tasks);
-        optional_filter!(claims);
-        optional_filter!(research_cases);
-        optional_filter!(jurisdictions);
-        optional_filter!(person_groups);
-        if let Some(records) = &mut remote.originals {
-            filter_new(
-                records,
-                local.originals.as_deref().unwrap_or_default(),
-                "originals",
-                |r| r.media_id.to_string(),
-                &mut stats,
-            )?;
-        }
-        insert_archive(db, remote)?;
-        Ok(stats)
-    })
+                )?;
+            }
+        };
+    }
+    optional_filter!(media);
+    optional_filter!(media_links);
+    optional_filter!(tasks);
+    optional_filter!(claims);
+    optional_filter!(research_cases);
+    optional_filter!(jurisdictions);
+    optional_filter!(person_groups);
+    if let Some(records) = &mut remote.originals {
+        filter_new(
+            records,
+            local.originals.as_deref().unwrap_or_default(),
+            "originals",
+            |r| r.media_id.to_string(),
+            &mut stats,
+        )?;
+    }
+    Ok((remote, stats))
 }
 
 #[cfg(test)]
