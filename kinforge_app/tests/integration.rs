@@ -4409,3 +4409,90 @@ fn file_backed_place_directory_preserves_identity_and_rejects_stale_edits() {
     let reopened = Application::open(cfg).unwrap();
     assert_eq!(reopened.list_places().unwrap(), expected);
 }
+
+#[test]
+fn file_backed_locality_assertions_preserve_alternatives_and_reviewed_identity() {
+    let dir = std::env::temp_dir().join(format!("kf-locality-evidence-{}", PlaceId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("tree.db"),
+        backup_on_open: false,
+        ..Default::default()
+    };
+    let a = Application::open(cfg.clone()).unwrap();
+    let place = a.add_place("Recorded locality", None, None, None).unwrap();
+    let other = a.add_place("Recorded locality", None, None, None).unwrap();
+    let first = LocalityAssertion {
+        id: LocalityAssertionId::new(),
+        place_id: place.id.clone(),
+        value: LocalityValue::Name {
+            text: "Alte Stadt".into(),
+            language: Some("de".into()),
+        },
+        from: Some(CivilDate::parse_iso("1800-01-01").unwrap()),
+        to: None,
+        provenance: "Synthetic register, folio 7".into(),
+        notes: Some("Original reading".into()),
+    };
+    a.add_locality_assertion(&place, &first).unwrap();
+    let mut duplicate = first.clone();
+    duplicate.id = LocalityAssertionId::new();
+    assert!(a.add_locality_assertion(&place, &duplicate).is_err());
+    let mut coordinates = first.clone();
+    coordinates.id = LocalityAssertionId::new();
+    coordinates.value = LocalityValue::Coordinates {
+        latitude: 48.0,
+        longitude: 7.0,
+        uncertainty_metres: Some(120.0),
+    };
+    a.add_locality_assertion(&place, &coordinates).unwrap();
+    let mut competing = coordinates.clone();
+    competing.id = LocalityAssertionId::new();
+    competing.value = LocalityValue::Coordinates {
+        latitude: 49.0,
+        longitude: 7.0,
+        uncertainty_metres: None,
+    };
+    competing.provenance = "Synthetic map B".into();
+    let b = Application::open(cfg.clone()).unwrap();
+    b.add_locality_assertion(&place, &competing).unwrap();
+    assert_eq!(a.get_place(&place.id).unwrap(), place);
+    assert!(a
+        .database()
+        .list_locality_assertions_for_place(&other.id)
+        .unwrap()
+        .is_empty());
+    let mut invalid = competing.clone();
+    invalid.id = LocalityAssertionId::new();
+    invalid.value = LocalityValue::Coordinates {
+        latitude: f64::NAN,
+        longitude: 7.0,
+        uncertainty_metres: None,
+    };
+    assert!(a.add_locality_assertion(&place, &invalid).is_err());
+    let mut changed = place.clone();
+    changed.name = "Revised recorded locality".into();
+    b.update_place_checked(&place, changed.clone()).unwrap();
+    let mut stale = first.clone();
+    stale.id = LocalityAssertionId::new();
+    stale.provenance = "New reading".into();
+    assert!(a.add_locality_assertion(&place, &stale).is_err());
+    let expected = a.database().list_locality_assertions().unwrap();
+    assert_eq!(expected.len(), 3);
+    assert!(a.delete_place(&place.id).is_err());
+    drop(b);
+    drop(a);
+    let reopened = Application::open(cfg).unwrap();
+    assert_eq!(
+        reopened.database().list_locality_assertions().unwrap(),
+        expected
+    );
+    assert_eq!(reopened.get_place(&place.id).unwrap(), changed);
+}

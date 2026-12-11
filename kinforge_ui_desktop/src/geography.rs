@@ -921,12 +921,23 @@ impl Geography {
             }
             if let Some(record) = &self.assertion_preview {
                 if self.selected.as_ref() == Some(&record.place_id) {
-                    if let LocalityValue::Coordinates {latitude,longitude,..} = record.value {
-                        let at=project(latitude,longitude);
+                    if let LocalityValue::Coordinates {
+                        latitude,
+                        longitude,
+                        ..
+                    } = record.value
+                    {
+                        let at = project(latitude, longitude);
                         if area.contains(at) {
-                            let color=egui::Color32::from_rgb(255,196,100);
-                            painter.circle_stroke(at,10.0,egui::Stroke::new(2.0,color));
-                            painter.text(at+egui::vec2(14.0,0.0),egui::Align2::LEFT_CENTER,"Source assertion (preview)",egui::FontId::proportional(12.0),color);
+                            let color = egui::Color32::from_rgb(255, 196, 100);
+                            painter.circle_stroke(at, 10.0, egui::Stroke::new(2.0_f32, color));
+                            painter.text(
+                                at + egui::vec2(14.0, 0.0),
+                                egui::Align2::LEFT_CENTER,
+                                "Source assertion (preview)",
+                                egui::FontId::proportional(12.0),
+                                color,
+                            );
                         }
                     }
                 }

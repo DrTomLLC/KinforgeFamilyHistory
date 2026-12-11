@@ -225,11 +225,13 @@ pub(crate) fn run_migrations_guarded(
         tx.execute("INSERT INTO schema_version (version) VALUES (22)", [])?;
     }
     if version < 23 {
-        tx.execute_batch("CREATE TABLE locality_assertions (
+        tx.execute_batch(
+            "CREATE TABLE locality_assertions (
             id TEXT PRIMARY KEY NOT NULL,
             place_id TEXT NOT NULL REFERENCES places(id) ON DELETE RESTRICT,
             payload TEXT NOT NULL);
-            CREATE INDEX idx_locality_assertions_place ON locality_assertions(place_id);")?;
+            CREATE INDEX idx_locality_assertions_place ON locality_assertions(place_id);",
+        )?;
         tx.execute("INSERT INTO schema_version (version) VALUES (23)", [])?;
     }
     tx.commit()?;

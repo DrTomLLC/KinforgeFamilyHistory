@@ -13,6 +13,7 @@ mod geographic_globe;
 mod geography;
 mod historical_jurisdiction;
 mod historical_raster;
+mod locality_editor;
 mod media_library;
 #[cfg(feature = "native-qa")]
 mod native_workspace_qa;
@@ -22,7 +23,6 @@ mod people_directory;
 mod person_groups;
 mod person_merge;
 mod place_directory;
-mod locality_editor;
 mod place_usage;
 mod print_report;
 mod problem_workspace;

@@ -2,7 +2,10 @@ use anyhow::Result;
 use clap::Subcommand;
 use colored::Colorize;
 use kinforge_app::Application;
-use kinforge_core::{calendar::CivilDate, models::{LocalityAssertion, LocalityAssertionId, LocalityValue}};
+use kinforge_core::{
+    calendar::CivilDate,
+    models::{LocalityAssertion, LocalityAssertionId, LocalityValue},
+};
 
 #[derive(Subcommand)]
 pub enum PlaceCommands {
@@ -27,23 +30,36 @@ pub enum PlaceCommands {
     /// Append a separately sourced alternate locality name.
     AddAlias {
         id: String,
-        #[arg(long)] name: String,
-        #[arg(long)] language: Option<String>,
-        #[arg(long)] from: Option<String>,
-        #[arg(long)] to: Option<String>,
-        #[arg(long)] provenance: String,
-        #[arg(long)] notes: Option<String>,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        provenance: String,
+        #[arg(long)]
+        notes: Option<String>,
     },
     /// Append separately sourced coordinates without altering the recorded position.
     AddCoordinateAssertion {
         id: String,
-        #[arg(long,allow_hyphen_values=true)] latitude: f64,
-        #[arg(long,allow_hyphen_values=true)] longitude: f64,
-        #[arg(long)] uncertainty_metres: Option<f64>,
-        #[arg(long)] from: Option<String>,
-        #[arg(long)] to: Option<String>,
-        #[arg(long)] provenance: String,
-        #[arg(long)] notes: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        latitude: f64,
+        #[arg(long, allow_hyphen_values = true)]
+        longitude: f64,
+        #[arg(long)]
+        uncertainty_metres: Option<f64>,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        provenance: String,
+        #[arg(long)]
+        notes: Option<String>,
     },
     /// Search separately sourced alternate names.
     SearchAliases { query: String },
@@ -66,8 +82,9 @@ pub enum PlaceCommands {
     Delete { id: String },
 }
 
-fn optional_date(s:Option<String>)->Result<Option<CivilDate>> {
-    s.map(|s|CivilDate::parse_iso(&s).map_err(anyhow::Error::msg)).transpose()
+fn optional_date(s: Option<String>) -> Result<Option<CivilDate>> {
+    s.map(|s| CivilDate::parse_iso(&s).map_err(anyhow::Error::msg))
+        .transpose()
 }
 
 pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
@@ -91,25 +108,73 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
             );
         }
 
-        PlaceCommands::AddAlias {id,name,language,from,to,provenance,notes} => {
-            let place=app.get_place(&app.resolve_place_id(&id)?)?;
-            let record=LocalityAssertion{id:LocalityAssertionId::new(),place_id:place.id.clone(),value:LocalityValue::Name{text:name,language},from:optional_date(from)?,to:optional_date(to)?,provenance,notes};
-            app.add_locality_assertion(&place,&record)?;
-            println!("Added locality assertion {}",record.id);
+        PlaceCommands::AddAlias {
+            id,
+            name,
+            language,
+            from,
+            to,
+            provenance,
+            notes,
+        } => {
+            let place = app.get_place(&app.resolve_place_id(&id)?)?;
+            let record = LocalityAssertion {
+                id: LocalityAssertionId::new(),
+                place_id: place.id.clone(),
+                value: LocalityValue::Name {
+                    text: name,
+                    language,
+                },
+                from: optional_date(from)?,
+                to: optional_date(to)?,
+                provenance,
+                notes,
+            };
+            app.add_locality_assertion(&place, &record)?;
+            println!("Added locality assertion {}", record.id);
         }
-        PlaceCommands::AddCoordinateAssertion {id,latitude,longitude,uncertainty_metres,from,to,provenance,notes} => {
-            let place=app.get_place(&app.resolve_place_id(&id)?)?;
-            let record=LocalityAssertion{id:LocalityAssertionId::new(),place_id:place.id.clone(),value:LocalityValue::Coordinates{latitude,longitude,uncertainty_metres},from:optional_date(from)?,to:optional_date(to)?,provenance,notes};
-            app.add_locality_assertion(&place,&record)?;
-            println!("Added locality assertion {}",record.id);
+        PlaceCommands::AddCoordinateAssertion {
+            id,
+            latitude,
+            longitude,
+            uncertainty_metres,
+            from,
+            to,
+            provenance,
+            notes,
+        } => {
+            let place = app.get_place(&app.resolve_place_id(&id)?)?;
+            let record = LocalityAssertion {
+                id: LocalityAssertionId::new(),
+                place_id: place.id.clone(),
+                value: LocalityValue::Coordinates {
+                    latitude,
+                    longitude,
+                    uncertainty_metres,
+                },
+                from: optional_date(from)?,
+                to: optional_date(to)?,
+                provenance,
+                notes,
+            };
+            app.add_locality_assertion(&place, &record)?;
+            println!("Added locality assertion {}", record.id);
         }
-        PlaceCommands::SearchAliases {query} => {
-            let query=query.trim().to_lowercase();
-            anyhow::ensure!(!query.is_empty(),"Enter a nonempty alias search");
+        PlaceCommands::SearchAliases { query } => {
+            let query = query.trim().to_lowercase();
+            anyhow::ensure!(!query.is_empty(), "Enter a nonempty alias search");
             for record in app.database().list_locality_assertions()? {
-                if matches!(&record.value, LocalityValue::Name{text,..} if text.to_lowercase().contains(&query)) {
-                    let place=app.get_place(&record.place_id)?;
-                    println!("{} | {} | {} | {} | Source: {}",place.id,place.name,record.description(),record.recorded_period(),record.provenance);
+                if matches!(&record.value, LocalityValue::Name{text,..} if text.to_lowercase().contains(&query))
+                {
+                    let place = app.get_place(&record.place_id)?;
+                    println!(
+                        "{} | {} | {} | {} | Source: {}",
+                        place.id,
+                        place.name,
+                        record.description(),
+                        record.recorded_period(),
+                        record.provenance
+                    );
                 }
             }
         }
@@ -200,8 +265,16 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
                 );
             }
             for record in app.database().list_locality_assertions_for_place(&pid)? {
-                println!("{} | {} | {} | Source: {}",record.id,record.description(),record.recorded_period(),record.provenance);
-                if let Some(notes)=record.notes {println!("Notes: {notes}");}
+                println!(
+                    "{} | {} | {} | Source: {}",
+                    record.id,
+                    record.description(),
+                    record.recorded_period(),
+                    record.provenance
+                );
+                if let Some(notes) = record.notes {
+                    println!("Notes: {notes}");
+                }
             }
             if let Some(ref parent_id) = p.parent_id {
                 let parent_name = app

@@ -204,6 +204,7 @@ mod exchange_coverage_tests {
                 evidence_claims: 1,
                 research_cases: 0,
                 jurisdictions: 0,
+                locality_assertions: 0,
                 person_groups: 0,
                 person_group_members: 0,
                 unused_places: 1,

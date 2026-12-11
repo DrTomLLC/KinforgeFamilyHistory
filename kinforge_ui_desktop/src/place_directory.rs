@@ -54,14 +54,21 @@ fn jurisdiction_key(raw: &str) -> Option<String> {
 fn alias_key(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let prefix = "alias:";
-    raw.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(prefix))
+    raw.get(..prefix.len())
+        .filter(|p| p.eq_ignore_ascii_case(prefix))
         .map(|_| search_key(&raw[prefix.len()..]))
 }
 
 impl Entry {
     pub(super) fn alias_matches(&self, raw: &str) -> Vec<&LocalityAssertion> {
-        let Some(key) = alias_key(raw).filter(|key| !key.is_empty()) else { return Vec::new(); };
-        self.aliases.iter().filter(|(_, name)|name.contains(&key)).map(|(record,_)|record).collect()
+        let Some(key) = alias_key(raw).filter(|key| !key.is_empty()) else {
+            return Vec::new();
+        };
+        self.aliases
+            .iter()
+            .filter(|(_, name)| name.contains(&key))
+            .map(|(record, _)| record)
+            .collect()
     }
     pub(super) fn jurisdiction_matches(&self, raw: &str) -> Vec<&JurisdictionRecord> {
         let Some(key) = jurisdiction_key(raw).filter(|key| !key.is_empty()) else {
@@ -82,12 +89,21 @@ impl Directory {
         if self.token == Some(token) {
             return Ok(());
         }
-        let (places, records, assertions) = db.atomic(|| Ok((db.list_places()?, db.list_jurisdictions()?, db.list_locality_assertions()?)))?;
-        let mut aliases: HashMap<_,Vec<_>> = HashMap::new();
+        let (places, records, assertions) = db.atomic(|| {
+            Ok((
+                db.list_places()?,
+                db.list_jurisdictions()?,
+                db.list_locality_assertions()?,
+            ))
+        })?;
+        let mut aliases: HashMap<_, Vec<_>> = HashMap::new();
         for record in assertions {
-            if let LocalityValue::Name {text,..} = &record.value {
+            if let LocalityValue::Name { text, .. } = &record.value {
                 let key = search_key(text);
-                aliases.entry(record.place_id.clone()).or_default().push((record,key));
+                aliases
+                    .entry(record.place_id.clone())
+                    .or_default()
+                    .push((record, key));
             }
         }
         let mut jurisdiction_map: HashMap<_, Vec<_>> = HashMap::new();
@@ -172,7 +188,7 @@ impl Directory {
                 } else if explicit {
                     false
                 } else if let Some(key) = &alias {
-                    !key.is_empty() && e.aliases.iter().any(|(_, name)|name.contains(key))
+                    !key.is_empty() && e.aliases.iter().any(|(_, name)| name.contains(key))
                 } else if let Some(key) = &jurisdiction {
                     !key.is_empty() && e.jurisdictions.iter().any(|(_, name)| name.contains(key))
                 } else if trimmed.is_empty() {

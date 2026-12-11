@@ -220,7 +220,11 @@ impl Database {
             ("events", "idx_events_place", "place_id"),
             ("places", "idx_places_parent", "parent_id"),
             ("places", "idx_places_name", "name"),
-            ("locality_assertions", "idx_locality_assertions_place", "place_id"),
+            (
+                "locality_assertions",
+                "idx_locality_assertions_place",
+                "place_id",
+            ),
             ("sources", "idx_sources_repository", "repository_id"),
             (
                 "repository_holdings",
@@ -248,7 +252,9 @@ impl Database {
             [], |row| row.get(0),
         ).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         if !valid_locality_fk {
-            return Err(KinforgeError::Validation("Library is missing locality assertion link protection".into()));
+            return Err(KinforgeError::Validation(
+                "Library is missing locality assertion link protection".into(),
+            ));
         }
         let valid_repository_fk: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('sources') WHERE [table]='archival_repositories' AND [from]='repository_id' AND [to]='id' AND on_delete='RESTRICT')",
@@ -1528,7 +1534,9 @@ impl Database {
         let payload =
             serde_json::to_string(record).map_err(|e| KinforgeError::Storage(e.to_string()))?;
         if payload.len() > 524288 {
-            return Err(KinforgeError::Validation("Oversized locality assertion".into()));
+            return Err(KinforgeError::Validation(
+                "Oversized locality assertion".into(),
+            ));
         }
         self.conn
             .execute(

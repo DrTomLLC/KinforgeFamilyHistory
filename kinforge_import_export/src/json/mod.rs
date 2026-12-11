@@ -89,11 +89,15 @@ fn collect_archive_metadata(db: &Database) -> KinforgeResult<KinforgeExport> {
         tasks: Some(db.list_tasks()?),
         originals: Some(Vec::new()),
         claims: Some(claims),
-        research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0")
-            .then_some(research_cases),
+        research_cases: matches!(
+            version,
+            "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0"
+        )
+        .then_some(research_cases),
         jurisdictions: matches!(version, "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0")
             .then_some(jurisdictions),
-        person_groups: matches!(version, "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0").then_some(person_groups),
+        person_groups: matches!(version, "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0")
+            .then_some(person_groups),
         archival_repositories: matches!(version, "1.10.0" | "1.11.0" | "1.12.0")
             .then_some(archival_repositories),
         locality_assertions: (version == "1.12.0").then_some(locality_assertions),
@@ -183,14 +187,18 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
         ));
     }
     if (export.version == "1.12.0") != export.locality_assertions.is_some() {
-        return Err(KinforgeError::ImportExport("Locality assertions require complete archive v1.12.0".into()));
+        return Err(KinforgeError::ImportExport(
+            "Locality assertions require complete archive v1.12.0".into(),
+        ));
     }
     let place_ids: std::collections::HashSet<_> = export.places.iter().map(|p| &p.id).collect();
     let mut locality_ids = std::collections::HashSet::new();
     for record in export.locality_assertions.as_deref().unwrap_or_default() {
         record.validate()?;
         if !locality_ids.insert(&record.id) || !place_ids.contains(&record.place_id) {
-            return Err(KinforgeError::ImportExport("Duplicate locality assertion or unresolved locality reference".into()));
+            return Err(KinforgeError::ImportExport(
+                "Duplicate locality assertion or unresolved locality reference".into(),
+            ));
         }
     }
     let mut repository_ids = std::collections::HashSet::new();
@@ -231,8 +239,10 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
             }
         }
     }
-    if matches!(export.version.as_str(), "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0")
-        != export.person_groups.is_some()
+    if matches!(
+        export.version.as_str(),
+        "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0"
+    ) != export.person_groups.is_some()
     {
         return Err(KinforgeError::ImportExport(
             "Person groups require complete archive v1.9.0".into(),
@@ -309,7 +319,16 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if !matches!(
         export.version.as_str(),
-        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0" | "1.12.0"
+        "1.3.0"
+            | "1.4.0"
+            | "1.5.0"
+            | "1.6.0"
+            | "1.7.0"
+            | "1.8.0"
+            | "1.9.0"
+            | "1.10.0"
+            | "1.11.0"
+            | "1.12.0"
     ) && export.events.iter().any(|e| {
         e.partner_id.is_some()
             || e.additional_parent_id.is_some()
