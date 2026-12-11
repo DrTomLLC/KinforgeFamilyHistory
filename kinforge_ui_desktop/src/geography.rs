@@ -639,6 +639,19 @@ impl Geography {
             .iter()
             .filter(|p| !(self.focus_only || self.period_filter) || counts.contains_key(&p.id))
             .collect();
+        // A preview is a transient assertion, never a substitute for an event's
+        // recorded location. Discard it if the assertion or selection changes.
+        if let Some(record) = &self.assertion_preview {
+            let valid = self.selected.as_ref() == Some(&record.place_id)
+                && visible.iter().any(|p| p.id == record.place_id)
+                && app
+                    .database()
+                    .list_locality_assertions_for_place(&record.place_id)
+                    .is_ok_and(|records| records.contains(record));
+            if !valid {
+                self.assertion_preview = None;
+            }
+        }
         let plotted: Vec<_> = visible
             .iter()
             .filter_map(|p| {

@@ -4050,6 +4050,20 @@ fn reviewed_place_merge_preserves_dependencies_and_recovery() {
         provenance: "Original register".into(),
     };
     db.insert_jurisdiction(&jurisdiction).unwrap();
+    let alias = LocalityAssertion {
+        id: LocalityAssertionId::new(),
+        place_id: source.id.clone(),
+        value: LocalityValue::Name {
+            text: "Historic spelling".into(),
+            language: Some("de".into()),
+        },
+        from: None,
+        to: None,
+        provenance: "Original name register".into(),
+        notes: None,
+    };
+    app.add_locality_assertion(&source, &alias).unwrap();
+
     assert!(app.review_place_merge(&source.id, &different.id).is_err());
     assert!(app.review_place_merge(&source.id, &source.id).is_err());
     let stale = app.review_place_merge(&source.id, &target.id).unwrap();
@@ -4059,7 +4073,22 @@ fn reviewed_place_merge_preserves_dependencies_and_recovery() {
     assert_eq!(db.get_place(&source.id).unwrap(), source);
     assert_eq!(db.get_event(&event.id).unwrap(), event);
     assert!(app.recovery_details().unwrap().points.is_empty());
+    let evidence_stale = app.review_place_merge(&source.id, &target.id).unwrap();
+    let mut coordinates = alias.clone();
+    coordinates.id = LocalityAssertionId::new();
+    coordinates.place_id = target.id.clone();
+    coordinates.value = LocalityValue::Coordinates {
+        latitude: 48.0,
+        longitude: 7.0,
+        uncertainty_metres: Some(200.0),
+    };
+    app.add_locality_assertion(&target, &coordinates).unwrap();
+    assert!(app.commit_place_merge(&evidence_stale).is_err());
+    assert!(app.recovery_details().unwrap().points.is_empty());
     let review = app.review_place_merge(&source.id, &target.id).unwrap();
+    assert_eq!(review.locality_assertions, vec![alias.clone()]);
+    assert_eq!(review.target_locality_assertions, vec![coordinates.clone()]);
+
     assert_eq!(review.events, vec![event.clone()]);
     assert_eq!(review.children, vec![child.clone()]);
     assert_eq!(review.jurisdictions, vec![jurisdiction.clone()]);
@@ -4084,6 +4113,12 @@ fn reviewed_place_merge_preserves_dependencies_and_recovery() {
         db.list_jurisdictions().unwrap(),
         vec![expected_jurisdiction]
     );
+    let mut moved = alias.clone();
+    moved.place_id = target.id.clone();
+    let records = db.list_locality_assertions_for_place(&target.id).unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(records.contains(&moved));
+    assert!(records.contains(&coordinates));
     let restored_path = root.join("restored.db");
     kinforge_storage::recovery::restore(&points[0].path, &restored_path).unwrap();
     let restored = kinforge_storage::Database::open_existing_current(&restored_path).unwrap();
@@ -4091,6 +4126,19 @@ fn reviewed_place_merge_preserves_dependencies_and_recovery() {
     assert_eq!(restored.get_place(&child.id).unwrap(), child);
     assert_eq!(restored.get_event(&event.id).unwrap(), event);
     assert_eq!(restored.list_jurisdictions().unwrap(), vec![jurisdiction]);
+    assert_eq!(
+        restored
+            .list_locality_assertions_for_place(&source.id)
+            .unwrap(),
+        vec![alias]
+    );
+    assert_eq!(
+        restored
+            .list_locality_assertions_for_place(&target.id)
+            .unwrap(),
+        vec![coordinates]
+    );
+
     assert_eq!(
         restored.list_citations_for_event(&event.id).unwrap(),
         vec![citation]

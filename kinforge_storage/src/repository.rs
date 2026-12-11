@@ -3797,7 +3797,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             crate::migrations::schema_version(&migrated.conn).unwrap(),
-            22
+            crate::migrations::CURRENT_SCHEMA_VERSION
         );
         Database::open_with_migration_guard(&path, |_| {
             panic!("Current schema must not repeat recovery")

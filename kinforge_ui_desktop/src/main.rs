@@ -8197,6 +8197,79 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn locality_assertion_editor_cancel_save_and_alias_navigation() {
+        let app = Application::open_in_memory().unwrap();
+        let place = app
+            .add_place("Recorded locality", None, None, None)
+            .unwrap();
+        let other = app
+            .add_place("Recorded locality", None, None, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.current_tab = Tab::Places;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", place.id));
+        click(&ctx, &mut ui, size, "locality:section");
+        click(&ctx, &mut ui, size, "locality:add");
+        assert!(ui.has_open_editor());
+        click(&ctx, &mut ui, size, "locality:cancel");
+        assert!(!ui.locality_editor.has_draft());
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .database()
+            .list_locality_assertions()
+            .unwrap()
+            .is_empty());
+        click(&ctx, &mut ui, size, "locality:add");
+        click(&ctx, &mut ui, size, "locality:save");
+        assert!(ui.locality_editor.has_draft());
+        for (field, value) in [
+            ("locality:name", "Alte Stadt"),
+            ("locality:language", "de"),
+            ("locality:from", "1800-01-01"),
+            ("locality:source", "Synthetic register"),
+        ] {
+            click(&ctx, &mut ui, size, field);
+            frame(&ctx, &mut ui, size, vec![egui::Event::Text(value.into())]);
+        }
+        click(&ctx, &mut ui, size, "locality:save");
+        assert!(!ui.locality_editor.has_draft());
+        let db = ui.app.as_ref().unwrap().database();
+        let saved = db.list_locality_assertions_for_place(&place.id).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            saved[0].value,
+            LocalityValue::Name {
+                text: "Alte Stadt".into(),
+                language: Some("de".into())
+            }
+        );
+        assert_eq!(saved[0].provenance, "Synthetic register");
+        assert!(db
+            .list_locality_assertions_for_place(&other.id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(db.get_place(&place.id).unwrap(), place);
+        click(&ctx, &mut ui, size, "place-usage:back");
+        click(&ctx, &mut ui, size, "place:search");
+        frame(
+            &ctx,
+            &mut ui,
+            size,
+            vec![egui::Event::Text("alias: alte stadt".into())],
+        );
+        frame(&ctx, &mut ui, size, vec![]);
+        assert_eq!(ui.place_directory.filtered.len(), 1);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", place.id));
+        assert_eq!(ui.place_usage.as_ref().unwrap().place, place);
+    }
+
+    #[test]
     fn jurisdiction_search_navigates_to_the_exact_evidence_bearing_place() {
         let app = Application::open_in_memory().unwrap();
         let db = app.database();

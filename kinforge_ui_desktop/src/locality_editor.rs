@@ -92,7 +92,7 @@ impl Editor {
         current: bool,
         allow_new: bool,
     ) {
-        ui.collapsing(format!("Sourced names and coordinates ({})",records.len()),|ui|{
+        let section = ui.collapsing(format!("Sourced names and coordinates ({})",records.len()),|ui|{
             ui.small("Independent assertions, not canonical names or coordinates. Missing dates and uncertainty remain unknown.");
             for record in records {
                 ui.group(|ui| {
@@ -106,6 +106,7 @@ impl Editor {
                 self.draft=Some(Draft::new(place.clone())); self.error.clear();
             }
         });
+        tracked_control(section.header_response, "locality:section");
         let Some(draft) = self.draft.as_mut() else {
             return;
         };
@@ -116,7 +117,7 @@ impl Editor {
                 ui.selectable_value(&mut draft.coordinates, true, "Coordinates");
             });
             if draft.coordinates {
-                ui.label("Latitude / longitude (decimal degrees)");
+                ui.label("Latitude / longitude (WGS84 decimal degrees)");
                 ui.text_edit_singleline(&mut draft.latitude);
                 ui.text_edit_singleline(&mut draft.longitude);
                 ui.label("Uncertainty in metres (optional)");

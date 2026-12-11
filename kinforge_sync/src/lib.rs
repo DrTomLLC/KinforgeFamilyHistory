@@ -583,6 +583,20 @@ mod tests {
         child.parent_id = Some(parent.id.clone());
         src.database().insert_place(&parent).unwrap();
         src.database().insert_place(&child).unwrap();
+        let assertion = LocalityAssertion {
+            id: LocalityAssertionId::new(),
+            place_id: child.id.clone(),
+            value: LocalityValue::Name {
+                text: "Historic child name".into(),
+                language: None,
+            },
+            from: None,
+            to: None,
+            provenance: "Synthetic register".into(),
+            notes: None,
+        };
+        src.add_locality_assertion(&child, &assertion).unwrap();
+
         let ev = src
             .add_event(p.id.clone(), EventType::Birth, None, None, None)
             .unwrap();
@@ -602,7 +616,20 @@ mod tests {
         let pushed = backend.push(src.database()).unwrap();
         let dst = app();
         let pulled = backend.pull(dst.database()).unwrap();
-        assert_eq!(pushed.records_pushed, 9);
+        assert_eq!(pushed.records_pushed, 10);
+        assert_eq!(
+            backend
+                .read_manifest()
+                .unwrap()
+                .unwrap()
+                .counts
+                .locality_assertions,
+            1
+        );
+        assert_eq!(
+            dst.database().list_locality_assertions().unwrap(),
+            vec![assertion]
+        );
         assert_eq!(pulled.records_pulled, pushed.records_pushed);
         assert_eq!(dst.database().get_place(&child.id).unwrap(), child);
         assert_eq!(dst.database().list_all_citations().unwrap(), vec![cit]);
@@ -613,7 +640,7 @@ mod tests {
                 .unwrap(),
             vec![link]
         );
-        assert_eq!(backend.pull(dst.database()).unwrap().duplicates_skipped, 9);
+        assert_eq!(backend.pull(dst.database()).unwrap().duplicates_skipped, 10);
     }
 
     #[test]
