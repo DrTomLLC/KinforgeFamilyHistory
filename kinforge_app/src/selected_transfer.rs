@@ -179,15 +179,18 @@ mod tests {
         destination.db.insert_person(&existing).unwrap();
         let path = destination.config.database_path.clone();
         assert!(source
-            .prepare_selected_transfer(&[selected.id.clone()], &source.config.database_path)
+            .prepare_selected_transfer(
+                std::slice::from_ref(&selected.id),
+                &source.config.database_path
+            )
             .is_err());
         let missing = f.0.join("missing.db");
         assert!(source
-            .prepare_selected_transfer(&[selected.id.clone()], &missing)
+            .prepare_selected_transfer(std::slice::from_ref(&selected.id), &missing)
             .is_err());
         assert!(!missing.exists());
         let before = source
-            .prepare_selected_transfer(&[selected.id.clone()], &path)
+            .prepare_selected_transfer(std::slice::from_ref(&selected.id), &path)
             .unwrap();
         assert_eq!(before.reconciliation().inserted, 1);
         assert_eq!(
@@ -199,7 +202,7 @@ mod tests {
         assert!(before.apply().is_err());
         assert_eq!(destination.db.list_people().unwrap().len(), 2);
         let blocked = source
-            .prepare_selected_transfer(&[selected.id.clone()], &path)
+            .prepare_selected_transfer(std::slice::from_ref(&selected.id), &path)
             .unwrap();
         let recovery = destination.recovery_directory().unwrap();
         std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
@@ -212,7 +215,7 @@ mod tests {
         );
         std::fs::remove_file(&recovery).unwrap();
         let review = source
-            .prepare_selected_transfer(&[selected.id.clone()], &path)
+            .prepare_selected_transfer(std::slice::from_ref(&selected.id), &path)
             .unwrap();
         let mut revised = selected.clone();
         revised.notes = Some("Later source edit".into());
