@@ -2836,6 +2836,7 @@ impl KinforgeApp {
                         .controls(ui, app, self.selected_person_id.as_ref(), editing);
                 }
                 self.people_directory.controls(ui, &mut self.people_search);
+                let mut reveal_selected = false;
                 let total = self.people.len();
                 let filtered = self
                     .people_directory
@@ -2864,6 +2865,11 @@ impl KinforgeApp {
                     .is_some_and(|id| !filtered.iter().any(|&index| &people[index].id == id))
                 {
                     ui.small("Selected individual is outside this list.");
+                    if self.selected_person_id.as_ref().is_some_and(|id| people.iter().any(|person| &person.id == id)) {
+                        reveal_selected = tracked_control(ui.small_button("Find selected person"), "people:reveal-selected")
+                            .on_hover_text("Search for the exact selected person and clear name, sex and group filters.")
+                            .clicked();
+                    }
                 }
                 ui.add_space(2.0);
 
@@ -2902,6 +2908,13 @@ impl KinforgeApp {
                             ui.painter().circle_filled(dot, 4.0, sex_col);
                         }
                     });
+                if reveal_selected {
+                    if let Some(id) = &self.selected_person_id {
+                        self.people_directory.focus_person(&mut self.people_search, id);
+                        self.person_groups.clear_filter();
+                        ui.ctx().request_repaint();
+                    }
+                }
                 if let Some((id, name)) = chosen {
                     self.confirm_delete_person = None;
                     self.selected_person_id = Some(id);
@@ -7418,6 +7431,42 @@ mod full_window_acceptance {
         assert!(ui.person_groups.members().unwrap().is_empty());
         click(&ctx, &mut ui, size, "bookmarks:filter");
         assert!(ui.person_groups.members().is_none());
+        assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn reveal_selected_person_clears_directory_and_group_filters() {
+        let library = Application::open_in_memory().unwrap();
+        let a = library
+            .add_person(Some("Same"), Some("Name"), Sex::Female, None)
+            .unwrap();
+        let b = library
+            .add_person(Some("Same"), Some("Name"), Sex::Female, None)
+            .unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(library);
+        ui.refresh_people();
+        ui.selected_person_id = Some(b.id.clone());
+        ui.refresh_selected_person();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "bookmarks:filter");
+        ui.people_directory.sex = people_directory::SexFilter::Male;
+        ui.people_directory.name = people_directory::NameFilter::Unnamed;
+        ui.people_directory.order = people_directory::Order::SurnameDescending;
+        ui.people_search = "not this person".into();
+        click(&ctx, &mut ui, size, "people:reveal-selected");
+        assert!(ui.person_groups.members().is_none());
+        assert_eq!(ui.selected_person_id.as_ref(), Some(&b.id));
+        assert_eq!(
+            ui.people_directory.order,
+            people_directory::Order::SurnameDescending
+        );
+        let rows = ui.people_directory.indices(&ui.people, &ui.people_search);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(ui.people[rows[0]].id, b.id);
+        assert_ne!(ui.people[rows[0]].id, a.id);
         assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 2);
     }
 

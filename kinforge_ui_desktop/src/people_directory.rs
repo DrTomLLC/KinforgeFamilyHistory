@@ -127,6 +127,14 @@ impl Directory {
         self.rows.clear();
     }
 
+    /// Focus an exact record, removing directory filters but preserving sort order.
+    pub(crate) fn focus_person(&mut self, query: &mut String, id: &PersonId) {
+        self.sex = SexFilter::All;
+        self.name = NameFilter::All;
+        *query = format!("id:{id}");
+        self.invalidate();
+    }
+
     pub(crate) fn controls(&mut self, ui: &mut egui::Ui, query: &mut String) {
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("people_directory_order")
@@ -353,6 +361,31 @@ mod tests {
                 vec![egui::OutputCommand::CopyText(people[index].id.to_string())]
             );
         }
+    }
+
+    #[test]
+    fn focus_person_removes_conflicting_filters_but_keeps_sort_order() {
+        let people = [
+            person("Same", "Name", Sex::Female),
+            person("Same", "Name", Sex::Female),
+            Person::new(Sex::Unknown),
+        ];
+        let mut directory = Directory {
+            order: Order::SurnameDescending,
+            sex: SexFilter::Male,
+            name: NameFilter::Named,
+            ..Default::default()
+        };
+        let mut query = "unrelated".to_owned();
+        assert!(directory.indices(&people, &query).is_empty());
+        directory.focus_person(&mut query, &people[2].id);
+        assert_eq!(directory.order, Order::SurnameDescending);
+        assert_eq!(directory.sex, SexFilter::All);
+        assert_eq!(directory.name, NameFilter::All);
+        assert_eq!(query, format!("id:{}", people[2].id));
+        assert_eq!(directory.indices(&people, &query), &[2]);
+        directory.focus_person(&mut query, &people[1].id);
+        assert_eq!(directory.indices(&people, &query), &[1]);
     }
 
     #[test]
