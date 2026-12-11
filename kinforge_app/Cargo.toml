@@ -14,6 +14,7 @@ kinforge_plugin_api = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+same-file = "=1.0.6"
 
 [dev-dependencies]
 kinforge_query = { workspace = true }

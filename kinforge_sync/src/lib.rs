@@ -250,7 +250,7 @@ impl FileSyncBackend {
     /// Check the selected generation without inserting records.
     /// Conflicts fail closed; insertion constraints are checked on pull.
     pub fn preview_pull(&self, db: &Database) -> KinforgeResult<SyncPreview> {
-        let (snapshot_path, bundle) = self
+        let (snapshot_path, mut bundle) = self
             .read_bundle()?
             .ok_or_else(|| error("No snapshot generation found"))?;
         let stats = bundle.archive.preview_additive(db)?;

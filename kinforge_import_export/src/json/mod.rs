@@ -119,8 +119,8 @@ impl PortableArchive {
     /// Compare record identities and contents without inserting anything.
     /// Foreign-key and other insertion constraints are still checked at commit.
     /// This preview is advisory: a later transfer must reconcile again.
-    pub fn preview_additive(self, db: &Database) -> KinforgeResult<AdditiveMergeStats> {
-        db.atomic(|| reconcile_archive(db, self.0).map(|(_, stats)| stats))
+    pub fn preview_additive(&mut self, db: &Database) -> KinforgeResult<AdditiveMergeStats> {
+        db.atomic(|| reconcile_archive(db, &mut self.0, false))
     }
 }
 
@@ -434,7 +434,7 @@ fn counts_of(a: &KinforgeExport) -> ArchiveCounts {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct AdditiveMergeStats {
     pub inserted: usize,
     pub identical: usize,
@@ -448,32 +448,31 @@ fn filter_new<T: PartialEq>(
     kind: &str,
     id: impl Fn(&T) -> String,
     stats: &mut AdditiveMergeStats,
+    retain_additions: bool,
 ) -> KinforgeResult<()> {
     use std::collections::{HashMap, HashSet};
     let existing: HashMap<_, _> = local.iter().map(|r| (id(r), r)).collect();
     let mut seen = HashSet::new();
-    let mut additions = Vec::new();
-    for record in remote.drain(..) {
-        let key = id(&record);
+    for record in remote.iter() {
+        let key = id(record);
         if !seen.insert(key.clone()) {
             return Err(KinforgeError::ImportExport(format!(
                 "Duplicate {kind} ID in snapshot: {key}"
             )));
         }
         match existing.get(&key) {
-            Some(old) if *old == &record => stats.identical += 1,
+            Some(old) if *old == record => stats.identical += 1,
             Some(_) => {
                 return Err(KinforgeError::ImportExport(format!(
                     "Conflicting {kind} record {key}: no records imported; review both versions"
                 )))
             }
-            None => {
-                additions.push(record);
-                stats.inserted += 1;
-            }
+            None => stats.inserted += 1,
         }
     }
-    *remote = additions;
+    if retain_additions {
+        remote.retain(|record| !existing.contains_key(&id(record)));
+    }
     Ok(())
 }
 
@@ -485,11 +484,11 @@ pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<Addit
 
 fn merge_archive_additive(
     db: &Database,
-    remote: KinforgeExport,
+    mut remote: KinforgeExport,
 ) -> KinforgeResult<AdditiveMergeStats> {
     db.atomic(|| {
-        let (additions, stats) = reconcile_archive(db, remote)?;
-        insert_archive(db, additions)?;
+        let stats = reconcile_archive(db, &mut remote, true)?;
+        insert_archive(db, remote)?;
         Ok(stats)
     })
 }
@@ -497,9 +496,22 @@ fn merge_archive_additive(
 // Caller holds a consistent database transaction. Never inserts records.
 fn reconcile_archive(
     db: &Database,
-    mut remote: KinforgeExport,
-) -> KinforgeResult<(KinforgeExport, AdditiveMergeStats)> {
-    let local = collect_archive(db)?;
+    remote: &mut KinforgeExport,
+    retain_additions: bool,
+) -> KinforgeResult<AdditiveMergeStats> {
+    let mut local = collect_archive_metadata(db)?;
+    // Only compare original bytes whose identities occur in the incoming archive.
+    // The destination library need not fit within the portable archive size limit.
+    if let Some(records) = &remote.originals {
+        let incoming: std::collections::HashSet<_> = records.iter().map(|r| &r.media_id).collect();
+        local.originals = Some(
+            db.list_original_info()?
+                .into_iter()
+                .filter(|i| incoming.contains(&i.media_id))
+                .map(|i| db.get_original(&i.media_id))
+                .collect::<KinforgeResult<Vec<_>>>()?,
+        );
+    }
     let mut stats = AdditiveMergeStats::default();
     macro_rules! filter {
         ($field:ident) => {
@@ -509,6 +521,7 @@ fn reconcile_archive(
                 stringify!($field),
                 |r| r.id.to_string(),
                 &mut stats,
+                retain_additions,
             )?
         };
     }
@@ -527,6 +540,7 @@ fn reconcile_archive(
                     stringify!($field),
                     |r| r.id.to_string(),
                     &mut stats,
+                    retain_additions,
                 )?;
             }
         };
@@ -545,9 +559,10 @@ fn reconcile_archive(
             "originals",
             |r| r.media_id.to_string(),
             &mut stats,
+            retain_additions,
         )?;
     }
-    Ok((remote, stats))
+    Ok(stats)
 }
 
 #[cfg(test)]

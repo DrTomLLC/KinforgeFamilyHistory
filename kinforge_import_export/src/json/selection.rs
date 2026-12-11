@@ -206,6 +206,52 @@ mod tests {
     use kinforge_storage::originals::ManagedOriginal;
 
     #[test]
+    fn joint_events_claims_and_task_scope_preserve_complete_selected_records() {
+        let source = Database::open_in_memory().unwrap();
+        let a = Person::new(Sex::Unknown);
+        let b = Person::new(Sex::Unknown);
+        let other = Person::new(Sex::Unknown);
+        for p in [&a, &b, &other] {
+            source.insert_person(p).unwrap();
+        }
+        let mut joint = Event::new(EventType::Marriage, a.id.clone());
+        joint.partner_id = Some(b.id.clone());
+        source.insert_event(&joint).unwrap();
+        let reference = Source::new("Competing records");
+        source.insert_source(&reference).unwrap();
+        let mut claim = EvidenceClaim::new(a.id.clone(), reference.id.clone());
+        claim.field = "Birth date".into();
+        claim.proposed_value = "1837".into();
+        source.insert_claim(&claim).unwrap();
+        let mut excluded_claim = EvidenceClaim::new(other.id.clone(), reference.id.clone());
+        excluded_claim.field = "Birth date".into();
+        excluded_claim.proposed_value = "1840".into();
+        source.insert_claim(&excluded_claim).unwrap();
+        let mut task = Task::new("Review selected claim");
+        task.person_id = Some(a.id.clone());
+        source.insert_task(&task).unwrap();
+        source.insert_task(&Task::new("Unassigned task")).unwrap();
+        let one = SelectedArchive::snapshot(&source, std::slice::from_ref(&a.id)).unwrap();
+        assert_eq!(one.report().crossing_events, 1);
+        assert_eq!(one.report().included.events, 0);
+        assert_eq!(one.report().included.claims, 1);
+        assert_eq!(one.report().excluded.claims, 1);
+        assert_eq!(one.report().included.tasks, 1);
+        let dest = Database::open_in_memory().unwrap();
+        one.into_archive().merge_additive(&dest).unwrap();
+        assert_eq!(dest.list_claims().unwrap(), vec![claim.clone()]);
+        assert_eq!(dest.list_tasks().unwrap(), vec![task]);
+        assert!(dest.list_all_events().unwrap().is_empty());
+        let both = SelectedArchive::snapshot(&source, &[a.id, b.id]).unwrap();
+        assert_eq!(both.report().crossing_events, 0);
+        assert_eq!(both.report().included.events, 1);
+        both.into_archive().merge_additive(&dest).unwrap();
+        assert_eq!(dest.list_all_events().unwrap(), vec![joint]);
+        assert_eq!(dest.list_claims().unwrap(), vec![claim]);
+        assert!(dest.get_person(&other.id).is_err());
+    }
+
+    #[test]
     fn selected_archive_preserves_dependencies_and_reports_exclusions() {
         let source = Database::open_in_memory().unwrap();
         let a = Person::new(Sex::Unknown);
