@@ -140,8 +140,15 @@ def package_info(package: Path, byte_budget: int) -> tuple[str, dict[str, str]]:
     if binaries != {name: hashes[name] for name in ('kinforge.exe', 'kinforge-desktop.exe')}:
         raise StageError('Executable checksum mismatch')
     receipt = read_text(package / 'QUALIFICATION.txt')
-    if hashes['private-qualification.zip'] not in receipt.lower():
-        raise StageError('Qualification receipt does not bind evidence archive')
+    header = receipt.replace('\r\n', '\n').split('\n\n', 1)[0].splitlines()
+    if (len(header) != 5 or header[0] != 'Kinforge-Qualification-Receipt: 2'
+            or header[1] != f'Commit: {commit}'):
+        raise StageError('Missing version-2 qualification receipt or commit mismatch')
+    qualified = parse_manifest('\n'.join(header[2:]))
+    expected = {name: hashes[name] for name in
+                ('kinforge.exe', 'kinforge-desktop.exe', 'private-qualification.zip')}
+    if qualified != expected:
+        raise StageError('Qualification receipt does not bind exact binaries and evidence')
     check_archive(package / 'private-qualification.zip', byte_budget)
     return commit, hashes
 

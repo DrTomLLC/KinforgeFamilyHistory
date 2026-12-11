@@ -2,7 +2,7 @@
 
 Based on 02c05eba6a7b10af38f3886970ac1497acdc5183. The staging helper and synthetic regression suite have been recovered and their Git blob identifiers independently matched to the tested copies. Linux Python 3.13.5: all 19 tests passed twice; Windows and actual authenticated SMB execution remain unqualified.
 
-From the scripts directory, run `python -m unittest -v test_stage_release` using an existing approved Python 3.10+ runtime. This standard-library-only engineering helper is not a Kinforge runtime dependency. It never builds or installs binaries, authenticates to a share, reads a genealogy database, or overwrites a completed release. Run `python stage_release.py PACKAGE PRIVATE_STAGING_ROOT` only after native qualification. The source package must have exactly the six expected files and the private evidence ZIP's SHA-256 must appear in its qualification receipt; every archived member must be covered by its internal SHA256SUMS.txt. The default 25 GiB source reserve and 1 GiB package bound remain in effect. Overall NAS retention and release-space budgets must be reconciled separately. Use only a trusted private staging root and cooperating writers.
+From the scripts directory, run `python -m unittest -v test_stage_release` using an existing approved Python 3.10+ runtime. This standard-library-only engineering helper is not a Kinforge runtime dependency. It never builds or installs binaries, authenticates to a share, reads a genealogy database, or overwrites a completed release. Run `python stage_release.py PACKAGE PRIVATE_STAGING_ROOT` only after native qualification. The source package must have exactly the six expected files and the version-2 qualification receipt must bind the full source commit, both executable SHA-256 digests, and the private evidence ZIP digest; every archived member must be covered by its internal SHA256SUMS.txt. The default 25 GiB source reserve and 1 GiB package bound remain in effect. Overall NAS retention and release-space budgets must be reconciled separately. Use only a trusted private staging root and cooperating writers.
 
 A matching partial transfer resumes after checking its entire existing prefix. Mismatched files and inventories are preserved, never silently overwritten. Interrupted inventory creation may require manual reconciliation. Publication requires complete verification and a same-root rename. Real SMB lock, rename and durability behavior must be tested on the approved native host before use; no claim of crash-proof operation over SMB is made.
 
@@ -13,3 +13,23 @@ No private data, evidence archive, binary or credentials are present in this bra
 2026-12-08 actual Windows/SMB synthetic qualification passed on the authorized private NAS staging root. Run python -B smb_qualification.py PRIVATE_STAGING_ROOT only against an approved private root. It generates a unique small synthetic package and isolated destination, tests independent-process SMB lock exclusion, verified matching partial resumption, file flush and same-root publication rename, idempotent re-verification and conflict refusal. Successful test cleans only its synthetic destination; failures preserve it for review. All checks passed, including cleanup. Synthetic tests use zero source reserve only because no production release is staged. No production installation or genealogy data touched. Physical NAS power-loss durability remains untested; do not claim crash-proof operation. The documented production staging reserve remains in force.
 
 2026-12-10 evidence-path integrity correction: before writing any staging files, reject ambiguous or nonportable ZIP member paths, including empty components, trailing dots/spaces, Windows reserved device names and invalid characters, case-alias directories and file/directory conflicts in either order. Shared correctly spelled directory prefixes remain valid. Initial synthetic regression reproduced acceptance of ambiguous paths; corrected implementation passed 25 collected Windows Python 3.14.3 tests (24 passed, one skipped because symbolic link creation unavailable, zero failures), final run 2.176 seconds. This revision has not been retested on actual SMB. No production binaries built or deployed and no genealogy data touched.
+
+### Version-2 qualification receipt
+
+The first five lines of QUALIFICATION.txt must be:
+
+```text
+Kinforge-Qualification-Receipt: 2
+Commit: FULL_40_CHARACTER_LOWERCASE_COMMIT
+SHA256_DIGEST  kinforge.exe
+SHA256_DIGEST  kinforge-desktop.exe
+SHA256_DIGEST  private-qualification.zip
+```
+
+Use actual 64-character hexadecimal SHA-256 digests, with two spaces between each digest and filename. Optional narrative follows a blank line. LF and CRLF are accepted. The three checksum entries may appear in any order, but duplicates or extra entries are rejected. The qualification operator must record these values from the actual qualified artifacts; this is a consistency check, not a digital signature or proof that the claimed tests ran. Never generate a new qualification receipt merely to legitimize an unqualified package.
+
+Legacy receipts are rejected, including previously staged or interrupted packages passed to the new helper. Existing packages are not rewritten, removed or automatically upgraded. Reconcile older packages with their original verified qualification evidence before attempting a new-format release; preserve existing inventory conflicts for review.
+
+2026-12-10: two initial negative regressions reproduced acceptance of a changed executable and a different commit with an unchanged receipt. Updated synthetic fixtures and SMB harness to the new format; corrected an initial CRLF parsing failure. Final Windows synthetic results recorded below; actual SMB requalification remains open.
+
+Final Windows Python 3.14.3 synthetic suite: 29 collected, 28 passed, one skipped (symbolic link creation unavailable), zero failures, 2.410 seconds. No actual NAS or production data touched.
