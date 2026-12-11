@@ -1,7 +1,7 @@
 //! Indexed, read-only presentation of the current in-memory people library.
 //! Rebuild only when filters or the library revision change, not on every frame.
 use eframe::egui;
-use kinforge_core::models::{Person, RecordedNameSearch, Sex};
+use kinforge_core::models::{Person, PersonId, RecordedNameSearch, Sex};
 use std::cmp::Reverse;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -164,13 +164,30 @@ impl Directory {
         }) {
             return &self.rows;
         }
+        let trimmed = query.trim();
+        let explicit_id = trimmed
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("id:"));
+        let id_query = if explicit_id {
+            trimmed[3..].trim()
+        } else {
+            trimmed
+        };
+        let exact_id = PersonId::from_str(id_query).ok();
         let search = RecordedNameSearch::new(query);
         self.rows.clear();
         self.rows
             .extend(people.iter().enumerate().filter_map(|(index, person)| {
                 (self.sex.matches(&person.sex)
                     && self.name.matches(person)
-                    && (search.is_empty() || person.names.iter().any(|name| search.matches(name))))
+                    && match &exact_id {
+                        Some(id) => person.id == *id,
+                        None if explicit_id => false,
+                        None => {
+                            search.is_empty()
+                                || person.names.iter().any(|name| search.matches(name))
+                        }
+                    })
                 .then_some(index)
             }));
         // Missing primary sort fields remain last in both directions. Ties
@@ -260,6 +277,44 @@ mod tests {
         assert_eq!(directory.indices(&people, ""), &[0, first, second, 2]);
         directory.order = Order::GivenDescending;
         assert_eq!(directory.indices(&people, ""), &[first, second, 0, 2]);
+    }
+
+    #[test]
+    fn exact_id_search_distinguishes_duplicates_and_unnamed_records() {
+        let people = [
+            person("Anna", "Schmidt", Sex::Female),
+            person("Anna", "Schmidt", Sex::Female),
+            Person::new(Sex::Unknown),
+            person("id:", "invalid", Sex::Male),
+        ];
+        let mut directory = Directory::default();
+        assert_eq!(directory.indices(&people, "Anna Schmidt"), &[0, 1]);
+        let id = people[1].id.as_str();
+        assert_eq!(directory.indices(&people, &id), &[1]);
+        assert_eq!(
+            directory.indices(&people, &format!(" ID: {} ", id.to_uppercase())),
+            &[1]
+        );
+        assert_eq!(
+            directory.indices(&people, &format!("id:{}", people[2].id)),
+            &[2]
+        );
+        assert!(directory.indices(&people, "id:invalid").is_empty());
+        assert!(directory.indices(&people, "id:").is_empty());
+        assert!(directory
+            .indices(&people, &format!("id:{}", &id[..8]))
+            .is_empty());
+        assert!(directory
+            .indices(&people, &PersonId::new().as_str())
+            .is_empty());
+        directory.sex = SexFilter::Male;
+        assert!(directory.indices(&people, &id).is_empty());
+        directory.sex = SexFilter::All;
+        directory.name = NameFilter::Unnamed;
+        assert!(directory.indices(&people, &id).is_empty());
+        assert_eq!(directory.indices(&people, &people[2].id.as_str()), &[2]);
+        directory.name = NameFilter::All;
+        assert_eq!(directory.indices(&people, "Anna Schmidt"), &[0, 1]);
     }
 
     #[test]

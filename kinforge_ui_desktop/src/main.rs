@@ -2813,7 +2813,7 @@ impl KinforgeApp {
                     ui.label("🔍");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.people_search)
-                            .hint_text("Search…")
+                            .hint_text("Name or person ID")
                             .desired_width(f32::INFINITY),
                     );
                 });
