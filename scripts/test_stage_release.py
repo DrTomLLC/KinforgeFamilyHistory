@@ -36,6 +36,14 @@ class StageTests(unittest.TestCase):
             f'{s.hash_file(self.source / n)}  {n}\n'
             for n in ('kinforge.exe', 'kinforge-desktop.exe')))
 
+    def bind_receipt(self):
+        names = ('kinforge.exe', 'kinforge-desktop.exe', 'private-qualification.zip')
+        commit = (self.source / 'VERSION.txt').read_text().strip()
+        (self.source / 'QUALIFICATION.txt').write_text(
+            f'Kinforge-Qualification-Receipt: 2\nCommit: {commit}\n'
+            + ''.join(f'{s.hash_file(self.source / n)}  {n}\n' for n in names)
+            + '\nSynthetic qualification only\n')
+
     def archive(self, member='900/result.txt', bad_hash=False, duplicate=False):
         data = b'SYNTHETIC QA ONLY\n'
         h = hashlib.sha256(data).hexdigest() if not bad_hash else '0' * 64
@@ -45,7 +53,7 @@ class StageTests(unittest.TestCase):
             if duplicate:
                 z.writestr(member.upper(), data)
             z.writestr('SHA256SUMS.txt', f'{h}  {member}\n')
-        (self.source / 'QUALIFICATION.txt').write_text('Synthetic qualification receipt\nArchive SHA256 ' + s.hash_file(file))
+        self.bind_receipt()
 
     def run_stage(self, **kwargs):
         return s.stage(self.source, self.root, reserve=0, **kwargs)
@@ -70,6 +78,34 @@ class StageTests(unittest.TestCase):
         self.run_stage()
         self.assertEqual((self.final / dest.name).stat().st_mtime_ns, previous)
 
+    def test_stale_receipt_rejects_repacked_binary(self):
+        (self.source / 'kinforge.exe').write_bytes(b'new unqualified binary')
+        self.bind_binaries()
+        with self.assertRaises(s.StageError):
+            self.run_stage()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_legacy_receipt_with_correct_archive_hash_rejected(self):
+        archive = self.source / 'private-qualification.zip'
+        (self.source / 'QUALIFICATION.txt').write_text(
+            'Archive SHA256 ' + s.hash_file(archive))
+        with self.assertRaises(s.StageError):
+            self.run_stage()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_stale_receipt_rejects_repacked_desktop(self):
+        (self.source / 'kinforge-desktop.exe').write_bytes(b'new desktop')
+        self.bind_binaries()
+        with self.assertRaises(s.StageError):
+            self.run_stage()
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_stale_receipt_rejects_different_commit(self):
+        (self.source / 'VERSION.txt').write_text('b' * 40 + '\n')
+        with self.assertRaises(s.StageError):
+            self.run_stage()
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_corrupt_source(self):
         (self.source / 'kinforge.exe').write_bytes(b'wrong')
         with self.assertRaises(s.StageError): self.run_stage()
@@ -89,11 +125,60 @@ class StageTests(unittest.TestCase):
         self.archive(duplicate=True)
         with self.assertRaises(s.StageError): self.run_stage()
 
+    def test_nonportable_archive_members_rejected(self):
+        for i, member in enumerate(("nested//result.txt", "nested./result.txt",
+                                    "nested /result.txt", "CON.txt", "nested/NUL.log",
+                                    "nested/bad?.txt", "nested/COM1.txt",
+                                    "nested/LPT\u00b2.txt", "nested/bad\x01.txt")):
+            with self.subTest(member=member):
+                root = self.base / f"nonportable-{i}"
+                root.mkdir()
+                self.archive(member)
+                with self.assertRaises(s.StageError):
+                    s.stage(self.source, root, reserve=0)
+                self.assertEqual(list(root.iterdir()), [])
+
+    def test_archive_file_directory_collision_rejected(self):
+        for i, members in enumerate((("report", "report/result.txt"),
+                                     ("Report", "report/result.txt"),
+                                     ("report/result.txt", "report"),
+                                     ("Report/a.txt", "report/b.txt"))):
+            with self.subTest(members=members):
+                file = self.source / "private-qualification.zip"
+                data = b"SYNTHETIC QA ONLY"
+                digest = hashlib.sha256(data).hexdigest()
+                with zipfile.ZipFile(file, "w") as z:
+                    for member in members:
+                        z.writestr(member, data)
+                    z.writestr("SHA256SUMS.txt", "".join(
+                        f"{digest}  {member}\n" for member in members))
+                self.bind_receipt()
+                root = self.base / f"collision-{i}"
+                root.mkdir()
+                with self.assertRaises(s.StageError):
+                    s.stage(self.source, root, reserve=0)
+                self.assertEqual(list(root.iterdir()), [])
+
+    def test_nested_archive_siblings_stage_and_verify(self):
+        file = self.source / "private-qualification.zip"
+        members = ("report/a.txt", "report/b.txt", "report/nested/c.txt")
+        data = b"SYNTHETIC QA ONLY"
+        digest = hashlib.sha256(data).hexdigest()
+        with zipfile.ZipFile(file, "w") as z:
+            for member in members:
+                z.writestr(member, data)
+            z.writestr("SHA256SUMS.txt", "".join(
+                f"{digest}  {member}\n" for member in members))
+        self.bind_receipt()
+        self.assertEqual(self.run_stage(), ("staged and verified", self.final))
+        self.assertEqual(self.run_stage(), ("already verified", self.final))
+
     def test_existing_release_never_overwritten(self):
         self.run_stage()
         before = (self.final / 'kinforge.exe').read_bytes()
         (self.source / 'kinforge.exe').write_bytes(b'another executable')
         self.bind_binaries()
+        self.bind_receipt()
         with self.assertRaises(s.StageError): self.run_stage()
         self.assertEqual((self.final / 'kinforge.exe').read_bytes(), before)
 
