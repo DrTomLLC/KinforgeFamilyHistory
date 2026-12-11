@@ -155,7 +155,13 @@ fn main() -> Result<()> {
         return commands::config::handle(cmd, &config, cli.config.as_deref());
     }
 
-    let app = Application::open(config)?;
+    // A transfer preview is not permission to initialize, migrate, or back up
+    // a library. Require an existing current-schema database.
+    let app = if matches!(&cli.command, Commands::Sync(SyncCommands::Preview { .. })) {
+        Application::open_existing_desktop(config)?
+    } else {
+        Application::open(config)?
+    };
 
     match cli.command {
         Commands::Person(cmd) => commands::person::handle(cmd, &app)?,
