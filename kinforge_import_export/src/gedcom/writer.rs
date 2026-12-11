@@ -9,6 +9,9 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
 }
 
 fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
+    if !db.list_archival_repositories()?.is_empty() {
+        return Err(KinforgeError::ImportExport("Structured archival repositories are not yet supported by GEDCOM export; use the lossless native archive".into()));
+    }
     // Write header
     writeln!(writer, "0 HEAD")?;
     writeln!(writer, "1 SOUR Kinforge")?;

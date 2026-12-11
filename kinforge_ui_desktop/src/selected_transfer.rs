@@ -354,6 +354,7 @@ fn show_counts(ui: &mut egui::Ui, included: &ArchiveCounts, excluded: &ArchiveCo
             row!("Research cases", research_cases);
             row!("Groups", person_groups);
             row!("Group memberships", person_group_members);
+            row!("Archival repositories", archival_repositories);
         });
 }
 

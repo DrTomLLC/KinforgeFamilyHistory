@@ -46,6 +46,8 @@ pub struct ManifestCounts {
     pub person_groups: usize,
     #[serde(default)]
     pub person_group_members: usize,
+    #[serde(default)]
+    pub archival_repositories: usize,
 }
 
 /// Metadata embedded in the same immutable snapshot as the archive.
@@ -151,6 +153,7 @@ fn counts(c: &ArchiveCounts) -> ManifestCounts {
         jurisdictions: c.jurisdictions,
         person_groups: c.person_groups,
         person_group_members: c.person_group_members,
+        archival_repositories: c.archival_repositories,
     }
 }
 
@@ -396,6 +399,40 @@ mod tests {
     }
 
     // ── Test 2: manifest round-trip ───────────────────────────────────────────
+
+    #[test]
+    fn structured_repository_sync_preserves_identity_and_manifest_counts() {
+        use kinforge_core::models::{RepositoryRecord, Source};
+        let src = app();
+        let mut repo = RepositoryRecord::new("Synthetic archive");
+        repo.provenance = "Directory".into();
+        repo.postal_code = "00123".into();
+        src.add_archival_repository(repo.clone()).unwrap();
+        let mut source = Source::new("Register");
+        source.repository = Some("Original text".into());
+        source.repository_id = Some(repo.id.clone());
+        src.add_source_record(source.clone()).unwrap();
+        let dir = temp_sync_dir();
+        let backend = FileSyncBackend::with_device_id(dir.to_path_buf(), "repo-device");
+        backend.push(src.database()).unwrap();
+        assert_eq!(
+            backend
+                .read_manifest()
+                .unwrap()
+                .unwrap()
+                .counts
+                .archival_repositories,
+            1
+        );
+        let dst = app();
+        backend.pull(dst.database()).unwrap();
+        assert_eq!(
+            dst.database().get_archival_repository(&repo.id).unwrap(),
+            repo
+        );
+        assert_eq!(dst.get_source(&source.id).unwrap(), source);
+        assert_eq!(backend.pull(dst.database()).unwrap().records_pulled, 0);
+    }
 
     #[test]
     fn manifest_round_trip() {

@@ -84,6 +84,15 @@ fn select_archive(db: &Database, selected: &[PersonId]) -> KinforgeResult<Select
         .chain(a.claims.iter().flatten().map(|c| c.source_id.clone()))
         .collect();
     a.sources.retain(|s| sources.contains(&s.id));
+    let repository_ids: HashSet<_> = a
+        .sources
+        .iter()
+        .filter_map(|s| s.repository_id.as_ref())
+        .collect();
+    if let Some(records) = &mut a.archival_repositories {
+        records.retain(|r| repository_ids.contains(&r.id));
+    }
+
     let parents: HashMap<_, _> = a
         .places
         .iter()
@@ -185,7 +194,8 @@ fn select_archive(db: &Database, selected: &[PersonId]) -> KinforgeResult<Select
         research_cases,
         jurisdictions,
         person_groups,
-        person_group_members
+        person_group_members,
+        archival_repositories
     );
     Ok(SelectedArchive {
         archive: PortableArchive(a),

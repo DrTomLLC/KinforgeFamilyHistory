@@ -49,3 +49,5 @@ define_id!(ClaimId);
 define_id!(ResearchCaseId);
 define_id!(JurisdictionId);
 define_id!(PersonGroupId);
+
+define_id!(RepositoryId);

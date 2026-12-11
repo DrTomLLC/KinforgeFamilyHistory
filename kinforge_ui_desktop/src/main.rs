@@ -28,6 +28,7 @@ mod problem_workspace;
 mod profile;
 mod recent_libraries;
 mod repository_directory;
+mod repository_identity;
 mod research_dashboard;
 mod selected_transfer;
 mod spatial_mesh;
@@ -685,6 +686,8 @@ struct KinforgeApp {
     repository_query: String,
     repository_filter: Option<Option<String>>,
     repository_addition: Option<RepositoryAdditionDraft>,
+    repository_record_edit: Option<repository_identity::Edit>,
+    repository_identity_filter: Option<RepositoryId>,
     selected_source: Option<SourceId>,
     source_edit: Option<SourceEdit>,
     citation_event: Option<EventId>,
@@ -809,6 +812,8 @@ impl KinforgeApp {
             repository_query: String::new(),
             repository_filter: None,
             repository_addition: None,
+            repository_record_edit: None,
+            repository_identity_filter: None,
             selected_source: None,
             source_edit: None,
             citation_event: None,
@@ -1007,6 +1012,8 @@ impl KinforgeApp {
                 self.repository_directory_open = false;
                 self.repository_query.clear();
                 self.repository_filter = None;
+                self.repository_identity_filter = None;
+                self.repository_record_edit = None;
                 self.app = Some(a);
                 if self.remember_recent_libraries {
                     self.write_recent_history(true, true);
@@ -1551,6 +1558,23 @@ impl KinforgeApp {
                 self.tab_place_merge_review(root);
                 return;
             }
+        }
+        if let Some(mut edit) = self.repository_record_edit.take() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.status_msg = "Finish or cancel the repository editor before closing.".into();
+            }
+            if !edit.show(
+                root,
+                self.app.as_ref().expect("open library"),
+                &mut self.status_msg,
+            ) {
+                self.repository_record_edit = Some(edit);
+            } else {
+                self.repository_identity_filter = None;
+                self.refresh_sources();
+            }
+            return;
         }
         if self.repository_addition.is_some() {
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -2610,6 +2634,7 @@ impl KinforgeApp {
         self.selected_transfer.is_some()
             || self.place_merge_review.is_some()
             || self.repository_addition.is_some()
+            || self.repository_record_edit.is_some()
             || self.place_jurisdiction_editor.has_draft()
             || self.geography.has_jurisdiction_draft()
             || self.confirm_delete_person.is_some()
@@ -3891,6 +3916,8 @@ impl KinforgeApp {
     }
 
     fn tab_repository_directory(&mut self, root: &mut egui::Ui) {
+        let mut record_edit = None;
+        let mut linked = None;
         let mut addition = None;
         let mut chosen = None;
         let mut back = false;
@@ -3905,6 +3932,38 @@ impl KinforgeApp {
             let groups = repository_directory::groups(&self.sources, &self.repository_query);
             ui.label(format!("{} matching descriptions", groups.len()));
             egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Structured archival identities");
+                if tracked_control(ui.add_enabled(!editing && self.backup_job.is_none(),egui::Button::new("Add repository identity")),"repo-record:add").clicked() {
+                    record_edit = Some(repository_identity::Edit::new(None));
+                }
+                if let Some(app) = &self.app {
+                    match app.database().list_archival_repositories() {
+                        Ok(records) => {
+                            for record in records {
+                                let search = [&record.name,&record.street_address,&record.locality,&record.region,&record.postal_code,&record.country,&record.telephone,&record.email,&record.website];
+                                let query = self.repository_query.trim().to_lowercase();
+                                if !search.iter().any(|text| text.to_lowercase().contains(&query)) && record.id.as_str() != query { continue; }
+                                ui.push_id(record.id.as_str(), |ui| {
+                                    ui.group(|ui| {
+                                        ui.heading(&record.name);
+                                        ui.label(format!("{} | {} | {}",record.street_address,record.locality,record.country));
+                                        ui.label(format!("{} source links",self.sources.iter().filter(|s| s.repository_id.as_ref()==Some(&record.id)).count()));
+                                        ui.monospace(record.id.as_str());
+                                        if tracked_control(ui.add_enabled(!editing,egui::Button::new("Show identity-linked sources")),&format!("repo-record:linked:{}",record.id)).clicked() {
+                                            linked = Some(record.id.clone());
+                                        }
+                                        if tracked_control(ui.add_enabled(!editing && self.backup_job.is_none(),egui::Button::new("Edit identity")),&format!("repo-record:edit:{}",record.id)).clicked() {
+                                            record_edit = Some(repository_identity::Edit::new(Some(record.clone())));
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                        Err(error) => { ui.colored_label(egui::Color32::RED,error.to_string()); }
+                    }
+                }
+                ui.separator();
+                ui.heading("Verbatim repository descriptions");
                 for (index, group) in groups.iter().enumerate() {
                     ui.push_id(index, |ui| {
                         ui.group(|ui| {
@@ -3930,7 +3989,16 @@ impl KinforgeApp {
                 }
             });
         });
-        if let Some(sources) = addition {
+        if let Some(edit) = record_edit {
+            self.status_msg.clear();
+            self.repository_record_edit = Some(edit);
+        } else if let Some(id) = linked {
+            self.repository_identity_filter = Some(id);
+            self.repository_filter = None;
+            self.selected_source = None;
+            self.sources_search.clear();
+            self.repository_directory_open = false;
+        } else if let Some(sources) = addition {
             self.status_msg.clear();
             self.repository_addition = Some(RepositoryAdditionDraft {
                 sources,
@@ -3940,6 +4008,7 @@ impl KinforgeApp {
                 acknowledged: false,
             });
         } else if let Some((description, source)) = chosen {
+            self.repository_identity_filter = None;
             self.repository_filter = Some(description);
             self.selected_source = source;
             self.sources_search.clear();
@@ -3947,6 +4016,7 @@ impl KinforgeApp {
         } else if back {
             self.repository_directory_open = false;
             self.repository_filter = None;
+            self.repository_identity_filter = None;
         }
     }
 
@@ -3970,12 +4040,17 @@ impl KinforgeApp {
                     self.repository_directory_open = true;
                     self.repository_query.clear();
                 }
-                if self.repository_filter.is_some() {
-                    ui.small("Exact repository description filter active");
+                if self.repository_filter.is_some() || self.repository_identity_filter.is_some() {
+                    ui.small(if self.repository_identity_filter.is_some() {
+                        "Exact repository identity filter active"
+                    } else {
+                        "Exact repository description filter active"
+                    });
                     if tracked_control(ui.button("Clear repository filter"), "repository:clear")
                         .clicked()
                     {
                         self.repository_filter = None;
+                        self.repository_identity_filter = None;
                     }
                 }
                 ui.add(
@@ -3990,6 +4065,11 @@ impl KinforgeApp {
                     .sources
                     .iter()
                     .filter(|source| repository_directory::matches(source, &self.repository_filter))
+                    .filter(|source| {
+                        self.repository_identity_filter
+                            .as_ref()
+                            .is_none_or(|id| source.repository_id.as_ref() == Some(id))
+                    })
                     .filter(
                         |source| match repository_directory::source_id_query(&query) {
                             Some(Some(id)) => source.id == id,
@@ -4032,6 +4112,13 @@ impl KinforgeApp {
                 };
                 ui.small(egui::RichText::new("SOURCE RECORD").strong().color(desktop_style::tone(ui, [151,175,196], [58,83,104])));
                 ui.heading(&source.title);
+                if let Some(repository_id) = &source.repository_id {
+                    match app.database().get_archival_repository(repository_id) {
+                        Ok(record) => { ui.label(format!("Reviewed archival identity: {} ({})",record.name,record.id)); }
+                        Err(error) => { ui.colored_label(egui::Color32::RED,error.to_string()); }
+                    }
+                }
+
                 egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.).inner_margin(12.).show(ui,|ui|{
                     ui.set_min_width(ui.available_width());
                     for (label,value) in [("Repository",&source.repository),("Author",&source.author),("Publication",&source.publication)]{
@@ -4677,6 +4764,10 @@ impl KinforgeApp {
                     tracked_control(ui.text_edit_singleline(&mut edit.year_text), "source:year");
                     ui.small("Preserve the recorded repository name, address, contact details and original wording.");
                     edit_optional(ui, "Repository", &mut edit.draft.repository, true);
+                    if let Some(app) = &self.app {
+                        repository_identity::picker(ui,app,&mut edit.draft.repository_id);
+                    }
+
                     edit_optional(
                         ui,
                         "Notes / diplomatic transcription",
@@ -4693,14 +4784,7 @@ impl KinforgeApp {
                     let app = self.app.as_ref().ok_or("No open database")?;
                     match &edit.original {
                         Some(original) => app.update_source_checked(original, draft),
-                        None => app.add_source(
-                            &draft.title,
-                            draft.author.as_deref(),
-                            draft.publication.as_deref(),
-                            draft.year,
-                            draft.repository.as_deref(),
-                            draft.notes.as_deref(),
-                        ),
+                        None => app.add_source_record(draft),
                     }
                     .map_err(|e| e.to_string())
                 });
@@ -4708,6 +4792,7 @@ impl KinforgeApp {
                     Ok(source) => {
                         self.selected_source = Some(source.id);
                         self.repository_filter = None;
+                        self.repository_identity_filter = None;
                         self.refresh_sources();
                         self.status_msg = "Source saved.".into();
                     }
@@ -8791,6 +8876,76 @@ mod full_window_acceptance {
             restored_app.list_events_for_person(&person.id).unwrap(),
             events
         );
+    }
+
+    #[test]
+    fn structured_repository_creation_and_exact_source_link_workflow() {
+        let app = Application::open_in_memory().unwrap();
+        let mut source = Source::new("Synthetic register");
+        source.repository = Some("Recorded archive spelling".into());
+        app.add_source_record(source.clone()).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_sources();
+        ui.current_tab = Tab::Sources;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "source:repositories");
+        click(&ctx, &mut ui, size, "repo-record:add");
+        click(&ctx, &mut ui, size, "repo-record:name");
+        frame(
+            &ctx,
+            &mut ui,
+            size,
+            vec![egui::Event::Text("Synthetic archive".into())],
+        );
+        click(&ctx, &mut ui, size, "repo-record:save");
+        assert!(ui.repository_record_edit.is_some());
+        click(&ctx, &mut ui, size, "repo-record:provenance");
+        frame(
+            &ctx,
+            &mut ui,
+            size,
+            vec![egui::Event::Text("Published directory".into())],
+        );
+        click(&ctx, &mut ui, size, "repo-record:save");
+        assert!(ui.repository_record_edit.is_none(), "{}", ui.status_msg);
+        let records = ui
+            .app
+            .as_ref()
+            .unwrap()
+            .database()
+            .list_archival_repositories()
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        let repo = &records[0];
+        assert_eq!(repo.name, "Synthetic archive");
+        click(&ctx, &mut ui, size, "repository:back");
+        click(&ctx, &mut ui, size, &format!("source:select:{}", source.id));
+        click(&ctx, &mut ui, size, "Edit source");
+        click(&ctx, &mut ui, size, "repo-record:picker");
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("repo-record:choose:{}", repo.id),
+        );
+        click(&ctx, &mut ui, size, "Save source");
+        assert!(ui.source_edit.is_none(), "{}", ui.status_msg);
+        source.repository_id = Some(repo.id.clone());
+        assert_eq!(
+            ui.app.as_ref().unwrap().get_source(&source.id).unwrap(),
+            source
+        );
+        click(&ctx, &mut ui, size, "source:repositories");
+        click(
+            &ctx,
+            &mut ui,
+            size,
+            &format!("repo-record:linked:{}", repo.id),
+        );
+        assert_eq!(ui.repository_identity_filter, Some(repo.id.clone()));
     }
 
     #[test]

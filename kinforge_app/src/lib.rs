@@ -1250,6 +1250,66 @@ impl Application {
         })
     }
 
+    /// Create a separate archival identity without guessing links from text.
+    pub fn add_archival_repository(
+        &self,
+        record: RepositoryRecord,
+    ) -> KinforgeResult<RepositoryRecord> {
+        record.validate()?;
+        self.db.insert_archival_repository(&record)?;
+        Ok(record)
+    }
+
+    pub fn update_archival_repository_checked(
+        &self,
+        original: &RepositoryRecord,
+        updated: RepositoryRecord,
+    ) -> KinforgeResult<RepositoryRecord> {
+        if original.id != updated.id {
+            return Err(KinforgeError::Validation(
+                "Archival repository identity cannot change".into(),
+            ));
+        }
+        updated.validate()?;
+        self.db.write_reserved(|| {
+            if self.db.get_archival_repository(&original.id)? != *original {
+                return Err(KinforgeError::Validation(
+                    "Archival repository changed; reopen and review".into(),
+                ));
+            }
+            if original != &updated {
+                self.recovery_snapshot()?;
+                self.db.update_archival_repository(&updated)?;
+            }
+            Ok(updated)
+        })
+    }
+
+    pub fn delete_archival_repository_checked(
+        &self,
+        original: &RepositoryRecord,
+    ) -> KinforgeResult<()> {
+        self.db.write_reserved(|| {
+            if self.db.get_archival_repository(&original.id)? != *original {
+                return Err(KinforgeError::Validation(
+                    "Archival repository changed; reopen and review".into(),
+                ));
+            }
+            if self
+                .db
+                .list_sources()?
+                .iter()
+                .any(|s| s.repository_id.as_ref() == Some(&original.id))
+            {
+                return Err(KinforgeError::Validation(
+                    "Archival repository is linked to sources; review and unlink them first".into(),
+                ));
+            }
+            self.recovery_snapshot()?;
+            self.db.delete_archival_repository(&original.id)
+        })
+    }
+
     pub fn add_source(
         &self,
         title: &str,
@@ -1265,6 +1325,10 @@ impl Application {
         source.year = year;
         source.repository = repository.map(|s| s.to_string());
         source.notes = notes.map(|s| s.to_string());
+        self.add_source_record(source)
+    }
+
+    pub fn add_source_record(&self, source: Source) -> KinforgeResult<Source> {
         validation::validate_source(&source)?;
         self.db.insert_source(&source)?;
         Ok(source)

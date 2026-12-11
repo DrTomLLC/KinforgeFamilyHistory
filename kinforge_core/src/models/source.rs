@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::ids::SourceId;
+use super::ids::{RepositoryId, SourceId};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Source {
@@ -10,6 +10,8 @@ pub struct Source {
     pub publication: Option<String>,
     pub year: Option<i32>,
     pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<RepositoryId>,
     pub notes: Option<String>,
 }
 
@@ -22,6 +24,7 @@ impl Source {
             publication: None,
             year: None,
             repository: None,
+            repository_id: None,
             notes: None,
         }
     }

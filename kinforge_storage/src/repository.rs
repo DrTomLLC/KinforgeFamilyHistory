@@ -108,6 +108,7 @@ impl Database {
             "relationships",
             "events",
             "sources",
+            "archival_repositories",
             "citations",
             "person_groups",
             "person_group_members",
@@ -171,6 +172,7 @@ impl Database {
             ("events", "idx_events_place", "place_id"),
             ("places", "idx_places_parent", "parent_id"),
             ("places", "idx_places_name", "name"),
+            ("sources", "idx_sources_repository", "repository_id"),
         ] {
             let valid: bool = conn
                 .query_row(
@@ -186,6 +188,15 @@ impl Database {
                     "Library is missing or has a damaged locality index {index}"
                 )));
             }
+        }
+        let valid_repository_fk: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('sources') WHERE [table]='archival_repositories' AND [from]='repository_id' AND [to]='id' AND on_delete='RESTRICT')",
+            [], |row| row.get(0),
+        ).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if !valid_repository_fk {
+            return Err(KinforgeError::Validation(
+                "Library is missing archival repository link protection".into(),
+            ));
         }
         let valid_index_state: bool = conn.query_row(
             "SELECT COUNT(*)=1 AND COALESCE(MIN(id)=1 AND MIN(dirty) IN (0,1),0) FROM fts_state",
@@ -1603,12 +1614,109 @@ impl Database {
 
     // ── Sources ───────────────────────────────────────────────────────────────
 
+    pub fn insert_archival_repository(&self, record: &RepositoryRecord) -> KinforgeResult<()> {
+        record.validate()?;
+        let payload =
+            serde_json::to_string(record).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        self.conn
+            .execute(
+                "INSERT INTO archival_repositories(id,payload) VALUES (?1,?2)",
+                params![record.id.as_str(), payload],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn get_archival_repository(&self, id: &RepositoryId) -> KinforgeResult<RepositoryRecord> {
+        let payload: String = self
+            .conn
+            .query_row(
+                "SELECT payload FROM archival_repositories WHERE id=?1",
+                params![id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => KinforgeError::NotFound {
+                    entity_type: "Archival repository".into(),
+                    id: id.as_str(),
+                },
+                _ => KinforgeError::Storage(e.to_string()),
+            })?;
+        Self::decode_archival_repository(&id.as_str(), &payload)
+    }
+
+    fn decode_archival_repository(id: &str, payload: &str) -> KinforgeResult<RepositoryRecord> {
+        let record: RepositoryRecord =
+            serde_json::from_str(payload).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        record.validate()?;
+        if record.id.as_str() != id {
+            return Err(KinforgeError::Storage(
+                "Archival repository identity mismatch".into(),
+            ));
+        }
+        Ok(record)
+    }
+
+    pub fn list_archival_repositories(&self) -> KinforgeResult<Vec<RepositoryRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id,payload FROM archival_repositories ORDER BY id")
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        rows.map(|row| {
+            let (id, payload) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Self::decode_archival_repository(&id, &payload)
+        })
+        .collect()
+    }
+
+    pub fn update_archival_repository(&self, record: &RepositoryRecord) -> KinforgeResult<()> {
+        record.validate()?;
+        let payload =
+            serde_json::to_string(record).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let count = self
+            .conn
+            .execute(
+                "UPDATE archival_repositories SET payload=?2 WHERE id=?1",
+                params![record.id.as_str(), payload],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if count != 1 {
+            return Err(KinforgeError::NotFound {
+                entity_type: "Archival repository".into(),
+                id: record.id.as_str(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn delete_archival_repository(&self, id: &RepositoryId) -> KinforgeResult<()> {
+        let count = self
+            .conn
+            .execute(
+                "DELETE FROM archival_repositories WHERE id=?1",
+                params![id.as_str()],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if count != 1 {
+            return Err(KinforgeError::NotFound {
+                entity_type: "Archival repository".into(),
+                id: id.as_str(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn insert_source(&self, source: &Source) -> KinforgeResult<()> {
         kinforge_core::validation::validate_source(source)?;
         self.conn
             .execute(
-                "INSERT INTO sources (id, title, author, publication, year, repository, notes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO sources (id, title, author, publication, year, repository, notes, repository_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     source.id.as_str(),
                     source.title,
@@ -1617,6 +1725,7 @@ impl Database {
                     source.year,
                     source.repository,
                     source.notes,
+                    source.repository_id.as_ref().map(RepositoryId::as_str),
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -1629,7 +1738,7 @@ impl Database {
             .conn
             .execute(
                 "UPDATE sources SET title = ?2, author = ?3, publication = ?4, year = ?5,
-                 repository = ?6, notes = ?7 WHERE id = ?1",
+                 repository = ?6, notes = ?7, repository_id = ?8 WHERE id = ?1",
                 params![
                     source.id.as_str(),
                     source.title,
@@ -1638,6 +1747,7 @@ impl Database {
                     source.year,
                     source.repository,
                     source.notes,
+                    source.repository_id.as_ref().map(RepositoryId::as_str),
                 ],
             )
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
@@ -1653,7 +1763,7 @@ impl Database {
     pub fn get_source(&self, id: &SourceId) -> KinforgeResult<Source> {
         self.conn
             .query_row(
-                "SELECT id, title, author, publication, year, repository, notes FROM sources WHERE id = ?1",
+                "SELECT id, title, author, publication, year, repository, notes, repository_id FROM sources WHERE id = ?1",
                 params![id.as_str()],
                 |row| Ok((
                     row.get::<_, String>(0)?,
@@ -1663,6 +1773,7 @@ impl Database {
                     row.get::<_, Option<i32>>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 )),
             )
             .map_err(|e| match e {
@@ -1672,10 +1783,10 @@ impl Database {
                 },
                 other => KinforgeError::Storage(other.to_string()),
             })
-            .and_then(|(id_str, title, author, publication, year, repository, notes)| {
+            .and_then(|(id_str, title, author, publication, year, repository, notes, repository_id)| {
                 let sid = SourceId::from_str(&id_str)
                     .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-                Ok(Source { id: sid, title, author, publication, year, repository, notes })
+                Ok(Source { id: sid, title, author, publication, year, repository, notes, repository_id: repository_id.as_deref().map(RepositoryId::from_str).transpose().map_err(|e| KinforgeError::Storage(e.to_string()))? })
             })
     }
 
@@ -3214,7 +3325,7 @@ mod tests {
         )
         .unwrap();
         db.insert_original(&original).unwrap();
-        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=18;").unwrap();
+        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=18;").unwrap();
         let large = crate::originals::ManagedOriginal::new(
             new.id.clone(),
             "large.bin".into(),
@@ -3247,7 +3358,7 @@ mod tests {
                     .unwrap();
             }
         }
-        db.conn.execute_batch("DROP TABLE fts_state; DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
+        db.conn.execute_batch("DROP TABLE fts_state; DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
         run_migrations(&db.conn).unwrap();
         assert!(db.search_fulltext("staletoken").unwrap().is_empty());
         assert_eq!(
@@ -3433,7 +3544,7 @@ mod tests {
         let _cleanup = Cleanup(dir.clone());
         let path = dir.join("family.db");
         let db = Database::open(&path).unwrap();
-        db.conn.execute_batch("DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version=20;").unwrap();
+        db.conn.execute_batch("DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20;").unwrap();
         let competitor =
             crate::open_file_connection(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .unwrap();
@@ -3471,7 +3582,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             crate::migrations::schema_version(&migrated.conn).unwrap(),
-            20
+            21
         );
         Database::open_with_migration_guard(&path, |_| {
             panic!("Current schema must not repeat recovery")
@@ -3506,7 +3617,7 @@ mod tests {
         };
         db.insert_jurisdiction(&jurisdiction).unwrap();
         let places = db.list_places().unwrap();
-        db.conn.execute_batch("DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version=20; CREATE INDEX idx_places_parent ON places(name);").unwrap();
+        db.conn.execute_batch("DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20; CREATE INDEX idx_places_parent ON places(name);").unwrap();
         assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 19);
         assert!(run_migrations(&db.conn).is_err());
         assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 19);
@@ -3517,7 +3628,7 @@ mod tests {
             .unwrap();
         run_migrations(&db.conn).unwrap();
         run_migrations(&db.conn).unwrap();
-        assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 20);
+        assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 21);
         assert_eq!(db.list_places().unwrap(), places);
         assert_eq!(db.get_person(&person.id).unwrap(), person);
         assert_eq!(db.list_events_for_place(&town.id).unwrap(), vec![event]);
@@ -3661,7 +3772,7 @@ mod tests {
         db.insert_person(&a).unwrap();
         db.insert_person(&b).unwrap();
         // Reconstruct v18 only on an isolated in-memory fixture.
-        db.conn.execute_batch("DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=19;").unwrap();
+        db.conn.execute_batch("DROP TABLE person_group_members; DROP TABLE person_groups; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=19;").unwrap();
         run_migrations(&db.conn).unwrap();
         assert_eq!(db.get_person(&a.id).unwrap(), a);
         assert_eq!(db.get_person(&b.id).unwrap(), b);

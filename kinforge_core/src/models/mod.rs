@@ -35,3 +35,7 @@ pub use jurisdiction::*;
 pub mod person_group;
 pub use ids::PersonGroupId;
 pub use person_group::PersonGroup;
+
+pub mod repository_record;
+pub use ids::RepositoryId;
+pub use repository_record::RepositoryRecord;

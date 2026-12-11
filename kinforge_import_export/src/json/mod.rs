@@ -35,6 +35,8 @@ struct KinforgeExport {
     jurisdictions: Option<Vec<JurisdictionRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     person_groups: Option<Vec<PersonGroup>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archival_repositories: Option<Vec<RepositoryRecord>>,
 }
 
 pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
@@ -68,7 +70,8 @@ fn collect_archive_metadata(db: &Database) -> KinforgeResult<KinforgeExport> {
     let research_cases = db.list_research_cases()?;
     let jurisdictions = db.list_jurisdictions()?;
     let person_groups = db.list_person_groups()?;
-    let version = if !person_groups.is_empty() {"1.9.0"} else if !jurisdictions.is_empty() {"1.8.0"} else if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
+    let archival_repositories = db.list_archival_repositories()?;
+    let version = if !archival_repositories.is_empty() {"1.10.0"} else if !person_groups.is_empty() {"1.9.0"} else if !jurisdictions.is_empty() {"1.8.0"} else if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
     Ok(KinforgeExport {
         version: version.to_string(),
         people: db.list_people()?,
@@ -82,9 +85,11 @@ fn collect_archive_metadata(db: &Database) -> KinforgeResult<KinforgeExport> {
         tasks: Some(db.list_tasks()?),
         originals: Some(Vec::new()),
         claims: Some(claims),
-        research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0").then_some(research_cases),
-        jurisdictions: matches!(version, "1.8.0" | "1.9.0").then_some(jurisdictions),
-        person_groups: (version == "1.9.0").then_some(person_groups),
+        research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0")
+            .then_some(research_cases),
+        jurisdictions: matches!(version, "1.8.0" | "1.9.0" | "1.10.0").then_some(jurisdictions),
+        person_groups: matches!(version, "1.9.0" | "1.10.0").then_some(person_groups),
+        archival_repositories: (version == "1.10.0").then_some(archival_repositories),
     })
 }
 
@@ -153,6 +158,31 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
 }
 
 fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport> {
+    if (export.version == "1.10.0") != export.archival_repositories.is_some() {
+        return Err(KinforgeError::ImportExport(
+            "Archival repositories require complete archive v1.10.0".into(),
+        ));
+    }
+    let mut repository_ids = std::collections::HashSet::new();
+    for record in export.archival_repositories.as_deref().unwrap_or_default() {
+        record.validate()?;
+        if !repository_ids.insert(&record.id) {
+            return Err(KinforgeError::ImportExport(
+                "Duplicate archival repository identity".into(),
+            ));
+        }
+    }
+    if export.sources.iter().any(|source| {
+        source
+            .repository_id
+            .as_ref()
+            .is_some_and(|id| !repository_ids.contains(id))
+    }) {
+        return Err(KinforgeError::ImportExport(
+            "Source refers to an archival repository absent from the archive".into(),
+        ));
+    }
+
     if let Some(groups) = export.person_groups.as_mut() {
         let mut group_ids = std::collections::HashSet::new();
         for group in groups {
@@ -172,18 +202,22 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
             }
         }
     }
-    if (export.version == "1.9.0") != export.person_groups.is_some() {
+    if matches!(export.version.as_str(), "1.9.0" | "1.10.0") != export.person_groups.is_some() {
         return Err(KinforgeError::ImportExport(
             "Person groups require complete archive v1.9.0".into(),
         ));
     }
-    if matches!(export.version.as_str(), "1.8.0" | "1.9.0") != export.jurisdictions.is_some() {
+    if matches!(export.version.as_str(), "1.8.0" | "1.9.0" | "1.10.0")
+        != export.jurisdictions.is_some()
+    {
         return Err(KinforgeError::ImportExport(
             "Jurisdictions require complete archive v1.8.0".into(),
         ));
     }
-    if matches!(export.version.as_str(), "1.7.0" | "1.8.0" | "1.9.0")
-        != export.research_cases.is_some()
+    if matches!(
+        export.version.as_str(),
+        "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
+    ) != export.research_cases.is_some()
     {
         return Err(KinforgeError::ImportExport(
             "Research cases require complete archive v1.7.0".into(),
@@ -191,7 +225,7 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if !matches!(
         export.version.as_str(),
-        "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
+        "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
     ) && export.claims.as_ref().is_some_and(|claims| {
         claims
             .iter()
@@ -222,12 +256,14 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
             ))
         }
         "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
+        | "1.10.0"
             if export.media.is_some()
                 && export.media_links.is_some()
                 && export.tasks.is_some()
                 && export.originals.is_some()
                 && export.claims.is_some() => {}
-        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" => {
+        "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
+        | "1.10.0" => {
             return Err(KinforgeError::ImportExport(
                 "Incomplete modern archive".into(),
             ))
@@ -240,7 +276,7 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if !matches!(
         export.version.as_str(),
-        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
+        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
     ) && export.events.iter().any(|e| {
         e.partner_id.is_some()
             || e.additional_parent_id.is_some()
@@ -252,7 +288,7 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if !matches!(
         export.version.as_str(),
-        "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
+        "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
     ) && export.events.iter().any(|e| {
         e.description.is_some()
             || matches!(
@@ -307,6 +343,9 @@ fn insert_archive(db: &Database, export: KinforgeExport) -> KinforgeResult<Impor
     for person in &export.people {
         db.insert_person(person)?;
         stats.people += 1;
+    }
+    for record in export.archival_repositories.as_deref().unwrap_or_default() {
+        db.insert_archival_repository(record)?;
     }
     for source in &export.sources {
         db.insert_source(source)?;
@@ -391,6 +430,8 @@ pub struct ArchiveCounts {
     pub person_groups: usize,
     #[serde(default)]
     pub person_group_members: usize,
+    #[serde(default)]
+    pub archival_repositories: usize,
 }
 
 impl ArchiveCounts {
@@ -409,6 +450,7 @@ impl ArchiveCounts {
             + self.research_cases
             + self.jurisdictions
             + self.person_groups
+            + self.archival_repositories
     }
 }
 
@@ -432,6 +474,7 @@ fn counts_of(a: &KinforgeExport) -> ArchiveCounts {
         research_cases: a.research_cases.as_ref().map_or(0, Vec::len),
         jurisdictions: a.jurisdictions.as_ref().map_or(0, Vec::len),
         person_groups: a.person_groups.as_ref().map_or(0, Vec::len),
+        archival_repositories: a.archival_repositories.as_ref().map_or(0, Vec::len),
         person_group_members: a
             .person_groups
             .as_ref()
@@ -557,6 +600,7 @@ fn reconcile_archive(
     optional_filter!(research_cases);
     optional_filter!(jurisdictions);
     optional_filter!(person_groups);
+    optional_filter!(archival_repositories);
     if let Some(records) = &mut remote.originals {
         filter_new(
             records,
@@ -821,6 +865,91 @@ mod transaction_tests {
     use super::*;
 
     #[test]
+    fn structured_repositories_roundtrip_selective_transfer_and_conflict_refusal() {
+        let db = Database::open_in_memory().unwrap();
+        let mut repository = RepositoryRecord::new("Same-name archive");
+        repository.street_address = "12 Main St".into();
+        repository.postal_code = "00123".into();
+        repository.provenance = "Directory, page 2".into();
+        let mut unrelated = repository.clone();
+        unrelated.id = RepositoryId::new();
+        unrelated.street_address = "14 Main St".into();
+        for record in [&repository, &unrelated] {
+            db.insert_archival_repository(record).unwrap();
+        }
+        let mut source = Source::new("Register");
+        source.repository = Some("Verbatim repository and call number".into());
+        source.repository_id = Some(repository.id.clone());
+        db.insert_source(&source).unwrap();
+        let person = Person::new(Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let event = Event::new(EventType::Birth, person.id.clone());
+        db.insert_event(&event).unwrap();
+        db.insert_citation(&Citation::new(source.id.clone(), event.id.clone()))
+            .unwrap();
+        let mut bytes = Vec::new();
+        export_json(&db, &mut bytes).unwrap();
+        let content = String::from_utf8(bytes.clone()).unwrap();
+        assert!(content.contains("1.10.0"));
+        assert_eq!(archive_counts(&content).unwrap().archival_repositories, 2);
+        let restored = Database::open_in_memory().unwrap();
+        import_json(&restored, &mut bytes.as_slice()).unwrap();
+        assert_eq!(
+            restored.get_archival_repository(&repository.id).unwrap(),
+            repository
+        );
+        assert_eq!(
+            restored.get_archival_repository(&unrelated.id).unwrap(),
+            unrelated
+        );
+        assert_eq!(restored.get_source(&source.id).unwrap(), source);
+        let selected = SelectedArchive::snapshot(&db, std::slice::from_ref(&person.id)).unwrap();
+        assert_eq!(selected.report().included.archival_repositories, 1);
+        assert_eq!(selected.report().excluded.archival_repositories, 1);
+        let destination = Database::open_in_memory().unwrap();
+        selected
+            .into_archive()
+            .merge_additive(&destination)
+            .unwrap();
+        assert_eq!(
+            destination.list_archival_repositories().unwrap(),
+            vec![repository.clone()]
+        );
+        assert_eq!(destination.get_source(&source.id).unwrap(), source);
+        let again = SelectedArchive::snapshot(&db, std::slice::from_ref(&person.id)).unwrap();
+        assert_eq!(
+            again
+                .into_archive()
+                .merge_additive(&destination)
+                .unwrap()
+                .inserted,
+            0
+        );
+        let mut changed = repository.clone();
+        changed.street_address = "Conflicting address".into();
+        destination.update_archival_repository(&changed).unwrap();
+        let conflict = SelectedArchive::snapshot(&db, std::slice::from_ref(&person.id)).unwrap();
+        assert!(conflict
+            .into_archive()
+            .merge_additive(&destination)
+            .is_err());
+        assert_eq!(
+            destination.get_archival_repository(&repository.id).unwrap(),
+            changed
+        );
+        let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["archival_repositories"] = serde_json::json!([]);
+        let invalid_bytes = serde_json::to_vec(&invalid).unwrap();
+        let empty = Database::open_in_memory().unwrap();
+        assert!(import_json(&empty, &mut invalid_bytes.as_slice()).is_err());
+        assert!(empty.list_sources().unwrap().is_empty());
+        assert!(empty.list_people().unwrap().is_empty());
+        let mut gedcom = Vec::new();
+        assert!(crate::export_gedcom(&db, &mut gedcom).is_err());
+        assert!(gedcom.is_empty());
+    }
+
+    #[test]
     fn duplicate_id_does_not_leave_partial_json_import() {
         let db = Database::open_in_memory().unwrap();
         let person = Person::new(Sex::Unknown);
@@ -840,6 +969,7 @@ mod transaction_tests {
             research_cases: None,
             jurisdictions: None,
             person_groups: None,
+            archival_repositories: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         assert!(import_json(&db, &mut data.as_slice()).is_err());
@@ -914,6 +1044,7 @@ mod transaction_tests {
             research_cases: None,
             jurisdictions: None,
             person_groups: None,
+            archival_repositories: None,
         };
         let data = serde_json::to_vec(&export).unwrap();
         import_json(&db, &mut data.as_slice()).unwrap();
