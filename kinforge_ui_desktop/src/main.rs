@@ -1497,7 +1497,8 @@ impl KinforgeApp {
         }
         if let Some(transfer) = self.selected_transfer.as_mut() {
             if let Some(app) = &self.app {
-                if let Some(status) = transfer.show(root, app, &self.people) {
+                if let Some(status) = transfer.show(root, app, &self.people, &self.recent_libraries)
+                {
                     self.status_msg = status;
                     self.selected_transfer = None;
                 }
@@ -7572,13 +7573,28 @@ mod full_window_acceptance {
             click(&ctx, &mut ui, size, "people:copy-selected");
             assert!(ui.selected_transfer.is_some());
             click(&ctx, &mut ui, size, &format!("transfer:person:{}", b.id));
-            click(&ctx, &mut ui, size, "transfer:destination");
-            frame(
-                &ctx,
-                &mut ui,
-                size,
-                vec![egui::Event::Text(destination_path.display().to_string())],
-            );
+            if commit {
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        dropped_files: vec![egui::DroppedFile {
+                            path: Some(destination_path.clone()),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    |root| ui.render(root),
+                );
+                assert!(destination.list_people().unwrap().is_empty());
+            } else {
+                click(&ctx, &mut ui, size, "transfer:destination");
+                frame(
+                    &ctx,
+                    &mut ui,
+                    size,
+                    vec![egui::Event::Text(destination_path.display().to_string())],
+                );
+            }
             click(&ctx, &mut ui, size, "transfer:review");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while ui.selected_transfer.as_ref().unwrap().busy() {

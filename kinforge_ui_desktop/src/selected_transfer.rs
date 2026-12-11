@@ -14,6 +14,7 @@ enum Job {
 pub(crate) struct Workspace {
     selected: HashSet<PersonId>,
     query: String,
+    selected_only: bool,
     destination: String,
     review: Option<PreparedSelectedTransfer>,
     acknowledged: bool,
@@ -31,6 +32,38 @@ impl Workspace {
 
     pub(crate) fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    // Never open, create or import a library merely because a path is chosen.
+    fn choose_destination(&mut self, path: &std::path::Path) {
+        if self.busy() || self.review.is_some() || self.receipt.is_some() {
+            return;
+        }
+        match path.to_str() {
+            Some(text) if path.is_absolute() && text.trim() == text => {
+                self.destination = text.to_owned();
+                self.error = None;
+            }
+            _ => {
+                self.error = Some(
+                    "Choose an absolute database path that can be represented without alteration."
+                        .into(),
+                )
+            }
+        }
+    }
+
+    fn accept_dropped_files(&mut self, files: &[egui::DroppedFile]) {
+        if files.is_empty() || self.busy() || self.review.is_some() || self.receipt.is_some() {
+            return;
+        }
+        if let [file] = files {
+            if let Some(path) = &file.path {
+                self.choose_destination(path);
+                return;
+            }
+        }
+        self.error = Some("Drop exactly one local database file.".into());
     }
 
     fn prepare(&mut self, app: &Application) {
@@ -111,7 +144,9 @@ impl Workspace {
         root: &mut egui::Ui,
         app: &Application,
         people: &[Person],
+        recent: &[PathBuf],
     ) -> Option<String> {
+        self.accept_dropped_files(&root.ctx().input(|i| i.raw.dropped_files.clone()));
         self.poll();
         if self.busy() {
             root.ctx().request_repaint_after(Duration::from_millis(100));
@@ -193,10 +228,11 @@ impl Workspace {
                         ui.label("Filter names or IDs");
                         ui.text_edit_singleline(&mut self.query);
                         if ui.button("Clear selection").clicked() { self.selected.clear(); }
+                        ui.checkbox(&mut self.selected_only, "Selected only");
                     });
                     let query = self.query.trim().to_lowercase();
                     let rows: Vec<_> = people.iter().filter(|p|
-                        query.is_empty() || p.display_name().to_lowercase().contains(&query) || p.id.to_string().contains(&query)
+                        (!self.selected_only || self.selected.contains(&p.id)) && (query.is_empty() || p.display_name().to_lowercase().contains(&query) || p.id.to_string().contains(&query))
                     ).collect();
                     egui::ScrollArea::vertical().id_salt("transfer-people").max_height(290.0)
                         .show_rows(ui, 24.0, rows.len(), |ui, range| {
@@ -218,6 +254,20 @@ impl Workspace {
                             }
                         });
                     ui.label("Destination: existing local Kinforge database file");
+                    ui.small("Enter the path, drop one database file here, or choose a recent library.");
+                    if !recent.is_empty() {
+                        egui::ComboBox::from_id_salt("transfer-recent-destination")
+                            .selected_text("Choose recent library")
+                            .show_ui(ui, |ui| {
+                                for path in recent {
+                                    if path == &app.config.database_path { continue; }
+                                    let label = path.display().to_string();
+                                    if ui.selectable_label(false, &label).on_hover_text(&label).clicked() {
+                                        self.choose_destination(path);
+                                    }
+                                }
+                            });
+                    }
                     crate::tracked_control(ui.add(egui::TextEdit::singleline(&mut self.destination).desired_width(f32::INFINITY)), "transfer:destination");
                     prepare = crate::tracked_control(ui.add_enabled(!self.selected.is_empty() && !self.destination.trim().is_empty(), egui::Button::new("Review transfer")), "transfer:review").clicked();
                 }
@@ -312,6 +362,35 @@ mod tests {
     use kinforge_config::Config;
     use kinforge_core::models::Sex;
     #[test]
+    fn dropped_destination_is_explicit_and_never_creates_a_library() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("kf-unopened-{}.db", PersonId::new()));
+        let other = dir.join(format!("kf-unopened-{}.db", PersonId::new()));
+        let mut state = Workspace::default();
+        let file = |path| egui::DroppedFile {
+            path: Some(path),
+            ..Default::default()
+        };
+        state.accept_dropped_files(&[file(path.clone())]);
+        assert_eq!(state.destination, path.to_str().unwrap());
+        assert!(!path.exists());
+        assert!(state.review.is_none());
+        state.accept_dropped_files(&[file(path.clone()), file(other.clone())]);
+        assert!(state.error.is_some());
+        assert_eq!(state.destination, path.to_str().unwrap());
+        state.choose_destination(std::path::Path::new("relative.db"));
+        assert!(state.error.is_some());
+        assert_eq!(state.destination, path.to_str().unwrap());
+        state.accept_dropped_files(&[egui::DroppedFile::default()]);
+        assert!(state.error.is_some());
+        assert_eq!(state.destination, path.to_str().unwrap());
+        state.choose_destination(&other);
+        assert!(state.error.is_none());
+        assert_eq!(state.destination, other.to_str().unwrap());
+        assert!(!other.exists());
+    }
+
+    #[test]
     fn review_requires_acknowledgment_and_can_be_cancelled_without_copying() {
         let dir = std::env::temp_dir().join(format!("kf-transfer-ui-{}", PersonId::new()));
         std::fs::create_dir(&dir).unwrap();
@@ -339,7 +418,7 @@ mod tests {
         })
         .unwrap();
         let mut state = Workspace::new(Some(&person.id));
-        state.destination = path.display().to_string();
+        state.choose_destination(&path);
         state.prepare(&source);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while state.busy() {
@@ -351,6 +430,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(state.review.is_some(), "{:?}", state.error);
+        let other = dir.join("not-created.db");
+        state.accept_dropped_files(&[egui::DroppedFile {
+            path: Some(other.clone()),
+            ..Default::default()
+        }]);
+        assert_eq!(state.destination, path.to_str().unwrap());
+        assert!(!other.exists());
         assert_eq!(
             state.review.as_ref().unwrap().people(),
             std::slice::from_ref(&person)
@@ -366,7 +452,7 @@ mod tests {
             },
             |ui| {
                 assert!(state
-                    .show(ui, &source, std::slice::from_ref(&person))
+                    .show(ui, &source, std::slice::from_ref(&person), &[])
                     .is_none());
             },
         );
@@ -374,7 +460,7 @@ mod tests {
         assert!(destination.list_people().unwrap().is_empty());
         drop(state);
         let mut state = Workspace::new(Some(&person.id));
-        state.destination = path.display().to_string();
+        state.choose_destination(&path);
         state.prepare(&source);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while state.busy() {
