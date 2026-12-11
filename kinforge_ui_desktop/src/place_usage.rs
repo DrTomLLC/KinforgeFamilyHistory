@@ -6,6 +6,7 @@ pub(super) struct Usage {
     pub(super) place: Place,
     pub(super) parent: Option<Place>,
     pub(super) children: Vec<Place>,
+    pub(super) duplicates: Vec<Place>,
     pub(super) events: Vec<Event>,
     token: (u64, i64),
 }
@@ -27,6 +28,18 @@ impl Usage {
                 .iter()
                 .find(|p| Some(&p.id) == place.parent_id.as_ref())
                 .cloned();
+            let mut duplicates: Vec<_> = places
+                .iter()
+                .filter(|p| {
+                    p.id != place.id
+                        && p.name == place.name
+                        && p.latitude == place.latitude
+                        && p.longitude == place.longitude
+                        && p.parent_id == place.parent_id
+                })
+                .cloned()
+                .collect();
+            duplicates.sort_by_key(|p| p.id.as_str());
             let mut children: Vec<_> = places
                 .into_iter()
                 .filter(|p| p.parent_id.as_ref() == Some(id))
@@ -43,6 +56,7 @@ impl Usage {
                 place,
                 parent,
                 children,
+                duplicates,
                 events,
                 token,
             })

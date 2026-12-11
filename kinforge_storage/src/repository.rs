@@ -29,6 +29,16 @@ pub struct FtsPage {
     pub results: Vec<FtsResult>,
 }
 
+/// Exact review of duplicate locality records and all references to the removed ID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceMergeReview {
+    pub source: Place,
+    pub target: Place,
+    pub events: Vec<Event>,
+    pub children: Vec<Place>,
+    pub jurisdictions: Vec<JurisdictionRecord>,
+}
+
 pub struct Database {
     conn: Connection,
 }
@@ -1058,6 +1068,75 @@ impl Database {
                 self.get_place(&pid)
             })
             .collect()
+    }
+
+    /// Only identical recorded locality metadata can be consolidated without loss.
+    /// Similar names, alternate spellings, conflicting coordinates and different
+    /// parent localities are not proof of identity.
+    pub fn review_place_merge(
+        &self,
+        source: &PlaceId,
+        target: &PlaceId,
+    ) -> KinforgeResult<PlaceMergeReview> {
+        self.atomic(|| {
+            if source == target {
+                return Err(KinforgeError::Validation("Select two distinct locality records".into()));
+            }
+            let source = self.get_place(source)?;
+            let target = self.get_place(target)?;
+            if source.name != target.name || source.latitude != target.latitude
+                || source.longitude != target.longitude || source.parent_id != target.parent_id {
+                return Err(KinforgeError::Validation("Locality metadata differs; resolve the evidence explicitly before consolidation".into()));
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut next = target.parent_id.clone();
+            while let Some(id) = next {
+                if id == source.id || id == target.id || !seen.insert(id.clone()) {
+                    return Err(KinforgeError::Validation("Cannot consolidate a cyclic locality hierarchy".into()));
+                }
+                next = self.get_place(&id)?.parent_id;
+            }
+            let mut children: Vec<_> = self.list_places()?.into_iter().filter(|p| p.parent_id.as_ref() == Some(&source.id)).collect();
+            children.sort_by_key(|p| p.id.as_str());
+            let mut events = self.list_events_for_place(&source.id)?;
+            events.sort_by_key(|e| e.id.as_str());
+            let jurisdictions = self.list_jurisdictions()?.into_iter().filter(|r| r.place_id == source.id).collect();
+            Ok(PlaceMergeReview { source, target, events, children, jurisdictions })
+        })
+    }
+
+    /// Reconcile all known place references atomically; retain every event and
+    /// jurisdiction identity and preserve their recorded evidence verbatim.
+    /// Application callers must establish a recovery point before this mutation.
+    pub fn merge_place_checked(&self, review: &PlaceMergeReview) -> KinforgeResult<Place> {
+        self.atomic(|| {
+            if self.review_place_merge(&review.source.id, &review.target.id)? != *review {
+                return Err(KinforgeError::Validation("Locality records or dependencies changed; review again".into()));
+            }
+            let source = review.source.id.as_str();
+            let target = review.target.id.as_str();
+            for (sql, expected) in [
+                ("UPDATE events SET place_id=?2 WHERE place_id=?1", review.events.len()),
+                ("UPDATE places SET parent_id=?2 WHERE parent_id=?1", review.children.len()),
+            ] {
+                let changed = self.conn.execute(sql, params![source, target]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                if changed != expected {
+                    return Err(KinforgeError::Validation("Locality dependency count changed".into()));
+                }
+            }
+            for record in &review.jurisdictions {
+                let mut updated = record.clone();
+                updated.place_id = review.target.id.clone();
+                updated.validate()?;
+                let payload = serde_json::to_string(&updated).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                let changed = self.conn.execute("UPDATE jurisdictions SET place_id=?2,payload=?3 WHERE id=?1 AND place_id=?4", params![updated.id.as_str(),target,payload,source]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                if changed != 1 {
+                    return Err(KinforgeError::Validation("Jurisdiction changed during locality consolidation".into()));
+                }
+            }
+            self.delete_place(&review.source.id)?;
+            Ok(review.target.clone())
+        })
     }
 
     pub fn delete_place(&self, id: &PlaceId) -> KinforgeResult<()> {

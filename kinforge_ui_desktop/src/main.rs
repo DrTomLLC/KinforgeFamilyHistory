@@ -660,6 +660,8 @@ struct KinforgeApp {
     place_edit: Option<PlaceEdit>,
     place_filter: String,
     place_usage: Option<place_usage::Usage>,
+    place_merge_review: Option<kinforge_app::PlaceMergeReview>,
+    place_merge_acknowledged: bool,
     rel_notes: String,
     status_msg: String,
 
@@ -777,6 +779,8 @@ impl KinforgeApp {
             place_edit: None,
             place_filter: String::new(),
             place_usage: None,
+            place_merge_review: None,
+            place_merge_acknowledged: false,
             rel_notes: String::new(),
             status_msg: String::new(),
             sources: Vec::new(),
@@ -1505,6 +1509,15 @@ impl KinforgeApp {
                     self.status_msg = status;
                     self.selected_transfer = None;
                 }
+                return;
+            }
+        }
+        if self.place_merge_review.is_some() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.place_merge_review = None;
+                self.place_merge_acknowledged = false;
+            } else {
+                self.tab_place_merge_review(root);
                 return;
             }
         }
@@ -2556,6 +2569,7 @@ impl KinforgeApp {
 
     fn has_open_editor(&self) -> bool {
         self.selected_transfer.is_some()
+            || self.place_merge_review.is_some()
             || self.confirm_delete_person.is_some()
             || self.merge_dialog.is_some()
             || self.edit_person.is_some()
@@ -3889,7 +3903,66 @@ impl KinforgeApp {
         }
     }
 
+    fn tab_place_merge_review(&mut self, root: &mut egui::Ui) {
+        let Some(review) = self.place_merge_review.as_ref() else {
+            return;
+        };
+        let mut acknowledged = self.place_merge_acknowledged;
+        let mut commit = false;
+        let mut cancel = false;
+        egui::CentralPanel::default().show_inside(root, |ui| {
+            ui.heading("Review locality consolidation");
+            ui.label("Matching metadata is not proof of identity. Confirm only if these are the same historical locality.");
+            ui.label(format!("Remove duplicate: {} ({})", review.source.name, review.source.id));
+            ui.label(format!("Retain locality: {} ({})", review.target.name, review.target.id));
+            ui.label(format!("Parent: {} | Coordinates: {:?}, {:?}", review.target.parent_id.as_ref().map(ToString::to_string).unwrap_or_else(|| "None recorded".into()), review.target.latitude, review.target.longitude));
+            ui.label("Events, children, and sourced jurisdiction assertions retain their identities and evidence; only the locality reference changes.");
+            egui::ScrollArea::vertical().max_height((ui.available_height() - 120.0).max(80.0)).show(ui, |ui| {
+                ui.heading(format!("Events to reassign ({})", review.events.len()));
+                for event in &review.events {
+                    ui.label(format!("{} | {} | {}", event.event_type, self.person_label(&event.person_id), event.id));
+                }
+                ui.heading(format!("Child localities ({})", review.children.len()));
+                for place in &review.children { ui.label(format!("{} ({})", place.name, place.id)); }
+                ui.heading(format!("Sourced jurisdictions ({})", review.jurisdictions.len()));
+                for record in &review.jurisdictions {
+                    ui.label(format!("{} | {} | {} | {}", record.name, record.category, record.provenance, record.id));
+                }
+            });
+            tracked_control(ui.checkbox(&mut acknowledged, "I reviewed these references and confirmed that the two locality identities are duplicates."), "place-merge:ack").on_hover_text("A verified recovery point is required for file-backed libraries.");
+            ui.horizontal_wrapped(|ui| {
+                commit = tracked_control(ui.add_enabled(acknowledged, egui::Button::new("Consolidate with recovery")), "place-merge:commit").clicked();
+                cancel = tracked_control(ui.button("Cancel"), "place-merge:cancel").clicked();
+            });
+        });
+        self.place_merge_acknowledged = acknowledged;
+        if cancel || commit {
+            let review = self
+                .place_merge_review
+                .take()
+                .expect("active locality review");
+            self.place_merge_acknowledged = false;
+            if commit && !cancel {
+                match self
+                    .app
+                    .as_ref()
+                    .expect("open library")
+                    .commit_place_merge(&review)
+                {
+                    Ok(place) => {
+                        self.status_msg =
+                            "Duplicate locality consolidated; recovery protected.".into();
+                        self.inspect_place(&place.id);
+                        self.refresh_selected_person();
+                    }
+                    Err(error) => self.status_msg = error.to_string(),
+                }
+            }
+        }
+    }
+
     fn tab_place_usage(&mut self, root: &mut egui::Ui) {
+        let mut merge = None;
         let mut next = None;
         let mut event = None;
         let mut back = false;
@@ -3931,6 +4004,16 @@ impl KinforgeApp {
                     });
                 }
                 ui.separator();
+                if !usage.duplicates.is_empty() {
+                    ui.heading("Potential exact-metadata duplicates");
+                    ui.small("Review identity before consolidation. No automatic merge.");
+                    for target in &usage.duplicates {
+                        if tracked_control(ui.add_enabled(current && !editing && self.backup_job.is_none(), egui::Button::new(format!("Review keeping {} ({})", target.name, target.id))), &format!("place-usage:merge:{}", target.id)).clicked() {
+                            merge = Some(target.id.clone());
+                        }
+                    }
+                    ui.separator();
+                }
                 ui.heading(format!("Recorded events ({})", usage.events.len()));
                 ui.small("Only events explicitly assigned to this locality. Child localities are not included.");
                 if usage.events.is_empty() {
@@ -3954,7 +4037,15 @@ impl KinforgeApp {
                 }
             });
         });
-        if back {
+        if let Some(target) = merge {
+            match app.review_place_merge(&usage.place.id, &target) {
+                Ok(review) => {
+                    self.place_merge_review = Some(review);
+                    self.place_merge_acknowledged = false;
+                }
+                Err(error) => self.status_msg = error.to_string(),
+            }
+        } else if back {
             self.place_usage = None;
         } else if let Some(id) = next {
             self.inspect_place(&id);
@@ -7639,6 +7730,54 @@ mod full_window_acceptance {
         assert!(ui.person_groups.bookmarked(&a.id));
         assert!(ui.person_groups.bookmarked(&c.id));
         assert!(!ui.person_groups.bookmarked(&b.id));
+    }
+
+    #[test]
+    fn place_consolidation_requires_explicit_review_and_preserves_event() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let source = Place::new("Synthetic duplicate");
+        let mut target = source.clone();
+        target.id = PlaceId::new();
+        db.insert_place(&source).unwrap();
+        db.insert_place(&target).unwrap();
+        let person = Person::new(Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let mut event = Event::new(EventType::Birth, person.id.clone());
+        event.place_id = Some(source.id.clone());
+        db.insert_event(&event).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.current_tab = Tab::Places;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", source.id));
+        for commit in [false, true] {
+            click(
+                &ctx,
+                &mut ui,
+                size,
+                &format!("place-usage:merge:{}", target.id),
+            );
+            assert!(ui.place_merge_review.is_some());
+            click(&ctx, &mut ui, size, "place-merge:commit");
+            assert!(ui.place_merge_review.is_some());
+            assert!(ui.app.as_ref().unwrap().get_place(&source.id).is_ok());
+            if commit {
+                click(&ctx, &mut ui, size, "place-merge:ack");
+                click(&ctx, &mut ui, size, "place-merge:commit");
+            } else {
+                click(&ctx, &mut ui, size, "place-merge:cancel");
+            }
+            assert!(ui.place_merge_review.is_none());
+        }
+        assert_eq!(ui.place_usage.as_ref().unwrap().place, target);
+        let db = ui.app.as_ref().unwrap().database();
+        assert!(db.get_place(&source.id).is_err());
+        event.place_id = Some(target.id.clone());
+        assert_eq!(db.get_event(&event.id).unwrap(), event);
     }
 
     #[test]

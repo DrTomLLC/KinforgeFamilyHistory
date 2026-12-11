@@ -4000,3 +4000,99 @@ fn contextual_link_existing_relative_rejects_duplicates_without_losing_evidence(
     assert_eq!(app.database().list_all_relationships().unwrap().len(), 2);
     assert_eq!(app.list_people().unwrap().len(), 3);
 }
+
+#[test]
+fn reviewed_place_merge_preserves_dependencies_and_recovery() {
+    let root = std::env::temp_dir().join(format!("kf-place-merge-{}", PlaceId::new()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let app = Application::open(kinforge_config::Config {
+        database_path: root.join("library.db"),
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let db = app.database();
+    let parent = Place::new("Region");
+    let mut source = Place::new("Town");
+    source.parent_id = Some(parent.id.clone());
+    let mut target = source.clone();
+    target.id = PlaceId::new();
+    let mut child = Place::new("Village");
+    child.parent_id = Some(source.id.clone());
+    let different = Place::new("Town");
+    for place in [&parent, &source, &target, &child, &different] {
+        db.insert_place(place).unwrap();
+    }
+    let person = Person::new(Sex::Unknown);
+    db.insert_person(&person).unwrap();
+    let mut event = Event::new(EventType::Birth, person.id.clone());
+    event.place_id = Some(source.id.clone());
+    event.notes = Some("Original register wording".into());
+    db.insert_event(&event).unwrap();
+    let evidence = Source::new("Original register");
+    db.insert_source(&evidence).unwrap();
+    let citation = Citation::new(evidence.id.clone(), event.id.clone());
+    db.insert_citation(&citation).unwrap();
+    let jurisdiction = JurisdictionRecord {
+        id: JurisdictionId::new(),
+        place_id: source.id.clone(),
+        from: CivilDate::parse_iso("1800-01-01").unwrap(),
+        to: CivilDate::parse_iso("1900-01-01").unwrap(),
+        category: "Civil".into(),
+        name: "Historic district".into(),
+        provenance: "Original register".into(),
+    };
+    db.insert_jurisdiction(&jurisdiction).unwrap();
+    assert!(app.review_place_merge(&source.id, &different.id).is_err());
+    assert!(app.review_place_merge(&source.id, &source.id).is_err());
+    let stale = app.review_place_merge(&source.id, &target.id).unwrap();
+    event.notes = Some("Reviewed register wording".into());
+    db.update_event(&event).unwrap();
+    assert!(app.commit_place_merge(&stale).is_err());
+    assert_eq!(db.get_place(&source.id).unwrap(), source);
+    assert_eq!(db.get_event(&event.id).unwrap(), event);
+    assert!(app.recovery_details().unwrap().points.is_empty());
+    let review = app.review_place_merge(&source.id, &target.id).unwrap();
+    assert_eq!(review.events, vec![event.clone()]);
+    assert_eq!(review.children, vec![child.clone()]);
+    assert_eq!(review.jurisdictions, vec![jurisdiction.clone()]);
+    assert_eq!(app.commit_place_merge(&review).unwrap(), target);
+    let points = app.recovery_details().unwrap().points;
+    assert_eq!(points.len(), 1);
+    assert!(db.get_place(&source.id).is_err());
+    assert_eq!(db.get_place(&different.id).unwrap(), different);
+    let mut expected_event = event.clone();
+    expected_event.place_id = Some(target.id.clone());
+    assert_eq!(db.get_event(&event.id).unwrap(), expected_event);
+    assert_eq!(
+        db.list_citations_for_event(&event.id).unwrap(),
+        vec![citation.clone()]
+    );
+    let mut expected_child = child.clone();
+    expected_child.parent_id = Some(target.id.clone());
+    assert_eq!(db.get_place(&child.id).unwrap(), expected_child);
+    let mut expected_jurisdiction = jurisdiction.clone();
+    expected_jurisdiction.place_id = target.id.clone();
+    assert_eq!(
+        db.list_jurisdictions().unwrap(),
+        vec![expected_jurisdiction]
+    );
+    let restored_path = root.join("restored.db");
+    kinforge_storage::recovery::restore(&points[0].path, &restored_path).unwrap();
+    let restored = kinforge_storage::Database::open_existing_current(&restored_path).unwrap();
+    assert_eq!(restored.get_place(&source.id).unwrap(), source);
+    assert_eq!(restored.get_place(&child.id).unwrap(), child);
+    assert_eq!(restored.get_event(&event.id).unwrap(), event);
+    assert_eq!(restored.list_jurisdictions().unwrap(), vec![jurisdiction]);
+    assert_eq!(
+        restored.list_citations_for_event(&event.id).unwrap(),
+        vec![citation]
+    );
+}

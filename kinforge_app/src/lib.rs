@@ -3,6 +3,7 @@ mod selected_transfer;
 use kinforge_config::{BackupPolicy, Config};
 use kinforge_core::{models::*, validation, KinforgeError, KinforgeResult};
 use kinforge_plugin_api::{PluginEvent, PluginRegistry};
+pub use kinforge_storage::repository::PlaceMergeReview;
 use kinforge_storage::{repository::DatabaseStats, Database, FtsPage, FtsResult};
 pub use person_merge::{MergeResult, MergeReview, MergeSide};
 pub use selected_transfer::{PreparedSelectedTransfer, SelectedTransferReceipt};
@@ -1003,6 +1004,30 @@ impl Application {
                 self.db.update_place(&updated)?;
             }
             Ok(updated)
+        })
+    }
+
+    pub fn review_place_merge(
+        &self,
+        source: &PlaceId,
+        target: &PlaceId,
+    ) -> KinforgeResult<PlaceMergeReview> {
+        self.db.review_place_merge(source, target)
+    }
+
+    pub fn commit_place_merge(&self, review: &PlaceMergeReview) -> KinforgeResult<Place> {
+        self.db.write_reserved(|| {
+            if self
+                .db
+                .review_place_merge(&review.source.id, &review.target.id)?
+                != *review
+            {
+                return Err(KinforgeError::Validation(
+                    "Locality records or dependencies changed; review again".into(),
+                ));
+            }
+            self.recovery_snapshot()?;
+            self.db.merge_place_checked(review)
         })
     }
 
