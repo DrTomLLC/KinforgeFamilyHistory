@@ -37,6 +37,8 @@ pub struct PlaceMergeReview {
     pub events: Vec<Event>,
     pub children: Vec<Place>,
     pub jurisdictions: Vec<JurisdictionRecord>,
+    pub locality_assertions: Vec<LocalityAssertion>,
+    pub target_locality_assertions: Vec<LocalityAssertion>,
 }
 
 pub struct Database {
@@ -165,6 +167,7 @@ impl Database {
             "evidence_claims",
             "research_cases",
             "jurisdictions",
+            "locality_assertions",
             "fts_index",
             "fts_state",
         ] {
@@ -217,6 +220,7 @@ impl Database {
             ("events", "idx_events_place", "place_id"),
             ("places", "idx_places_parent", "parent_id"),
             ("places", "idx_places_name", "name"),
+            ("locality_assertions", "idx_locality_assertions_place", "place_id"),
             ("sources", "idx_sources_repository", "repository_id"),
             (
                 "repository_holdings",
@@ -238,6 +242,13 @@ impl Database {
                     "Library is missing or has a damaged locality index {index}"
                 )));
             }
+        }
+        let valid_locality_fk: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('locality_assertions') WHERE [table]='places' AND [from]='place_id' AND [to]='id' AND on_delete='RESTRICT')",
+            [], |row| row.get(0),
+        ).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if !valid_locality_fk {
+            return Err(KinforgeError::Validation("Library is missing locality assertion link protection".into()));
         }
         let valid_repository_fk: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('sources') WHERE [table]='archival_repositories' AND [from]='repository_id' AND [to]='id' AND on_delete='RESTRICT')",
@@ -1249,7 +1260,9 @@ impl Database {
             let mut events = self.list_events_for_place(&source.id)?;
             events.sort_by_key(|e| e.id.as_str());
             let jurisdictions = self.list_jurisdictions_for_place(&source.id)?;
-            Ok(PlaceMergeReview { source, target, events, children, jurisdictions })
+            let locality_assertions = self.list_locality_assertions_for_place(&source.id)?;
+            let target_locality_assertions = self.list_locality_assertions_for_place(&target.id)?;
+            Ok(PlaceMergeReview { source, target, events, children, jurisdictions, locality_assertions, target_locality_assertions })
         })
     }
 
@@ -1280,6 +1293,16 @@ impl Database {
                 let changed = self.conn.execute("UPDATE jurisdictions SET place_id=?2,payload=?3 WHERE id=?1 AND place_id=?4", params![updated.id.as_str(),target,payload,source]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
                 if changed != 1 {
                     return Err(KinforgeError::Validation("Jurisdiction changed during locality consolidation".into()));
+                }
+            }
+            for record in &review.locality_assertions {
+                let mut updated = record.clone();
+                updated.place_id = review.target.id.clone();
+                updated.validate()?;
+                let payload = serde_json::to_string(&updated).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                let changed = self.conn.execute("UPDATE locality_assertions SET place_id=?2,payload=?3 WHERE id=?1 AND place_id=?4", params![updated.id.as_str(),target,payload,source]).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+                if changed != 1 {
+                    return Err(KinforgeError::Validation("Locality assertion changed during consolidation".into()));
                 }
             }
             self.delete_place(&review.source.id)?;
@@ -1493,6 +1516,76 @@ impl Database {
             if r.id.as_str() != id || r.place_id.as_str() != place {
                 return Err(KinforgeError::Storage(
                     "Jurisdiction identity mismatch".into(),
+                ));
+            }
+            r.validate()?;
+            out.push(r);
+        }
+        Ok(out)
+    }
+    pub fn insert_locality_assertion(&self, record: &LocalityAssertion) -> KinforgeResult<()> {
+        record.validate()?;
+        let payload =
+            serde_json::to_string(record).map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if payload.len() > 524288 {
+            return Err(KinforgeError::Validation("Oversized locality assertion".into()));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO locality_assertions(id,place_id,payload) VALUES(?1,?2,?3)",
+                params![record.id.as_str(), record.place_id.as_str(), payload],
+            )
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+    pub fn list_locality_assertions(&self) -> KinforgeResult<Vec<LocalityAssertion>> {
+        self.query_locality_assertions(
+            "SELECT id,place_id,payload FROM locality_assertions ORDER BY id",
+            [],
+        )
+    }
+
+    pub fn list_locality_assertions_for_place(
+        &self,
+        id: &PlaceId,
+    ) -> KinforgeResult<Vec<LocalityAssertion>> {
+        self.query_locality_assertions(
+            "SELECT id,place_id,payload FROM locality_assertions WHERE place_id=?1 ORDER BY id",
+            params![id.as_str()],
+        )
+    }
+
+    fn query_locality_assertions(
+        &self,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> KinforgeResult<Vec<LocalityAssertion>> {
+        let mut stmt = self
+            .conn
+            .prepare(sql)
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(parameters, |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, place, payload) = row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if payload.len() > 524288 {
+                return Err(KinforgeError::Storage(
+                    "Oversized locality_assertion record".into(),
+                ));
+            }
+            let r: LocalityAssertion = serde_json::from_str(&payload)
+                .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            if r.id.as_str() != id || r.place_id.as_str() != place {
+                return Err(KinforgeError::Storage(
+                    "Locality assertion identity mismatch".into(),
                 ));
             }
             r.validate()?;
@@ -3439,7 +3532,7 @@ mod tests {
         )
         .unwrap();
         db.insert_original(&original).unwrap();
-        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DROP TABLE person_group_members; DROP TABLE person_groups; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=18;").unwrap();
+        db.conn.execute_batch("CREATE TABLE managed_originals_v17 (media_id TEXT PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE, filename TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), data BLOB NOT NULL CHECK(length(data)<=33554432)); INSERT INTO managed_originals_v17 SELECT * FROM managed_originals; DROP TABLE managed_originals; ALTER TABLE managed_originals_v17 RENAME TO managed_originals; DROP TABLE person_group_members; DROP TABLE person_groups; DROP TABLE locality_assertions; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=18;").unwrap();
         let large = crate::originals::ManagedOriginal::new(
             new.id.clone(),
             "large.bin".into(),
@@ -3472,7 +3565,7 @@ mod tests {
                     .unwrap();
             }
         }
-        db.conn.execute_batch("DROP TABLE fts_state; DROP TABLE person_group_members; DROP TABLE person_groups; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
+        db.conn.execute_batch("DROP TABLE fts_state; DROP TABLE person_group_members; DROP TABLE person_groups; DROP TABLE locality_assertions; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=17; DELETE FROM fts_index; INSERT INTO fts_index(body,entity_type,entity_id) VALUES('staletoken','person','obsolete');").unwrap();
         run_migrations(&db.conn).unwrap();
         assert!(db.search_fulltext("staletoken").unwrap().is_empty());
         assert_eq!(
@@ -3658,7 +3751,7 @@ mod tests {
         let _cleanup = Cleanup(dir.clone());
         let path = dir.join("family.db");
         let db = Database::open(&path).unwrap();
-        db.conn.execute_batch("DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20;").unwrap();
+        db.conn.execute_batch("DROP TABLE locality_assertions; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20;").unwrap();
         let competitor =
             crate::open_file_connection(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .unwrap();
@@ -3731,7 +3824,7 @@ mod tests {
         };
         db.insert_jurisdiction(&jurisdiction).unwrap();
         let places = db.list_places().unwrap();
-        db.conn.execute_batch("DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20; CREATE INDEX idx_places_parent ON places(name);").unwrap();
+        db.conn.execute_batch("DROP TABLE locality_assertions; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20; CREATE INDEX idx_places_parent ON places(name);").unwrap();
         assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 19);
         assert!(run_migrations(&db.conn).is_err());
         assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 19);
@@ -3742,7 +3835,7 @@ mod tests {
             .unwrap();
         run_migrations(&db.conn).unwrap();
         run_migrations(&db.conn).unwrap();
-        assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 22);
+        assert_eq!(crate::migrations::schema_version(&db.conn).unwrap(), 23);
         assert_eq!(db.list_places().unwrap(), places);
         assert_eq!(db.get_person(&person.id).unwrap(), person);
         assert_eq!(db.list_events_for_place(&town.id).unwrap(), vec![event]);
@@ -3886,7 +3979,7 @@ mod tests {
         db.insert_person(&a).unwrap();
         db.insert_person(&b).unwrap();
         // Reconstruct v18 only on an isolated in-memory fixture.
-        db.conn.execute_batch("DROP TABLE person_group_members; DROP TABLE person_groups; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=19;").unwrap();
+        db.conn.execute_batch("DROP TABLE person_group_members; DROP TABLE person_groups; DROP TABLE locality_assertions; DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=19;").unwrap();
         run_migrations(&db.conn).unwrap();
         assert_eq!(db.get_person(&a.id).unwrap(), a);
         assert_eq!(db.get_person(&b.id).unwrap(), b);

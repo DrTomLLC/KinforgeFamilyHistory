@@ -51,3 +51,4 @@ define_id!(JurisdictionId);
 define_id!(PersonGroupId);
 
 define_id!(RepositoryId);
+define_id!(LocalityAssertionId);

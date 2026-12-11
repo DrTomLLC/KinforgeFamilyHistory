@@ -1058,6 +1058,21 @@ impl Application {
         })
     }
 
+    /// Append a separately sourced assertion only to the exact reviewed place.
+    /// Concurrent alternatives are retained; they never replace the recorded place.
+    pub fn add_locality_assertion(&self, original: &Place, record: &LocalityAssertion) -> KinforgeResult<()> {
+        record.validate()?;
+        self.db.write_reserved(|| {
+            if original.id != record.place_id || self.db.get_place(&original.id)? != *original {
+                return Err(KinforgeError::Validation("Locality changed since review; reopen and review".into()));
+            }
+            if self.db.list_locality_assertions_for_place(&original.id)?.iter().any(|old| old.same_assertion(record)) {
+                return Err(KinforgeError::Validation("Identical locality assertion already exists".into()));
+            }
+            self.db.insert_locality_assertion(record)
+        })
+    }
+
     pub fn review_place_merge(
         &self,
         source: &PlaceId,
