@@ -44,12 +44,24 @@ impl Database {
     /// Switch to an already initialized library without creating or migrating
     /// a file. Older libraries require the explicit protected startup workflow.
     pub fn open_existing_current<P: AsRef<Path>>(path: P) -> KinforgeResult<Self> {
+        Self::open_existing_with_access(path.as_ref(), false)
+    }
+
+    /// Inspect an existing current-schema library without write access,
+    /// creation, migration, repair, or a journal-mode transition.
+    pub fn open_existing_read_only<P: AsRef<Path>>(path: P) -> KinforgeResult<Self> {
+        Self::open_existing_with_access(path.as_ref(), true)
+    }
+
+    fn open_existing_with_access(path: &Path, read_only: bool) -> KinforgeResult<Self> {
         use rusqlite::OpenFlags;
-        let conn = crate::open_file_connection(
-            path.as_ref(),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let access = if read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        };
+        let conn = crate::open_file_connection(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         let version = crate::migrations::schema_version(&conn)
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         if version != crate::migrations::CURRENT_SCHEMA_VERSION {
@@ -145,8 +157,12 @@ impl Database {
                 ));
             }
         }
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        conn.execute_batch(if read_only {
+            "PRAGMA query_only = ON; PRAGMA foreign_keys = ON;"
+        } else {
+            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;"
+        })
+        .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         Ok(Self { conn })
     }
 
@@ -3080,6 +3096,56 @@ mod tests {
     }
 
     #[test]
+    fn read_only_existing_library_refuses_writes_and_preserves_journal_mode() {
+        let dir = std::env::temp_dir().join(format!("kf-read-only-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("library.db");
+        let db = Database::open(&path).unwrap();
+        let person = make_person("Existing", "Person", Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        db.conn
+            .execute_batch("PRAGMA journal_mode = DELETE;")
+            .unwrap();
+        drop(db);
+        let bytes = std::fs::read(&path).unwrap();
+        let reader = Database::open_existing_read_only(&path).unwrap();
+        assert!(reader.conn.is_readonly("main").unwrap());
+        let mode: String = reader
+            .conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+        assert_eq!(
+            reader.atomic(|| reader.list_people()).unwrap(),
+            vec![person.clone()]
+        );
+        assert!(reader
+            .insert_person(&make_person("Rejected", "Write", Sex::Unknown))
+            .is_err());
+        assert!(reader.delete_person(&person.id).is_err());
+        // Disabling the additional connection guard must not grant write access.
+        reader
+            .conn
+            .execute_batch("PRAGMA query_only = OFF;")
+            .unwrap();
+        assert!(reader.delete_person(&person.id).is_err());
+        drop(reader);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!path.with_extension("db-wal").exists());
+        assert!(!path.with_extension("db-journal").exists());
+        let missing = dir.join("missing.db");
+        assert!(Database::open_existing_read_only(&missing).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
     fn existing_library_rejects_incomplete_schema_and_orphaned_records_without_repair() {
         let dir =
             std::env::temp_dir().join(format!("kinforge-switch-validation-{}", Uuid::new_v4()));
@@ -3106,6 +3172,7 @@ mod tests {
             drop(db);
             let before = std::fs::read(&path).unwrap();
             assert!(Database::open_existing_current(&path).is_err(),"{name} must be rejected");
+            assert!(Database::open_existing_read_only(&path).is_err(),"{name} must be rejected for preview");
             assert_eq!(std::fs::read(&path).unwrap(),before,"{name} must not be repaired implicitly");
         }
         let good = dir.join("good.db");

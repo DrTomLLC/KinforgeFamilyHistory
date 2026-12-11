@@ -90,7 +90,16 @@ impl Application {
 
     /// Open a current-schema library for a session switch. No implicit creation,
     /// migration or change to the persisted configuration is permitted here.
-    pub fn open_existing_desktop(mut config: Config) -> KinforgeResult<Self> {
+    pub fn open_existing_desktop(config: Config) -> KinforgeResult<Self> {
+        Self::open_existing_library(config, false)
+    }
+
+    /// Open an existing local library for an inspection-only workflow.
+    pub fn open_existing_read_only(config: Config) -> KinforgeResult<Self> {
+        Self::open_existing_library(config, true)
+    }
+
+    fn open_existing_library(mut config: Config, read_only: bool) -> KinforgeResult<Self> {
         config.validate()?;
         config.database_path = std::fs::canonicalize(&config.database_path)?;
         if !config.database_path.is_file() {
@@ -121,7 +130,11 @@ impl Application {
                 "Restore the snapshot to a separate local library first".into(),
             ));
         }
-        let db = Database::open_existing_current(&config.database_path)?;
+        let db = if read_only {
+            Database::open_existing_read_only(&config.database_path)?
+        } else {
+            Database::open_existing_current(&config.database_path)?
+        };
         Ok(Self {
             db,
             config,

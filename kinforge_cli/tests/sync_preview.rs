@@ -57,6 +57,7 @@ fn preview_existing_file_and_pull_exact_generation() {
     drop(dest);
     let path = generation.to_str().unwrap();
     let before = std::fs::read(&generation).unwrap();
+    let destination_before = std::fs::read(&destination).unwrap();
     let preview = f.run(&destination, &["sync", "preview", path]);
     assert!(
         preview.status.success(),
@@ -66,6 +67,7 @@ fn preview_existing_file_and_pull_exact_generation() {
     let stdout = String::from_utf8_lossy(&preview.stdout);
     assert!(stdout.contains("Records to add: 1"));
     assert!(stdout.contains("Identical records to skip: 0"));
+    assert_eq!(std::fs::read(&destination).unwrap(), destination_before);
     assert_eq!(
         Database::open_existing_current(&destination)
             .unwrap()

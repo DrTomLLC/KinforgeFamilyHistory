@@ -158,7 +158,7 @@ fn main() -> Result<()> {
     // A transfer preview is not permission to initialize, migrate, or back up
     // a library. Require an existing current-schema database.
     let app = if matches!(&cli.command, Commands::Sync(SyncCommands::Preview { .. })) {
-        Application::open_existing_desktop(config)?
+        Application::open_existing_read_only(config)?
     } else {
         Application::open(config)?
     };
