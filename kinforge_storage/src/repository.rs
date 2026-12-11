@@ -848,25 +848,40 @@ impl Database {
             })
     }
 
+    /// Hydrate the entire place directory from one SQLite statement and snapshot.
     pub fn list_places(&self) -> KinforgeResult<Vec<Place>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM places ORDER BY name")
+            .prepare("SELECT id, name, latitude, longitude, parent_id FROM places ORDER BY name, id")
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        let ids: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
-
-        ids.iter()
-            .map(|id| {
-                let pid =
-                    PlaceId::from_str(id).map_err(|e| KinforgeError::Storage(e.to_string()))?;
-                self.get_place(&pid)
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<f64>>(2)?,
+                    row.get::<_, Option<f64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
             })
-            .collect()
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        rows.map(|row| {
+            let (id, name, latitude, longitude, parent) =
+                row.map_err(|e| KinforgeError::Storage(e.to_string()))?;
+            Ok(Place {
+                id: PlaceId::from_str(&id)
+                    .map_err(|e| KinforgeError::Storage(e.to_string()))?,
+                name,
+                latitude,
+                longitude,
+                parent_id: parent
+                    .as_deref()
+                    .map(PlaceId::from_str)
+                    .transpose()
+                    .map_err(|e| KinforgeError::Storage(e.to_string()))?,
+            })
+        })
+        .collect()
     }
 
     pub fn delete_place(&self, id: &PlaceId) -> KinforgeResult<()> {

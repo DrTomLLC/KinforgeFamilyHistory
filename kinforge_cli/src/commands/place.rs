@@ -171,7 +171,8 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
             parent,
         } => {
             let pid = app.resolve_place_id(&id)?;
-            let mut place = app.get_place(&pid)?;
+            let original = app.get_place(&pid)?;
+            let mut place = original.clone();
             if let Some(n) = name {
                 place.name = n;
             }
@@ -184,7 +185,7 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
             if let Some(ref p) = parent {
                 place.parent_id = Some(app.resolve_place_id(p)?);
             }
-            app.update_place(place)?;
+            app.update_place_checked(&original, place)?;
             println!("{} {}", "Updated:".green().bold(), id.bright_black());
         }
 
