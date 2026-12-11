@@ -27,6 +27,7 @@ mod print_report;
 mod problem_workspace;
 mod profile;
 mod recent_libraries;
+mod repository_directory;
 mod research_dashboard;
 mod selected_transfer;
 mod spatial_mesh;
@@ -672,6 +673,9 @@ struct KinforgeApp {
     // Sources
     sources: Vec<Source>,
     sources_search: String,
+    repository_directory_open: bool,
+    repository_query: String,
+    repository_filter: Option<Option<String>>,
     selected_source: Option<SourceId>,
     source_edit: Option<SourceEdit>,
     citation_event: Option<EventId>,
@@ -792,6 +796,9 @@ impl KinforgeApp {
             status_msg: String::new(),
             sources: Vec::new(),
             sources_search: String::new(),
+            repository_directory_open: false,
+            repository_query: String::new(),
+            repository_filter: None,
             selected_source: None,
             source_edit: None,
             citation_event: None,
@@ -987,6 +994,9 @@ impl KinforgeApp {
                 self.place_usage = None;
                 self.place_filter.clear();
                 self.place_name_only = false;
+                self.repository_directory_open = false;
+                self.repository_query.clear();
+                self.repository_filter = None;
                 self.app = Some(a);
                 if self.remember_recent_libraries {
                     self.write_recent_history(true, true);
@@ -3777,12 +3787,81 @@ impl KinforgeApp {
 // ── Sources tab ───────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
+    fn tab_repository_directory(&mut self, root: &mut egui::Ui) {
+        let mut chosen = None;
+        let mut back = false;
+        let editing = self.has_open_editor();
+        egui::CentralPanel::default().show_inside(root, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                back = tracked_control(ui.button("All sources"), "repository:back").clicked();
+                ui.heading("Archival repositories");
+            });
+            ui.small("Grouped by identical recorded descriptions, not established shared repository identities. Address and contact text is retained verbatim.");
+            tracked_control(ui.add(egui::TextEdit::singleline(&mut self.repository_query).hint_text("Find repository or recorded address")), "repository:search");
+            let groups = repository_directory::groups(&self.sources, &self.repository_query);
+            ui.label(format!("{} matching descriptions", groups.len()));
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (index, group) in groups.iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        ui.group(|ui| {
+                            ui.label(group.description.unwrap_or("No repository recorded"));
+                            ui.label(format!("{} source records", group.sources.len()));
+                            if tracked_control(ui.add_enabled(!editing, egui::Button::new("Show linked sources")), &format!("repository:group:{index}")).clicked() {
+                                chosen = Some((group.description.map(str::to_owned), None));
+                            }
+                            egui::CollapsingHeader::new("Linked source records").id_salt("linked").show(ui, |ui| {
+                                for source in &group.sources {
+                                    ui.push_id(source.id.as_str(), |ui| {
+                                        if tracked_control(ui.add_enabled(!editing, egui::Button::new(&source.title)), &format!("repository:source:{}", source.id)).on_hover_text(source.id.as_str()).clicked() {
+                                            chosen = Some((group.description.map(str::to_owned), Some(source.id.clone())));
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    });
+                }
+            });
+        });
+        if let Some((description, source)) = chosen {
+            self.repository_filter = Some(description);
+            self.selected_source = source;
+            self.sources_search.clear();
+            self.repository_directory_open = false;
+        } else if back {
+            self.repository_directory_open = false;
+            self.repository_filter = None;
+        }
+    }
+
     fn tab_sources(&mut self, root: &mut egui::Ui) {
+        if self.repository_directory_open {
+            self.tab_repository_directory(root);
+            return;
+        }
+        let editing = self.has_open_editor();
         egui::Panel::left("sources_list")
             .resizable(true)
             .default_size(300.0)
             .show_inside(root, |ui| {
                 ui.heading("Sources");
+                if tracked_control(
+                    ui.add_enabled(!editing, egui::Button::new("Repositories")),
+                    "source:repositories",
+                )
+                .clicked()
+                {
+                    self.repository_directory_open = true;
+                    self.repository_query.clear();
+                }
+                if self.repository_filter.is_some() {
+                    ui.small("Exact repository description filter active");
+                    if tracked_control(ui.button("Clear repository filter"), "repository:clear")
+                        .clicked()
+                    {
+                        self.repository_filter = None;
+                    }
+                }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.sources_search)
                         .hint_text("Find title, repository, year..."),
@@ -3794,7 +3873,14 @@ impl KinforgeApp {
                 let matches: Vec<_> = self
                     .sources
                     .iter()
-                    .filter(|source| source_matches(source, &query))
+                    .filter(|source| repository_directory::matches(source, &self.repository_filter))
+                    .filter(
+                        |source| match repository_directory::source_id_query(&query) {
+                            Some(Some(id)) => source.id == id,
+                            Some(None) => false,
+                            None => source_matches(source, &query),
+                        },
+                    )
                     .collect();
                 ui.small(format!(
                     "{} / {} sources",
@@ -3806,12 +3892,15 @@ impl KinforgeApp {
                         ui.label("No matching sources.");
                     }
                     for source in matches {
-                        if ui
-                            .selectable_label(
+                        if tracked_control(
+                            ui.selectable_label(
                                 self.selected_source.as_ref() == Some(&source.id),
                                 &source.title,
-                            )
-                            .clicked()
+                            ),
+                            &format!("source:select:{}", source.id),
+                        )
+                        .on_hover_text(source.id.as_str())
+                        .clicked()
                         {
                             self.selected_source = Some(source.id.clone());
                         }
@@ -4470,7 +4559,8 @@ impl KinforgeApp {
                     edit_optional(ui, "Publication", &mut edit.draft.publication, false);
                     ui.label("Year (optional)");
                     tracked_control(ui.text_edit_singleline(&mut edit.year_text), "source:year");
-                    edit_optional(ui, "Repository", &mut edit.draft.repository, false);
+                    ui.small("Preserve the recorded repository name, address, contact details and original wording.");
+                    edit_optional(ui, "Repository", &mut edit.draft.repository, true);
                     edit_optional(
                         ui,
                         "Notes / diplomatic transcription",
@@ -4501,6 +4591,7 @@ impl KinforgeApp {
                 match result {
                     Ok(source) => {
                         self.selected_source = Some(source.id);
+                        self.repository_filter = None;
                         self.refresh_sources();
                         self.status_msg = "Source saved.".into();
                     }
@@ -8584,6 +8675,59 @@ mod full_window_acceptance {
             restored_app.list_events_for_person(&person.id).unwrap(),
             events
         );
+    }
+
+    #[test]
+    fn repository_directory_opens_exact_source_and_preserves_address_text() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let mut a = Source::new("Same title");
+        a.repository = Some("Archive A\nADDR: 12 Main St\nCITY: Town".into());
+        let mut b = a.clone();
+        b.id = SourceId::new();
+        let mut c = Source::new("Same title");
+        c.repository = Some("Archive A\nADDR: 14 Main St\nCITY: Town".into());
+        for record in [&a, &b, &c] {
+            db.insert_source(record).unwrap();
+        }
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_sources();
+        ui.current_tab = Tab::Sources;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "source:repositories");
+        click(&ctx, &mut ui, size, "repository:search");
+        frame(
+            &ctx,
+            &mut ui,
+            size,
+            vec![egui::Event::Text("12 Main".into())],
+        );
+        click(&ctx, &mut ui, size, "repository:group:0");
+        assert_eq!(ui.repository_filter, Some(a.repository.clone()));
+        frame(&ctx, &mut ui, size, vec![]);
+        ACTION_RECTS.with(|rects| {
+            let rects = rects.borrow();
+            assert!(rects.contains_key(&format!("source:select:{}", a.id)));
+            assert!(rects.contains_key(&format!("source:select:{}", b.id)));
+            assert!(!rects.contains_key(&format!("source:select:{}", c.id)));
+        });
+        click(&ctx, &mut ui, size, &format!("source:select:{}", b.id));
+        assert_eq!(ui.selected_source, Some(b.id.clone()));
+        click(&ctx, &mut ui, size, "Edit source");
+        assert_eq!(
+            ui.source_edit.as_ref().unwrap().draft.repository,
+            b.repository
+        );
+        click(&ctx, &mut ui, size, "Save source");
+        assert!(ui.source_edit.is_none(), "{}", ui.status_msg);
+        let db = ui.app.as_ref().unwrap().database();
+        assert_eq!(db.get_source(&a.id).unwrap(), a);
+        assert_eq!(db.get_source(&b.id).unwrap(), b);
+        assert_eq!(db.get_source(&c.id).unwrap(), c);
+        assert!(ui.repository_filter.is_none());
     }
 
     #[test]
