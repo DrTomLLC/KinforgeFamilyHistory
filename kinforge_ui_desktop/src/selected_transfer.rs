@@ -1,9 +1,14 @@
 //! Explicit selection and review of a protected local-library transfer.
 use eframe::egui;
-use kinforge_app::{Application, PreparedSelectedTransfer};
+use kinforge_app::{Application, PreparedSelectedTransfer, SelectedTransferReceipt};
 use kinforge_core::models::{Person, PersonId};
 use kinforge_import_export::json::ArchiveCounts;
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, path::PathBuf, thread::JoinHandle, time::Duration};
+
+enum Job {
+    Prepare(JoinHandle<Result<PreparedSelectedTransfer, String>>),
+    Apply(JoinHandle<Result<SelectedTransferReceipt, String>>),
+}
 
 #[derive(Default)]
 pub(crate) struct Workspace {
@@ -12,6 +17,8 @@ pub(crate) struct Workspace {
     destination: String,
     review: Option<PreparedSelectedTransfer>,
     acknowledged: bool,
+    job: Option<Job>,
+    receipt: Option<SelectedTransferReceipt>,
     error: Option<String>,
 }
 
@@ -22,24 +29,45 @@ impl Workspace {
         state
     }
 
+    pub(crate) fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     fn prepare(&mut self, app: &Application) {
+        if self.busy() {
+            return;
+        }
         self.acknowledged = false;
+        self.review = None;
+        self.error = None;
         let mut ids: Vec<_> = self.selected.iter().cloned().collect();
         ids.sort_by_key(PersonId::as_str);
-        match app.prepare_selected_transfer(&ids, Path::new(self.destination.trim())) {
-            Ok(review) => {
-                self.review = Some(review);
-                self.error = None;
+        let path = PathBuf::from(self.destination.trim());
+        if !app.database().is_file_backed() {
+            // In-memory fixtures cannot be reopened on another connection.
+            match app.prepare_selected_transfer(&ids, &path) {
+                Ok(review) => self.review = Some(review),
+                Err(error) => self.error = Some(error.to_string()),
             }
-            Err(error) => {
-                self.review = None;
-                self.error = Some(error.to_string());
-            }
+            return;
+        }
+        let config = app.config.clone();
+        match std::thread::Builder::new()
+            .name("kinforge-transfer-review".into())
+            .spawn(move || {
+                let source =
+                    Application::open_existing_read_only(config).map_err(|e| e.to_string())?;
+                source
+                    .prepare_selected_transfer(&ids, &path)
+                    .map_err(|e| e.to_string())
+            }) {
+            Ok(job) => self.job = Some(Job::Prepare(job)),
+            Err(e) => self.error = Some(format!("Cannot start transfer review: {e}")),
         }
     }
 
-    fn apply(&mut self) -> Result<String, String> {
-        if !self.acknowledged {
+    fn apply(&mut self) -> Result<(), String> {
+        if self.busy() || !self.acknowledged {
             return Err("Acknowledge the reviewed exclusions before copying.".into());
         }
         let review = self
@@ -47,11 +75,35 @@ impl Workspace {
             .take()
             .ok_or("Prepare a transfer review first.")?;
         self.acknowledged = false;
-        let destination = review.destination_path().display().to_string();
-        review.apply().map(|stats| format!(
-            "Copied {} records; {} identical records skipped. Destination: {}. Source library unchanged.",
-            stats.inserted, stats.identical, destination
-        )).map_err(|e| e.to_string())
+        let job = std::thread::Builder::new()
+            .name("kinforge-transfer-copy".into())
+            .spawn(move || review.apply_with_receipt().map_err(|e| e.to_string()))
+            .map_err(|e| format!("Cannot start transfer: {e}"))?;
+        self.job = Some(Job::Apply(job));
+        Ok(())
+    }
+
+    fn poll(&mut self) {
+        let finished = match &self.job {
+            Some(Job::Prepare(job)) => job.is_finished(),
+            Some(Job::Apply(job)) => job.is_finished(),
+            None => false,
+        };
+        if !finished {
+            return;
+        }
+        match self.job.take().expect("finished transfer job") {
+            Job::Prepare(job) => match job.join() {
+                Ok(Ok(review)) => self.review = Some(review),
+                Ok(Err(error)) => self.error = Some(error),
+                Err(_) => self.error = Some("Transfer review worker stopped unexpectedly.".into()),
+            },
+            Job::Apply(job) => match job.join() {
+                Ok(Ok(receipt)) => self.receipt = Some(receipt),
+                Ok(Err(error)) => self.error = Some(error),
+                Err(_) => self.error = Some("Transfer worker stopped unexpectedly; inspect destination and recovery points before retrying.".into()),
+            },
+        }
     }
 
     pub(crate) fn show(
@@ -60,6 +112,50 @@ impl Workspace {
         app: &Application,
         people: &[Person],
     ) -> Option<String> {
+        self.poll();
+        if self.busy() {
+            root.ctx().request_repaint_after(Duration::from_millis(100));
+            egui::CentralPanel::default().show_inside(root, |ui| {
+                ui.heading("Copy selected people");
+                ui.spinner();
+                ui.label(match self.job.as_ref() {
+                    Some(Job::Prepare(_)) => "Preparing read-only transfer review...",
+                    _ => "Verifying recovery point and applying the protected transfer...",
+                });
+                ui.label(
+                    "Library changes and closing are disabled while this operation completes.",
+                );
+            });
+            return None;
+        }
+        if let Some(receipt) = &self.receipt {
+            let mut done = false;
+            egui::CentralPanel::default().show_inside(root, |ui| {
+                ui.heading("Transfer completed");
+                ui.label(format!(
+                    "Added {} records; skipped {} identical records.",
+                    receipt.stats.inserted, receipt.stats.identical
+                ));
+                ui.label(format!("Destination: {}", receipt.destination.display()));
+                if let Some(point) = &receipt.recovery_point {
+                    ui.label("Verified pre-transfer recovery point:");
+                    ui.label(point.display().to_string());
+                    if ui.button("Copy recovery point path").clicked() {
+                        ui.ctx().copy_text(point.display().to_string());
+                    }
+                } else {
+                    ui.label("No records changed; no new recovery point required.");
+                }
+                done = ui.button("Done").clicked();
+            });
+            return done.then(|| {
+                format!(
+                    "Copied {} records to {}. Source library unchanged.",
+                    receipt.stats.inserted,
+                    receipt.destination.display()
+                )
+            });
+        }
         let mut cancel = false;
         let mut prepare = false;
         let mut back = false;
@@ -145,12 +241,30 @@ impl Workspace {
             self.prepare(app);
         }
         if apply {
-            match self.apply() {
-                Ok(status) => return Some(status),
-                Err(error) => self.error = Some(error),
+            if let Err(error) = self.apply() {
+                self.error = Some(error);
             }
         }
+        if self.busy() {
+            root.ctx().request_repaint();
+        }
         None
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        // Never detach an authorized destination writer during shutdown.
+        if let Some(job) = self.job.take() {
+            match job {
+                Job::Prepare(job) => {
+                    let _ = job.join();
+                }
+                Job::Apply(job) => {
+                    let _ = job.join();
+                }
+            }
+        }
     }
 }
 
@@ -204,7 +318,12 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(dir.clone());
-        let source = Application::open_in_memory().unwrap();
+        let source = Application::open(Config {
+            database_path: dir.join("source.db"),
+            backup_on_open: false,
+            ..Config::default()
+        })
+        .unwrap();
         let person = source
             .add_person(Some("Selected"), None, Sex::Unknown, None)
             .unwrap();
@@ -218,6 +337,15 @@ mod tests {
         let mut state = Workspace::new(Some(&person.id));
         state.destination = path.display().to_string();
         state.prepare(&source);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while state.busy() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "review worker did not finish"
+            );
+            state.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(state.review.is_some(), "{:?}", state.error);
         assert_eq!(
             state.review.as_ref().unwrap().people(),
@@ -244,9 +372,31 @@ mod tests {
         let mut state = Workspace::new(Some(&person.id));
         state.destination = path.display().to_string();
         state.prepare(&source);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while state.busy() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "review worker did not finish"
+            );
+            state.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(state.review.is_some());
         state.acknowledged = true;
-        assert!(state.apply().unwrap().contains("Copied 1 records"));
+        state.apply().unwrap();
+        assert!(state.busy());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while state.busy() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not finish"
+            );
+            state.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let receipt = state.receipt.as_ref().expect("committed transfer receipt");
+        assert_eq!(receipt.stats.inserted, 1);
+        assert!(receipt.recovery_point.as_ref().unwrap().is_file());
         assert_eq!(destination.get_person(&person.id).unwrap(), person);
         assert!(state.apply().is_err());
     }

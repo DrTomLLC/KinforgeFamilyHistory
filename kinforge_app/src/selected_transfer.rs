@@ -16,6 +16,14 @@ pub struct PreparedSelectedTransfer {
     reconciliation: AdditiveMergeStats,
 }
 
+/// Successful commit receipt. No recovery point is necessary for a no-op.
+#[derive(Debug)]
+pub struct SelectedTransferReceipt {
+    pub stats: AdditiveMergeStats,
+    pub destination: std::path::PathBuf,
+    pub recovery_point: Option<std::path::PathBuf>,
+}
+
 fn stale() -> KinforgeError {
     KinforgeError::Validation("Destination changed after review; prepare the transfer again".into())
 }
@@ -80,6 +88,10 @@ impl PreparedSelectedTransfer {
     /// writer before checking freshness and capturing the recovery preimage.
     /// Any failure rolls back the entire additive operation.
     pub fn apply(self) -> KinforgeResult<AdditiveMergeStats> {
+        self.apply_with_receipt().map(|receipt| receipt.stats)
+    }
+
+    pub fn apply_with_receipt(self) -> KinforgeResult<SelectedTransferReceipt> {
         let Self {
             destination,
             identity,
@@ -104,15 +116,26 @@ impl PreparedSelectedTransfer {
                 return Err(stale());
             }
             if reconciliation.inserted == 0 {
-                return Ok(reconciliation);
+                return Ok(SelectedTransferReceipt {
+                    stats: reconciliation,
+                    destination: writer.config.database_path.clone(),
+                    recovery_point: None,
+                });
             }
-            writer.recovery_snapshot()?;
+            let recovery_point = kinforge_storage::recovery::capture(
+                &writer.config.database_path,
+                &writer.recovery_directory()?,
+            )?;
             check()?;
             let result = archive.merge_additive(&writer.db)?;
             if result != reconciliation {
                 return Err(stale());
             }
-            Ok(result)
+            Ok(SelectedTransferReceipt {
+                stats: result,
+                destination: writer.config.database_path.clone(),
+                recovery_point: Some(recovery_point),
+            })
         })
     }
 }

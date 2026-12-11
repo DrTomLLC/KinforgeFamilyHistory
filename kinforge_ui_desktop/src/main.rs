@@ -1485,7 +1485,15 @@ impl KinforgeApp {
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.selected_transfer = None;
+            if self
+                .selected_transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.busy())
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                self.selected_transfer = None;
+            }
         }
         if let Some(transfer) = self.selected_transfer.as_mut() {
             if let Some(app) = &self.app {

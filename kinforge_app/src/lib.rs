@@ -5,7 +5,7 @@ use kinforge_core::{models::*, validation, KinforgeError, KinforgeResult};
 use kinforge_plugin_api::{PluginEvent, PluginRegistry};
 use kinforge_storage::{repository::DatabaseStats, Database, FtsPage, FtsResult};
 pub use person_merge::{MergeResult, MergeReview, MergeSide};
-pub use selected_transfer::PreparedSelectedTransfer;
+pub use selected_transfer::{PreparedSelectedTransfer, SelectedTransferReceipt};
 use std::path::Path;
 use std::sync::Mutex;
 pub mod archive_review;
