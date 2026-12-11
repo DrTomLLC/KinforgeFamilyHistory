@@ -4,7 +4,7 @@ use colored::Colorize;
 use kinforge_app::Application;
 use kinforge_core::{
     calendar::CivilDate,
-    models::{LocalityAssertion, LocalityAssertionId, LocalityValue},
+    models::{LocalityAssertion, LocalityAssertionId, LocalityDateCoverage, LocalityValue},
 };
 
 #[derive(Subcommand)]
@@ -62,7 +62,12 @@ pub enum PlaceCommands {
         notes: Option<String>,
     },
     /// Search separately sourced alternate names.
-    SearchAliases { query: String },
+    SearchAliases {
+        query: String,
+        /// Filter by civil date; incomplete bounds remain explicitly possible matches.
+        #[arg(long)]
+        on: Option<String>,
+    },
     /// Update a place's name, coordinates, or parent
     Update {
         id: String,
@@ -160,20 +165,27 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
             app.add_locality_assertion(&place, &record)?;
             println!("Added locality assertion {}", record.id);
         }
-        PlaceCommands::SearchAliases { query } => {
+        PlaceCommands::SearchAliases { query, on } => {
+            let date = optional_date(on)?;
             let query = query.trim().to_lowercase();
             anyhow::ensure!(!query.is_empty(), "Enter a nonempty alias search");
             for record in app.database().list_locality_assertions()? {
                 if matches!(&record.value, LocalityValue::Name{text,..} if text.to_lowercase().contains(&query))
+                    && date.is_none_or(|d| {
+                        record.date_coverage(d) != LocalityDateCoverage::OutsideRecordedBounds
+                    })
                 {
                     let place = app.get_place(&record.place_id)?;
                     println!(
-                        "{} | {} | {} | {} | Source: {}",
+                        "{} | {} | {} | {} | Source: {} | Assertion: {}{}",
                         place.id,
                         place.name,
                         record.description(),
                         record.recorded_period(),
-                        record.provenance
+                        record.provenance,
+                        record.id,
+                        date.map(|d| format!(" | {}", record.date_coverage(d).label()))
+                            .unwrap_or_default()
                     );
                 }
             }

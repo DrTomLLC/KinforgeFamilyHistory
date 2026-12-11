@@ -4451,7 +4451,7 @@ impl KinforgeApp {
                     self.place_edit = Some(PlaceEdit::new(None));
                 }
             });
-            ui.small("Search ignores case, punctuation and spacing. Use alias: name or jurisdiction: name for separately sourced assertions, not proof of identity.");
+            ui.small("Search ignores case, punctuation and spacing. Use alias: name or jurisdiction: name; append @ YYYY-MM-DD to filter recorded dates. Incomplete alias bounds remain possible matches, not proof of identity.");
             let Some(app) = &self.app else { return };
             if let Err(e) = self.place_directory.refresh(app) {
                 ui.colored_label(egui::Color32::RED, e.to_string());
@@ -4459,6 +4459,7 @@ impl KinforgeApp {
             }
             self.place_directory.filter(&self.place_filter, self.place_name_only);
             let directory = &self.place_directory;
+            if let Some(error) = &directory.query_error { ui.colored_label(egui::Color32::RED, error); }
             ui.label(format!("{} of {} recorded places", directory.filtered.len(), directory.entries.len()));
             egui::ScrollArea::vertical().auto_shrink([false,false]).show_rows(ui, 28.0, directory.filtered.len(), |ui, visible| {
                 for &index in &directory.filtered[visible] {
@@ -4478,8 +4479,14 @@ impl KinforgeApp {
                             };
                             let matched = entry.jurisdiction_matches(&self.place_filter);
                             let aliases = entry.alias_matches(&self.place_filter);
+                            let date = place_directory::evidence_query(&self.place_filter).ok().flatten().and_then(|q| q.date);
                             let evidence = if !aliases.is_empty() {
-                                format!(" | {} recorded name assertion(s)", aliases.len())
+                                if let Some(date) = date {
+                                    let unknown = aliases.iter().filter(|r| r.date_coverage(date) == kinforge_core::models::LocalityDateCoverage::UnknownBounds).count();
+                                    format!(" | {} within bounds; {} possible (incomplete bounds)", aliases.len() - unknown, unknown)
+                                } else {
+                                    format!(" | {} recorded name assertion(s)", aliases.len())
+                                }
                             } else if matched.is_empty() {
                                 String::new()
                             } else {
@@ -4488,6 +4495,7 @@ impl KinforgeApp {
                             let mut detail = format!("{}\nExact place ID: {}", entry.label, place.id);
                             for record in aliases {
                                 detail.push_str(&format!("\n{} | {}\nSource: {}",record.description(),record.recorded_period(),record.provenance));
+                                if let Some(date) = date { detail.push_str(&format!("\n{}", record.date_coverage(date).label())); }
                             }
                             for record in matched {
                                 detail.push_str(&format!("\n{} ({}; {} to {})\nSource: {}", record.name, record.category, record.from, record.to, record.provenance));
@@ -8261,7 +8269,7 @@ mod full_window_acceptance {
             &ctx,
             &mut ui,
             size,
-            vec![egui::Event::Text("alias: alte stadt".into())],
+            vec![egui::Event::Text("alias: alte stadt @ 1837-12-10".into())],
         );
         frame(&ctx, &mut ui, size, vec![]);
         assert_eq!(ui.place_directory.filtered.len(), 1);

@@ -1,7 +1,10 @@
 //! Cached place directory. Search normalization never modifies recorded names.
 use kinforge_app::Application;
 use kinforge_core::{
-    models::{JurisdictionRecord, LocalityAssertion, LocalityValue, Place, PlaceId},
+    calendar::CivilDate,
+    models::{
+        JurisdictionRecord, LocalityAssertion, LocalityDateCoverage, LocalityValue, Place, PlaceId,
+    },
     KinforgeError, KinforgeResult,
 };
 use std::collections::{HashMap, HashSet};
@@ -21,6 +24,7 @@ pub(super) struct Directory {
     pub(super) entries: Vec<Entry>,
     query: Option<(String, bool)>,
     pub(super) filtered: Vec<usize>,
+    pub(super) query_error: Option<String>,
 }
 
 // Case and punctuation/spacing tolerant only. Do not strip accents, translate,
@@ -42,41 +46,81 @@ fn search_key(value: &str) -> String {
     result
 }
 
-/// Explicit evidence search is distinct from recorded-name similarity.
-fn jurisdiction_key(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    let prefix = "jurisdiction:";
-    raw.get(..prefix.len())
-        .filter(|p| p.eq_ignore_ascii_case(prefix))
-        .map(|_| search_key(&raw[prefix.len()..]))
+/// Explicit evidence searches never resolve historical identity automatically.
+#[derive(Debug)]
+pub(super) struct EvidenceQuery {
+    name: String,
+    pub(super) date: Option<CivilDate>,
+    alias: bool,
 }
 
-fn alias_key(raw: &str) -> Option<String> {
+pub(super) fn evidence_query(raw: &str) -> Result<Option<EvidenceQuery>, &'static str> {
     let raw = raw.trim();
-    let prefix = "alias:";
-    raw.get(..prefix.len())
-        .filter(|p| p.eq_ignore_ascii_case(prefix))
-        .map(|_| search_key(&raw[prefix.len()..]))
+    let (alias, rest) = if raw
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("alias:"))
+    {
+        (true, &raw[6..])
+    } else if raw
+        .get(..13)
+        .is_some_and(|p| p.eq_ignore_ascii_case("jurisdiction:"))
+    {
+        (false, &raw[13..])
+    } else {
+        return Ok(None);
+    };
+    let (name, date) = match rest.rsplit_once('@') {
+        Some((name, date)) => (
+            name,
+            Some(
+                CivilDate::parse_iso(date.trim())
+                    .map_err(|_| "Use a valid civil date after @ (YYYY-MM-DD)")?,
+            ),
+        ),
+        None => (rest, None),
+    };
+    let name = search_key(name);
+    if name.is_empty() {
+        return Err("Enter a locality name or jurisdiction after the search prefix");
+    }
+    Ok(Some(EvidenceQuery { name, date, alias }))
+}
+
+impl EvidenceQuery {
+    fn matches_alias(&self, record: &LocalityAssertion, name: &str) -> bool {
+        self.alias
+            && name.contains(&self.name)
+            && self.date.is_none_or(|date| {
+                record.date_coverage(date) != LocalityDateCoverage::OutsideRecordedBounds
+            })
+    }
+    fn matches_jurisdiction(&self, record: &JurisdictionRecord, name: &str) -> bool {
+        !self.alias
+            && name.contains(&self.name)
+            && self
+                .date
+                .is_none_or(|date| record.from <= date && date <= record.to)
+    }
 }
 
 impl Entry {
     pub(super) fn alias_matches(&self, raw: &str) -> Vec<&LocalityAssertion> {
-        let Some(key) = alias_key(raw).filter(|key| !key.is_empty()) else {
+        let Ok(Some(query)) = evidence_query(raw) else {
             return Vec::new();
         };
         self.aliases
             .iter()
-            .filter(|(_, name)| name.contains(&key))
+            .filter(|(record, name)| query.matches_alias(record, name))
             .map(|(record, _)| record)
             .collect()
     }
     pub(super) fn jurisdiction_matches(&self, raw: &str) -> Vec<&JurisdictionRecord> {
-        let Some(key) = jurisdiction_key(raw).filter(|key| !key.is_empty()) else {
+        let Ok(Some(query)) = evidence_query(raw) else {
             return Vec::new();
         };
         self.jurisdictions
             .iter()
-            .filter(|(_, normalized)| normalized.contains(&key))
+            .filter(|(record, name)| query.matches_jurisdiction(record, name))
             .map(|(record, _)| record)
             .collect()
     }
@@ -176,8 +220,18 @@ impl Directory {
         })
         .ok();
         let key = search_key(trimmed);
-        let jurisdiction = jurisdiction_key(trimmed);
-        let alias = alias_key(trimmed);
+        let evidence = match evidence_query(trimmed) {
+            Ok(query) => {
+                self.query_error = None;
+                query
+            }
+            Err(error) => {
+                self.query_error = Some(error.into());
+                self.filtered.clear();
+                self.query = Some((raw.to_owned(), name_only));
+                return;
+            }
+        };
         self.filtered = self
             .entries
             .iter()
@@ -187,10 +241,11 @@ impl Directory {
                     &e.place.id == id
                 } else if explicit {
                     false
-                } else if let Some(key) = &alias {
-                    !key.is_empty() && e.aliases.iter().any(|(_, name)| name.contains(key))
-                } else if let Some(key) = &jurisdiction {
-                    !key.is_empty() && e.jurisdictions.iter().any(|(_, name)| name.contains(key))
+                } else if let Some(query) = &evidence {
+                    e.aliases.iter().any(|(r, n)| query.matches_alias(r, n))
+                        || e.jurisdictions
+                            .iter()
+                            .any(|(r, n)| query.matches_jurisdiction(r, n))
                 } else if trimmed.is_empty() {
                     true
                 } else if key.is_empty() {
@@ -290,6 +345,10 @@ mod tests {
         assert_eq!(matches.len(), 2);
         assert!(matches.contains(&&first));
         assert!(matches.contains(&&competing));
+        d.filter("jurisdiction: ancienne @ 1850-12-31", false);
+        assert_eq!(d.filtered.len(), 1);
+        d.filter("jurisdiction: ancienne @ 1851-01-01", false);
+        assert!(d.filtered.is_empty());
         d.filter("ancienne", false);
         assert!(d.filtered.is_empty());
         d.filter("jurisdiction: ---", false);
@@ -304,5 +363,58 @@ mod tests {
         d.refresh(&app).unwrap();
         d.filter("jurisdiction: ancienne", false);
         assert_eq!(d.filtered.len(), 2);
+    }
+    #[test]
+    fn dated_alias_search_distinguishes_possible_and_bounded_evidence() {
+        use kinforge_core::models::LocalityAssertionId;
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let first = Place::new("Same recorded place");
+        let other = Place::new("Same recorded place");
+        db.insert_place(&first).unwrap();
+        db.insert_place(&other).unwrap();
+        let mut bounded = LocalityAssertion {
+            id: LocalityAssertionId::new(),
+            place_id: first.id.clone(),
+            value: LocalityValue::Name {
+                text: "Alte Stadt".into(),
+                language: Some("de".into()),
+            },
+            from: Some(CivilDate::parse_iso("1800-01-01").unwrap()),
+            to: Some(CivilDate::parse_iso("1850-12-31").unwrap()),
+            provenance: "Synthetic register A".into(),
+            notes: None,
+        };
+        db.insert_locality_assertion(&bounded).unwrap();
+        let mut undated = bounded.clone();
+        undated.id = LocalityAssertionId::new();
+        undated.place_id = other.id.clone();
+        undated.from = None;
+        undated.to = None;
+        undated.provenance = "Synthetic register B".into();
+        db.insert_locality_assertion(&undated).unwrap();
+        bounded.id = LocalityAssertionId::new();
+        bounded.provenance = "Synthetic competing register".into();
+        db.insert_locality_assertion(&bounded).unwrap();
+        let token = db.change_token().unwrap();
+        let mut d = Directory::default();
+        d.refresh(&app).unwrap();
+        let query = "ALIAS: alte-stadt @ 1850-12-31";
+        d.filter(query, false);
+        assert_eq!(d.filtered.len(), 2);
+        let entry = d.entries.iter().find(|e| e.place.id == first.id).unwrap();
+        assert_eq!(entry.alias_matches(query).len(), 2);
+        let entry = d.entries.iter().find(|e| e.place.id == other.id).unwrap();
+        assert_eq!(entry.alias_matches(query), vec![&undated]);
+        d.filter("alias: alte stadt @ 1851-01-01", false);
+        assert_eq!(d.filtered.len(), 1);
+        assert_eq!(d.entries[d.filtered[0]].place, other);
+        d.filter("alias: alte stadt @ 1850-02-30", false);
+        assert!(d.filtered.is_empty());
+        assert!(d.query_error.is_some());
+        d.filter("alias: alte stadt", false);
+        assert_eq!(d.filtered.len(), 2);
+        assert!(d.query_error.is_none());
+        assert_eq!(db.change_token().unwrap(), token);
     }
 }

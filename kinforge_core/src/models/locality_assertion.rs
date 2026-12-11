@@ -30,7 +30,36 @@ pub struct LocalityAssertion {
     pub notes: Option<String>,
 }
 
+/// Coverage of a requested date by the recorded bounds, not proof of identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalityDateCoverage {
+    WithinRecordedBounds,
+    UnknownBounds,
+    OutsideRecordedBounds,
+}
+
+impl LocalityDateCoverage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WithinRecordedBounds => "Within recorded bounds",
+            Self::UnknownBounds => "Possible; recorded bounds incomplete",
+            Self::OutsideRecordedBounds => "Outside recorded bounds",
+        }
+    }
+}
+
 impl LocalityAssertion {
+    /// Missing bounds are unknown, never assumed to be indefinitely valid.
+    pub fn date_coverage(&self, date: CivilDate) -> LocalityDateCoverage {
+        if self.from.is_some_and(|from| date < from) || self.to.is_some_and(|to| date > to) {
+            LocalityDateCoverage::OutsideRecordedBounds
+        } else if self.from.is_some() && self.to.is_some() {
+            LocalityDateCoverage::WithinRecordedBounds
+        } else {
+            LocalityDateCoverage::UnknownBounds
+        }
+    }
+
     pub fn validate(&self) -> KinforgeResult<()> {
         let valid_text = |s: &str| !s.trim().is_empty() && s.len() <= 16384;
         let valid = match &self.value {
@@ -100,5 +129,45 @@ impl LocalityAssertion {
                 .map(|d| d.to_string())
                 .unwrap_or_else(|| "unknown".into())
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_coverage_never_turns_missing_bounds_into_established_validity() {
+        let date = |s| CivilDate::parse_iso(s).unwrap();
+        let a = date("1800-01-01");
+        let b = date("1850-12-31");
+        let before = date("1799-12-31");
+        let after = date("1851-01-01");
+        use LocalityDateCoverage::*;
+        let mut record = LocalityAssertion {
+            id: LocalityAssertionId::new(),
+            place_id: PlaceId::new(),
+            value: LocalityValue::Name {
+                text: "Old name".into(),
+                language: None,
+            },
+            from: Some(a),
+            to: Some(b),
+            provenance: "Synthetic register".into(),
+            notes: None,
+        };
+        assert_eq!(record.date_coverage(a), WithinRecordedBounds);
+        assert_eq!(record.date_coverage(b), WithinRecordedBounds);
+        assert_eq!(record.date_coverage(before), OutsideRecordedBounds);
+        assert_eq!(record.date_coverage(after), OutsideRecordedBounds);
+        record.to = None;
+        assert_eq!(record.date_coverage(a), UnknownBounds);
+        assert_eq!(record.date_coverage(after), UnknownBounds);
+        assert_eq!(record.date_coverage(before), OutsideRecordedBounds);
+        record.from = None;
+        assert_eq!(record.date_coverage(before), UnknownBounds);
+        record.to = Some(b);
+        assert_eq!(record.date_coverage(before), UnknownBounds);
+        assert_eq!(record.date_coverage(after), OutsideRecordedBounds);
     }
 }

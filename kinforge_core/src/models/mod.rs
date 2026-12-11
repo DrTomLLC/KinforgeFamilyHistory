@@ -42,4 +42,4 @@ pub use repository_record::RepositoryRecord;
 
 pub mod locality_assertion;
 pub use ids::LocalityAssertionId;
-pub use locality_assertion::{LocalityAssertion, LocalityValue};
+pub use locality_assertion::{LocalityAssertion, LocalityDateCoverage, LocalityValue};
