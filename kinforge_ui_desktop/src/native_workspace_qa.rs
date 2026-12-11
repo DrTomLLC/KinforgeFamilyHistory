@@ -414,6 +414,9 @@ pub(super) fn run() -> eframe::Result {
     if views.iter().any(|(name, _)| *name == "library-switch") {
         app.db_path_str = "Research library.db".into();
         app.library_dialog = true;
+        // Display synthetic preferences, never read or write owner history.
+        app.recent_history_path = Some(PathBuf::from("C:\\Research\\QA-only-recent.json"));
+        app.remember_recent_libraries = true;
         app.library_target = "C:\\Research\\Second library.db".into();
         app.recent_libraries = vec![PathBuf::from("C:\\Research\\Earlier library.db")];
     }

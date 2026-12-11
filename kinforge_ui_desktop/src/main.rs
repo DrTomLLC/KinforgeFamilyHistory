@@ -24,6 +24,7 @@ mod person_merge;
 mod print_report;
 mod problem_workspace;
 mod profile;
+mod recent_libraries;
 mod research_dashboard;
 mod spatial_mesh;
 #[cfg(test)]
@@ -92,6 +93,9 @@ fn main() -> eframe::Result {
                 }
             }
             app.interface_scale.apply(&cc.egui_ctx);
+            app.recent_history_path = Config::default_config_path()
+                .map(|p| p.with_file_name("desktop-recent-libraries.json"));
+            app.load_recent_history();
             app.apply_startup(startup);
             Ok(Box::new(app))
         }),
@@ -597,6 +601,9 @@ struct KinforgeApp {
     library_error: Option<String>,
     library_switch: Option<LibrarySwitch>,
     recent_libraries: Vec<PathBuf>,
+    recent_history_path: Option<PathBuf>,
+    remember_recent_libraries: bool,
+    recent_history_error: Option<String>,
 
     current_tab: Tab,
     immersive_workspace: bool,
@@ -712,6 +719,9 @@ impl KinforgeApp {
             library_error: None,
             library_switch: None,
             recent_libraries: Vec::new(),
+            recent_history_path: None,
+            remember_recent_libraries: false,
+            recent_history_error: None,
             current_tab: Tab::People,
             immersive_workspace: false,
             appearance: Appearance::default(),
@@ -850,7 +860,58 @@ impl KinforgeApp {
         }
     }
 
+    fn load_recent_history(&mut self) {
+        if let Some(path) = &self.recent_history_path {
+            match recent_libraries::load(path) {
+                Ok(Some(paths)) => {
+                    self.recent_libraries = paths;
+                    self.remember_recent_libraries = true;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.recent_history_error =
+                        Some(format!("Cannot load local library history: {e}"))
+                }
+            }
+        }
+    }
+
+    fn write_recent_history(&mut self, enabled: bool, include_current: bool) -> bool {
+        let Some(path) = &self.recent_history_path else {
+            return false;
+        };
+        let mut paths = self.recent_libraries.clone();
+        if include_current {
+            if let Some(app) = &self.app {
+                paths.insert(0, app.config.database_path.clone());
+            }
+        }
+        match recent_libraries::save(path, enabled, &paths) {
+            Ok(()) => {
+                self.remember_recent_libraries = enabled;
+                self.recent_history_error = None;
+                true
+            }
+            Err(e) => {
+                self.recent_history_error =
+                    Some(format!("Could not save local library history: {e}"));
+                false
+            }
+        }
+    }
+
+    fn forget_recent_history(&mut self) {
+        let previous = std::mem::take(&mut self.recent_libraries);
+        if self.remember_recent_libraries && !self.write_recent_history(true, false) {
+            self.recent_libraries = previous;
+        }
+    }
+
     fn open_db(&mut self) {
+        self.open_db_mode(false);
+    }
+
+    fn open_db_mode(&mut self, existing_current_only: bool) {
         let path = PathBuf::from(self.db_path_str.trim());
         if self.db_path_str.trim().is_empty() {
             self.open_error = Some("Database path is required".into());
@@ -864,7 +925,12 @@ impl KinforgeApp {
             }
         };
         config.database_path = path;
-        match Application::open_desktop(config) {
+        let opened = if existing_current_only {
+            Application::open_existing_desktop(config)
+        } else {
+            Application::open_desktop(config)
+        };
+        match opened {
             Ok(a) => {
                 self.open_error = None;
                 self.backup_on_open_pending = a.config.backup_on_open;
@@ -892,7 +958,12 @@ impl KinforgeApp {
                 self.people_search.clear();
                 self.people_directory = people_directory::Directory::default();
                 self.person_groups = person_groups::Workspace::default();
+                self.recent_libraries
+                    .retain(|p| p != &a.config.database_path);
                 self.app = Some(a);
+                if self.remember_recent_libraries {
+                    self.write_recent_history(true, true);
+                }
                 self.refresh_people();
                 self.refresh_sources();
                 self.status_msg = "Database opened.".to_string();
@@ -958,12 +1029,17 @@ impl KinforgeApp {
         fresh.appearance_path = self.appearance_path.clone();
         fresh.interface_scale = self.interface_scale;
         fresh.startup_config = self.startup_config.clone();
+        fresh.recent_history_path = self.recent_history_path.clone();
+        fresh.remember_recent_libraries = self.remember_recent_libraries;
+        fresh.recent_history_error = self.recent_history_error.take();
         fresh.recent_libraries = std::mem::take(&mut self.recent_libraries);
         fresh
             .recent_libraries
             .retain(|p| p != &previous && p != &next.config.database_path);
         fresh.recent_libraries.insert(0, previous);
-        fresh.recent_libraries.truncate(16);
+        fresh
+            .recent_libraries
+            .truncate(recent_libraries::MAX_RECENT);
         fresh.db_path_str = next.config.database_path.display().to_string();
         fresh.backup_on_open_pending = next.config.backup_on_open;
         fresh.backup_next_check = std::time::Instant::now()
@@ -976,6 +1052,9 @@ impl KinforgeApp {
         fresh.app = Some(next);
         fresh.status_msg = "Library switched. Previous library remains unchanged.".into();
         *self = fresh;
+        if self.remember_recent_libraries {
+            self.write_recent_history(true, true);
+        }
         Ok(())
     }
 
@@ -1014,8 +1093,13 @@ impl KinforgeApp {
                             // must not cross library boundaries.
                             ctx.memory_mut(|memory| {
                                 let options = memory.options.clone();
+                                let renderer = egui::Id::new("kinforge-native-gl");
+                                let native_gl = memory.data.get_temp::<bool>(renderer);
                                 *memory = egui::Memory::default();
                                 memory.options = options;
+                                if let Some(available) = native_gl {
+                                    memory.data.insert_temp(renderer, available);
+                                }
                             });
                             egui::CentralPanel::default().show_inside(root, |ui| {
                                 ui.label("Library opened.");
@@ -1076,6 +1160,8 @@ impl KinforgeApp {
         }
         let mut open = true;
         let mut submit = false;
+        let mut remember = self.remember_recent_libraries;
+        let mut forget = false;
         let blocked = self.has_open_editor() || self.backup_job.is_some();
         egui::Window::new("Switch local library")
             .id(egui::Id::new("library-switch"))
@@ -1085,7 +1171,7 @@ impl KinforgeApp {
                 ui.label("Database file");
                 ui.text_edit_singleline(&mut self.library_target);
                 if !self.recent_libraries.is_empty() {
-                    ui.label("Recently opened in this session");
+                    ui.label(if self.remember_recent_libraries { "Recent local libraries" } else { "Recently opened in this session" });
                     egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                         for path in &self.recent_libraries {
                             if ui.button(path.display().to_string()).clicked() {
@@ -1094,11 +1180,22 @@ impl KinforgeApp {
                         }
                     });
                 }
+                if self.recent_history_path.is_some() {
+                    tracked_control(ui.checkbox(&mut remember,"Remember recent libraries on this device"), "library:remember");
+                }
+                forget = tracked_control(ui.button("Clear recent library list"), "library:forget").clicked();
+                if let Some(error) = &self.recent_history_error { ui.label(error); }
                 if let Some(error) = &self.library_error { ui.label(error); }
                 if blocked { ui.label("Finish editors and backup work before switching."); }
                 submit = tracked_control(ui.add_enabled(!blocked && !self.library_target.trim().is_empty(),egui::Button::new("Open selected library")), "library:confirm").clicked();
             });
         self.library_dialog = open;
+        if remember != self.remember_recent_libraries {
+            self.write_recent_history(remember, true);
+        }
+        if forget {
+            self.forget_recent_history();
+        }
         if submit {
             let target = PathBuf::from(self.library_target.trim());
             if let Err(error) = self.request_library_switch(&target) {
@@ -1289,6 +1386,35 @@ impl KinforgeApp {
                     ui.add_space(8.0);
                     if ui.button("  Open / Create Database  ").clicked() {
                         self.open_db();
+                    }
+                    if !self.recent_libraries.is_empty() {
+                        ui.collapsing("Recent local libraries", |ui| {
+                            let mut selected = None;
+                            egui::ScrollArea::vertical()
+                                .max_height(120.0)
+                                .show(ui, |ui| {
+                                    for (index, path) in self.recent_libraries.iter().enumerate() {
+                                        if tracked_control(
+                                            ui.button(path.display().to_string()),
+                                            &format!("recent:open:{index}"),
+                                        )
+                                        .clicked()
+                                        {
+                                            selected = Some(path.clone());
+                                        }
+                                    }
+                                });
+                            if let Some(path) = selected {
+                                self.db_path_str = path.display().to_string();
+                                self.open_db_mode(true);
+                            }
+                            if ui.button("Clear recent library list").clicked() {
+                                self.forget_recent_history();
+                            }
+                        });
+                    }
+                    if let Some(error) = &self.recent_history_error {
+                        ui.label(error);
                     }
                     if let Some(err) = &self.open_error.clone() {
                         ui.add_space(8.0);
@@ -5881,6 +6007,49 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn recent_library_startup_does_not_create_missing_or_replace_invalid_files() {
+        let dir = std::env::temp_dir().join(format!("kf-recent-startup-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let config = dir.join("test.toml");
+        let settings =
+            "database_path = 'unused.db'\nbackup_on_open = false\nbackup_on_close = false\nautomatic_backup_minutes = 0\nmax_backups = 10\nlog_level = 'warn'\n";
+        std::fs::write(&config, settings).unwrap();
+        let missing = dir.join("missing.db");
+        let invalid = dir.join("invalid.db");
+        std::fs::write(&invalid, b"unrelated file").unwrap();
+        let valid = dir.join("valid.db");
+        let mut cfg = Config::load(&config).unwrap();
+        cfg.database_path = valid.clone();
+        let library = Application::open_desktop(cfg).unwrap();
+        let person = library
+            .add_person(Some("Valid"), None, Sex::Unknown, None)
+            .unwrap();
+        drop(library);
+        let mut ui = KinforgeApp::new();
+        ui.startup_config = Some(config.clone());
+        for path in [&missing, &invalid] {
+            ui.db_path_str = path.display().to_string();
+            ui.open_db_mode(true);
+            assert!(ui.app.is_none());
+            assert!(ui.open_error.is_some());
+        }
+        assert!(!missing.exists());
+        assert_eq!(std::fs::read(&invalid).unwrap(), b"unrelated file");
+        ui.db_path_str = valid.display().to_string();
+        ui.open_db_mode(true);
+        assert_eq!(ui.people, vec![person]);
+        assert!(ui.open_error.is_none());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), settings);
+    }
+
+    #[test]
     fn library_switch_dialog_accepts_pointer_input_and_clears_widget_memory() {
         let dir = std::env::temp_dir().join(format!("kf-switch-dialog-{}", PersonId::new()));
         std::fs::create_dir(&dir).unwrap();
@@ -5925,8 +6094,16 @@ mod full_window_acceptance {
         assert!(app.library_error.is_some());
         assert_eq!(app.people, vec![a]);
         app.library_target = target.display().to_string();
+        let preference = dir.join("recent.json");
+        app.recent_history_path = Some(preference.clone());
+        assert!(!preference.exists());
+        click(&ctx, &mut app, size, "library:remember");
+        assert!(app.remember_recent_libraries);
+        assert!(recent_libraries::load(&preference).unwrap().is_some());
         let key = egui::Id::new("old-library-private-widget-state");
         ctx.data_mut(|data| data.insert_temp(key, "Old private draft".to_string()));
+        let renderer = egui::Id::new("kinforge-native-gl");
+        ctx.data_mut(|data| data.insert_temp(renderer, true));
         click(&ctx, &mut app, size, "library:confirm");
         for _ in 0..3 {
             frame(&ctx, &mut app, size, vec![]);
@@ -5935,7 +6112,31 @@ mod full_window_acceptance {
         assert!(app.library_switch.is_none());
         assert!(!app.library_dialog);
         assert!(ctx.data(|data| data.get_temp::<String>(key)).is_none());
+        assert_eq!(ctx.data(|data| data.get_temp::<bool>(renderer)), Some(true));
         assert_eq!(app.app.as_ref().unwrap().config.database_path, target);
+        let mut restarted = KinforgeApp::new();
+        restarted.recent_history_path = Some(preference.clone());
+        restarted.load_recent_history();
+        assert!(restarted.remember_recent_libraries);
+        assert_eq!(restarted.recent_libraries.len(), 2);
+        assert_eq!(restarted.recent_libraries[0], target);
+        assert_eq!(
+            restarted.recent_libraries[1],
+            dir.join("first.db").canonicalize().unwrap()
+        );
+        assert!(restarted.app.is_none());
+        click(&ctx, &mut app, size, "library:switch");
+        click(&ctx, &mut app, size, "library:forget");
+        assert!(app.recent_libraries.is_empty());
+        assert_eq!(
+            recent_libraries::load(&preference).unwrap(),
+            Some(Vec::new())
+        );
+        click(&ctx, &mut app, size, "library:remember");
+        assert!(!app.remember_recent_libraries);
+        assert_eq!(recent_libraries::load(&preference).unwrap(), None);
+        assert!(dir.join("first.db").exists());
+        assert!(dir.join("second.db").exists());
     }
 
     #[test]
