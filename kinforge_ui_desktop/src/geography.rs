@@ -354,6 +354,25 @@ impl Geography {
         self.globe.focus(lat, lon);
         self.globe.magnify(zoom);
     }
+    #[cfg(feature = "native-qa")]
+    #[allow(dead_code)] // shared by the standalone geographic example
+    pub(crate) fn qa_assertion_preview(&mut self, place: &Place, assertion: LocalityAssertion) {
+        assert_eq!(place.id, assertion.place_id);
+        let LocalityValue::Coordinates {
+            latitude,
+            longitude,
+            ..
+        } = assertion.value
+        else {
+            panic!("QA coordinate assertion required");
+        };
+        self.focus_location(place);
+        self.assertion_preview = Some(assertion);
+        self.globe_view = false;
+        self.center = [longitude, latitude];
+        self.zoom = 8.0;
+        self.locations_open = true;
+    }
     pub(crate) fn open_map(&mut self) {
         self.globe_view = false;
     }

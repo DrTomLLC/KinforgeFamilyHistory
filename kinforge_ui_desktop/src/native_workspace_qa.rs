@@ -60,6 +60,11 @@ const RELATIONSHIP_VIEWS: &[(&str, Tab)] = &[
     ("relationship-edit", Tab::People),
     ("relationship-removal", Tab::People),
 ];
+const LOCALITY_VIEWS: &[(&str, Tab)] = &[
+    ("locality-search", Tab::Places),
+    ("locality-inspector", Tab::Places),
+    ("locality-map", Tab::Geography),
+];
 struct Capture {
     views: &'static [(&'static str, Tab)],
     app: KinforgeApp,
@@ -210,6 +215,45 @@ impl Capture {
                 .qa_local(false, 40.8098, -74.1869, 200_000.),
             _ => {}
         }
+        if matches!(
+            name,
+            "locality-search" | "locality-inspector" | "locality-map"
+        ) {
+            let (place, alias, date, coordinate) = {
+                let app = self.app.app.as_ref().expect("Isolated QA library");
+                let records = app.database().list_locality_assertions().unwrap();
+                let (alias, text, date) = records.iter().find_map(|record| {
+                    match (&record.value, record.from, record.to) {
+                        (LocalityValue::Name { text, .. }, Some(from), Some(_))
+                            if records.iter().any(|r| r.place_id == record.place_id
+                                && matches!(&r.value, LocalityValue::Coordinates { .. })) =>
+                        {
+                            Some((record, text.clone(), from))
+                        }
+                        _ => None,
+                    }
+                }).expect("QA archive must contain a bounded alias and coordinate assertion at the same place");
+                let place = app.get_place(&alias.place_id).unwrap();
+                let coordinate = records
+                    .into_iter()
+                    .find(|r| {
+                        r.place_id == place.id
+                            && matches!(&r.value, LocalityValue::Coordinates { .. })
+                    })
+                    .expect("QA coordinate assertion");
+                (place, text, date, coordinate)
+            };
+            self.app.place_usage = None;
+            self.app.place_filter = format!("alias: {alias} @ {date}");
+            self.app.place_name_only = false;
+            if name == "locality-inspector" {
+                self.app.inspect_place(&place.id);
+                assert!(self.app.place_usage.is_some());
+            }
+            if name == "locality-map" {
+                self.app.geography.qa_assertion_preview(&place, coordinate);
+            }
+        }
         self.frames = 0;
         self.pending = false;
     }
@@ -337,8 +381,9 @@ pub(super) fn run() -> eframe::Result {
         Some("bookmarks") => &[("person-bookmarks", Tab::People)],
         Some("libraries") => &[("library-switch", Tab::People)],
         Some("relative") => &[("relative-entry", Tab::People)],
+        Some("localities") => LOCALITY_VIEWS,
         _ => panic!(
-            "Expected optional tree, foundation, relationships, exchange, problems, groups, bookmarks, libraries or relative QA scope"
+            "Expected optional tree, foundation, relationships, exchange, problems, groups, bookmarks, libraries, relative or localities QA scope"
         ),
     };
     assert!(
