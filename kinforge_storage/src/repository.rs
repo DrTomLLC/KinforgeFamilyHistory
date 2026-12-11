@@ -59,6 +59,46 @@ impl Database {
     ) -> KinforgeResult<Self> {
         let conn = crate::open_file_connection(path.as_ref(), rusqlite::OpenFlags::default())
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Self::migrate_connection(conn, guard)
+    }
+
+    /// Existing-only startup: the SQLite connection cannot create a missing file.
+    /// Uninitialized or unrelated databases are not eligible for migration.
+    pub fn open_existing_with_migration_guard<P: AsRef<Path>>(
+        path: P,
+        guard: impl FnOnce(i64) -> KinforgeResult<()>,
+    ) -> KinforgeResult<Self> {
+        use rusqlite::OpenFlags;
+        let conn = crate::open_file_connection(
+            path.as_ref(),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        let version = crate::migrations::schema_version(&conn)
+            .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        if !(1..=crate::migrations::CURRENT_SCHEMA_VERSION).contains(&version) {
+            return Err(KinforgeError::Validation(format!(
+                "Not a supported initialized Kinforge library (schema {version})"
+            )));
+        }
+        if version == crate::migrations::CURRENT_SCHEMA_VERSION {
+            return Self::finish_existing_connection(conn, false);
+        }
+        let migrated = Self::migrate_connection(conn, |actual| {
+            if actual < 1 {
+                return Err(KinforgeError::Validation(
+                    "Library schema changed before migration; reopen and review".into(),
+                ));
+            }
+            guard(actual)
+        })?;
+        Self::finish_existing_connection(migrated.conn, false)
+    }
+
+    fn migrate_connection(
+        conn: Connection,
+        guard: impl FnOnce(i64) -> KinforgeResult<()>,
+    ) -> KinforgeResult<Self> {
         let mut guard_error = None;
         let result = crate::migrations::run_migrations_guarded(&conn, |version| {
             guard(version).map_err(|e| {
@@ -94,6 +134,10 @@ impl Database {
         };
         let conn = crate::open_file_connection(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
+        Self::finish_existing_connection(conn, read_only)
+    }
+
+    fn finish_existing_connection(conn: Connection, read_only: bool) -> KinforgeResult<Self> {
         let version = crate::migrations::schema_version(&conn)
             .map_err(|e| KinforgeError::Storage(e.to_string()))?;
         if version != crate::migrations::CURRENT_SCHEMA_VERSION {
@@ -1119,7 +1163,7 @@ impl Database {
 
     pub fn list_places(&self) -> KinforgeResult<Vec<Place>> {
         self.query_places(
-            "SELECT id,name,latitude,longitude,parent_id FROM places ORDER BY name",
+            "SELECT id,name,latitude,longitude,parent_id FROM places ORDER BY name,id",
             [],
         )
     }

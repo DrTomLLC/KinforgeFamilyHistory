@@ -1,7 +1,7 @@
 //! Cached place directory. Search normalization never modifies recorded names.
 use kinforge_app::Application;
 use kinforge_core::{
-    models::{Place, PlaceId},
+    models::{JurisdictionRecord, Place, PlaceId},
     KinforgeError, KinforgeResult,
 };
 use std::collections::{HashMap, HashSet};
@@ -11,6 +11,7 @@ pub(super) struct Entry {
     pub(super) label: String,
     search_label: String,
     search_name: String,
+    jurisdictions: Vec<(JurisdictionRecord, String)>,
 }
 
 #[derive(Default)]
@@ -40,6 +41,28 @@ fn search_key(value: &str) -> String {
     result
 }
 
+/// Explicit evidence search is distinct from recorded-name similarity.
+fn jurisdiction_key(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let prefix = "jurisdiction:";
+    raw.get(..prefix.len())
+        .filter(|p| p.eq_ignore_ascii_case(prefix))
+        .map(|_| search_key(&raw[prefix.len()..]))
+}
+
+impl Entry {
+    pub(super) fn jurisdiction_matches(&self, raw: &str) -> Vec<&JurisdictionRecord> {
+        let Some(key) = jurisdiction_key(raw).filter(|key| !key.is_empty()) else {
+            return Vec::new();
+        };
+        self.jurisdictions
+            .iter()
+            .filter(|(_, normalized)| normalized.contains(&key))
+            .map(|(record, _)| record)
+            .collect()
+    }
+}
+
 impl Directory {
     pub(super) fn refresh(&mut self, app: &Application) -> KinforgeResult<()> {
         let db = app.database();
@@ -47,7 +70,15 @@ impl Directory {
         if self.token == Some(token) {
             return Ok(());
         }
-        let places = db.atomic(|| db.list_places())?;
+        let (places, records) = db.atomic(|| Ok((db.list_places()?, db.list_jurisdictions()?)))?;
+        let mut jurisdiction_map: HashMap<_, Vec<_>> = HashMap::new();
+        for record in records {
+            let key = search_key(&record.name);
+            jurisdiction_map
+                .entry(record.place_id.clone())
+                .or_default()
+                .push((record, key));
+        }
         if db.change_token()? != token {
             return Err(KinforgeError::Validation(
                 "Library changed while loading places; retry".into(),
@@ -81,6 +112,7 @@ impl Directory {
                 search_label: search_key(&label),
                 search_name: search_key(&place.name),
                 label,
+                jurisdictions: jurisdiction_map.remove(&place.id).unwrap_or_default(),
             });
         }
         self.entries = entries;
@@ -108,6 +140,7 @@ impl Directory {
         })
         .ok();
         let key = search_key(trimmed);
+        let jurisdiction = jurisdiction_key(trimmed);
         self.filtered = self
             .entries
             .iter()
@@ -117,6 +150,8 @@ impl Directory {
                     &e.place.id == id
                 } else if explicit {
                     false
+                } else if let Some(key) = &jurisdiction {
+                    !key.is_empty() && e.jurisdictions.iter().any(|(_, name)| name.contains(key))
                 } else if trimmed.is_empty() {
                     true
                 } else if key.is_empty() {
@@ -178,5 +213,57 @@ mod tests {
             d.entries[d.filtered[0]].label,
             "Village, Revised recorded name, Region"
         );
+    }
+
+    #[test]
+    fn jurisdiction_search_keeps_competing_assertions_and_exact_places() {
+        use kinforge_core::{calendar::CivilDate, models::JurisdictionId};
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let one = Place::new("Current locality");
+        let other = Place::new("Current locality");
+        db.insert_place(&one).unwrap();
+        db.insert_place(&other).unwrap();
+        let from = CivilDate::parse_iso("1800-01-01").unwrap();
+        let to = CivilDate::parse_iso("1850-12-31").unwrap();
+        let first = JurisdictionRecord {
+            id: JurisdictionId::new(),
+            place_id: one.id.clone(),
+            from,
+            to,
+            category: "Civil".into(),
+            name: "Ancienne région".into(),
+            provenance: "Synthetic register A".into(),
+        };
+        let mut competing = first.clone();
+        competing.id = JurisdictionId::new();
+        competing.provenance = "Synthetic register B".into();
+        db.insert_jurisdiction(&first).unwrap();
+        db.insert_jurisdiction(&competing).unwrap();
+        let token = db.change_token().unwrap();
+        let mut d = Directory::default();
+        d.refresh(&app).unwrap();
+        d.filter("JURISDICTION: ancienne-région", false);
+        assert_eq!(d.filtered.len(), 1);
+        let entry = &d.entries[d.filtered[0]];
+        assert_eq!(entry.place, one);
+        let matches = entry.jurisdiction_matches("jurisdiction: ancienne");
+        assert_eq!(matches.len(), 2);
+        assert!(matches.contains(&&first));
+        assert!(matches.contains(&&competing));
+        d.filter("ancienne", false);
+        assert!(d.filtered.is_empty());
+        d.filter("jurisdiction: ---", false);
+        assert!(d.filtered.is_empty());
+        d.filter("Current locality", true);
+        assert_eq!(d.filtered.len(), 2);
+        assert_eq!(db.change_token().unwrap(), token);
+        let mut new = first;
+        new.id = JurisdictionId::new();
+        new.place_id = other.id.clone();
+        db.insert_jurisdiction(&new).unwrap();
+        d.refresh(&app).unwrap();
+        d.filter("jurisdiction: ancienne", false);
+        assert_eq!(d.filtered.len(), 2);
     }
 }

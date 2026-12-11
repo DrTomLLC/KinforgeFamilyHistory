@@ -4352,3 +4352,60 @@ fn multiple_holdings_preserve_exact_source_and_recovery_and_reject_missing_repos
     assert_eq!(db.get_source(&source.id).unwrap(), source);
     assert_eq!(db.get_archival_repository(&b.id).unwrap(), b);
 }
+
+#[test]
+fn file_backed_place_directory_preserves_identity_and_rejects_stale_edits() {
+    let dir = std::env::temp_dir().join(format!("kf-place-directory-{}", PlaceId::new()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let cfg = kinforge_config::Config {
+        database_path: dir.join("tree.db"),
+        backup_on_open: false,
+        ..Default::default()
+    };
+    let a = Application::open(cfg.clone()).unwrap();
+    assert!(a.list_places().unwrap().is_empty());
+    let region = a.add_place("Région", None, None, None).unwrap();
+    let first = a
+        .add_place("Åby", Some(57.0), Some(12.0), Some(region.id.clone()))
+        .unwrap();
+    let second = a.add_place("Åby", None, None, None).unwrap();
+    let initial = a.list_places().unwrap();
+    assert_eq!(initial.len(), 3);
+    for record in &initial {
+        assert_eq!(*record, a.get_place(&record.id).unwrap());
+    }
+    let mut ids = [first.id.as_str(), second.id.as_str()];
+    ids.sort();
+    let actual: Vec<_> = initial
+        .iter()
+        .filter(|p| p.name == "Åby")
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(actual.as_slice(), &ids);
+
+    let b = Application::open(cfg.clone()).unwrap();
+    let mut revised = first.clone();
+    revised.name = "Åby (recorded variant)".into();
+    b.update_place_checked(&first, revised.clone()).unwrap();
+    let mut stale = first.clone();
+    stale.longitude = Some(13.0);
+    assert!(a.update_place_checked(&first, stale).is_err());
+    assert_eq!(a.get_place(&first.id).unwrap(), revised);
+    assert_eq!(a.get_place(&second.id).unwrap(), second);
+    let mut invalid = revised.clone();
+    invalid.parent_id = Some(revised.id.clone());
+    assert!(a.update_place_checked(&revised, invalid).is_err());
+    assert_eq!(a.get_place(&first.id).unwrap(), revised);
+    let expected = a.list_places().unwrap();
+    drop(b);
+    drop(a);
+    let reopened = Application::open(cfg).unwrap();
+    assert_eq!(reopened.list_places().unwrap(), expected);
+}

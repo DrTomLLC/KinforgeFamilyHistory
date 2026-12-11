@@ -104,7 +104,7 @@ impl Application {
         Self::open_existing_library(config, true)
     }
 
-    fn open_existing_library(mut config: Config, read_only: bool) -> KinforgeResult<Self> {
+    fn checked_existing_config(mut config: Config) -> KinforgeResult<Config> {
         config.validate()?;
         config.database_path = std::fs::canonicalize(&config.database_path)?;
         if !config.database_path.is_file() {
@@ -135,11 +135,35 @@ impl Application {
                 "Restore the snapshot to a separate local library first".into(),
             ));
         }
+        Ok(config)
+    }
+
+    fn open_existing_library(config: Config, read_only: bool) -> KinforgeResult<Self> {
+        let config = Self::checked_existing_config(config)?;
         let db = if read_only {
             Database::open_existing_read_only(&config.database_path)?
         } else {
             Database::open_existing_current(&config.database_path)?
         };
+        Ok(Self {
+            db,
+            config,
+            plugins: Mutex::new(PluginRegistry::new()),
+            last_backup_token: Mutex::new(None),
+            backup_session: std::sync::Arc::new(()),
+        })
+    }
+
+    /// Startup may migrate an existing library only behind the verified recovery
+    /// barrier. Unlike the general CLI opener, it cannot create a database.
+    pub fn open_existing_migrating_desktop(config: Config) -> KinforgeResult<Self> {
+        let config = Self::checked_existing_config(config)?;
+        let db = Database::open_existing_with_migration_guard(&config.database_path, |_| {
+            let dir = backup_dir_for(&config)?.join("recovery");
+            kinforge_storage::recovery::capture(&config.database_path, &dir)?;
+            create_backup(&config, None, false)?;
+            Ok(())
+        })?;
         Ok(Self {
             db,
             config,

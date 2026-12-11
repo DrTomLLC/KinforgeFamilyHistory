@@ -869,7 +869,7 @@ impl KinforgeApp {
         if let Some(database) = startup.database {
             self.db_path_str = database;
             if !std::path::Path::new(&self.db_path_str).is_file() {
-                self.open_error = Some("Explicit database file does not exist. Use Open / Create to create a new database deliberately.".into());
+                self.open_error = Some("Explicit database file does not exist. Use Create new empty library to create a database deliberately.".into());
                 return;
             }
             self.open_db();
@@ -957,6 +957,14 @@ impl KinforgeApp {
     }
 
     fn open_db_mode(&mut self, existing_current_only: bool) {
+        self.startup_library_action(existing_current_only, false);
+    }
+
+    fn startup_library_action(&mut self, existing_current_only: bool, create: bool) {
+        if self.app.is_some() {
+            self.open_error = Some("Use the active library selector to change libraries.".into());
+            return;
+        }
         let path = PathBuf::from(self.db_path_str.trim());
         if self.db_path_str.trim().is_empty() {
             self.open_error = Some("Database path is required".into());
@@ -970,10 +978,12 @@ impl KinforgeApp {
             }
         };
         config.database_path = path;
-        let opened = if existing_current_only {
+        let opened = if create {
+            Application::create_new_desktop(config)
+        } else if existing_current_only {
             Application::open_existing_desktop(config)
         } else {
-            Application::open_desktop(config)
+            Application::open_existing_migrating_desktop(config)
         };
         match opened {
             Ok(a) => {
@@ -1486,9 +1496,16 @@ impl KinforgeApp {
                         egui::TextEdit::singleline(&mut self.db_path_str),
                     );
                     ui.add_space(8.0);
-                    if ui.button("  Open / Create Database  ").clicked() {
-                        self.open_db();
-                    }
+                    ui.label("Open an existing family library, or enter a new .db filename in an existing local folder.");
+                    ui.small("Creation never replaces an existing file. Opening an older library uses the protected migration process.");
+                    ui.horizontal_wrapped(|ui| {
+                        if tracked_control(ui.button("Open existing library"), "startup:open").clicked() {
+                            self.open_db();
+                        }
+                        if tracked_control(ui.button("Create new empty library"), "startup:create").clicked() {
+                            self.startup_library_action(false,true);
+                        }
+                    });
                     if !self.recent_libraries.is_empty() {
                         ui.collapsing("Recent local libraries", |ui| {
                             let mut selected = None;
@@ -4415,14 +4432,14 @@ impl KinforgeApp {
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Historical places");
             ui.horizontal_wrapped(|ui| {
-                tracked_control(ui.add(egui::TextEdit::singleline(&mut self.place_filter).hint_text("Place, hierarchy or id: UUID")), "place:search");
+                tracked_control(ui.add(egui::TextEdit::singleline(&mut self.place_filter).hint_text("Place, hierarchy, id: UUID or jurisdiction: name")), "place:search");
                 if ui.button("Clear").clicked() { self.place_filter.clear(); self.place_name_only = false; }
                 tracked_control(ui.checkbox(&mut self.place_name_only, "Similar recorded name"), "place:name-only");
                 if ui.add_enabled(!editing, egui::Button::new("Add place")).clicked() {
                     self.place_edit = Some(PlaceEdit::new(None));
                 }
             });
-            ui.small("Search ignores case, punctuation and spacing; recorded names are unchanged. Similar names are not proof of identity.");
+            ui.small("Search ignores case, punctuation and spacing. Use jurisdiction: name for dated source assertions, not proof of a locality alias or identity.");
             let Some(app) = &self.app else { return };
             if let Err(e) = self.place_directory.refresh(app) {
                 ui.colored_label(egui::Color32::RED, e.to_string());
@@ -4447,8 +4464,18 @@ impl KinforgeApp {
                                 (Some(lat),Some(lon)) => format!(" | {lat}, {lon}"),
                                 _ => String::new(),
                             };
-                            ui.add(egui::Label::new(format!("{}{coordinates}",entry.label)).truncate())
-                                .on_hover_text(format!("{}\nExact place ID: {}",entry.label,place.id));
+                            let matched = entry.jurisdiction_matches(&self.place_filter);
+                            let evidence = if matched.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" | {} jurisdiction assertion(s)", matched.len())
+                            };
+                            let mut detail = format!("{}\nExact place ID: {}", entry.label, place.id);
+                            for record in matched {
+                                detail.push_str(&format!("\n{} ({}; {} to {})\nSource: {}", record.name, record.category, record.from, record.to, record.provenance));
+                            }
+                            ui.add(egui::Label::new(format!("{}{coordinates}{evidence}",entry.label)).truncate())
+                                .on_hover_text(detail);
                         });
                     });
                 }
@@ -6780,6 +6807,57 @@ mod full_window_acceptance {
     }
 
     #[test]
+    fn startup_explicit_create_and_open_do_not_overwrite_or_implicitly_create() {
+        let dir = std::env::temp_dir().join(format!("kf-create-startup-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let config = dir.join("test.toml");
+        let settings = "database_path = 'unused.db'\nbackup_on_open = false\nbackup_on_close = false\nautomatic_backup_minutes = 0\nmax_backups = 10\nlog_level = 'warn'\n";
+        std::fs::write(&config, settings).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.startup_config = Some(config.clone());
+        let missing = dir.join("new.db");
+        ui.db_path_str = missing.display().to_string();
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        click(&ctx, &mut ui, size, "startup:open");
+        assert!(ui.app.is_none());
+        assert!(!missing.exists());
+        let occupied = dir.join("occupied.db");
+        std::fs::write(&occupied, b"existing file").unwrap();
+        ui.db_path_str = occupied.display().to_string();
+        click(&ctx, &mut ui, size, "startup:create");
+        assert!(ui.app.is_none());
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"existing file");
+        ui.db_path_str = missing.display().to_string();
+        click(&ctx, &mut ui, size, "startup:create");
+        assert!(ui.app.is_some());
+        assert!(ui.open_error.is_none());
+        assert!(ui.people.is_empty());
+        assert!(missing.exists());
+        assert_eq!(
+            ui.app.as_ref().unwrap().config.database_path,
+            missing.canonicalize().unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), settings);
+        let another = dir.join("another.db");
+        ui.db_path_str = another.display().to_string();
+        ui.startup_library_action(false, true);
+        assert!(!another.exists());
+        assert_eq!(
+            ui.app.as_ref().unwrap().config.database_path,
+            missing.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
     fn recent_library_startup_does_not_create_missing_or_replace_invalid_files() {
         let dir = std::env::temp_dir().join(format!("kf-recent-startup-{}", PersonId::new()));
         std::fs::create_dir(&dir).unwrap();
@@ -8098,6 +8176,51 @@ mod full_window_acceptance {
         assert_eq!(db.change_token().unwrap(), token);
         assert_eq!(db.get_place(&a.id).unwrap(), a);
         assert_eq!(db.get_place(&c.id).unwrap(), c);
+    }
+
+    #[test]
+    fn jurisdiction_search_navigates_to_the_exact_evidence_bearing_place() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let place = Place::new("Same locality name");
+        let other = Place::new("Same locality name");
+        db.insert_place(&place).unwrap();
+        db.insert_place(&other).unwrap();
+        let evidence = JurisdictionRecord {
+            id: JurisdictionId::new(),
+            place_id: place.id.clone(),
+            from: kinforge_core::calendar::CivilDate::parse_iso("1800-01-01").unwrap(),
+            to: kinforge_core::calendar::CivilDate::parse_iso("1850-12-31").unwrap(),
+            category: "Civil".into(),
+            name: "Historic district".into(),
+            provenance: "Synthetic register".into(),
+        };
+        app.add_jurisdiction_evidence(&evidence).unwrap();
+        let token = db.change_token().unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.current_tab = Tab::Places;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(900., 600.);
+        click(&ctx, &mut ui, size, "place:search");
+        frame(
+            &ctx,
+            &mut ui,
+            size,
+            vec![egui::Event::Text("jurisdiction: historic".into())],
+        );
+        frame(&ctx, &mut ui, size, vec![]);
+        assert_eq!(ui.place_directory.filtered.len(), 1);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", place.id));
+        assert_eq!(ui.place_usage.as_ref().unwrap().place, place);
+        let db = ui.app.as_ref().unwrap().database();
+        assert_eq!(
+            db.list_jurisdictions_for_place(&place.id).unwrap(),
+            vec![evidence]
+        );
+        assert_eq!(db.get_place(&other.id).unwrap(), other);
+        assert_eq!(db.change_token().unwrap(), token);
     }
 
     #[test]

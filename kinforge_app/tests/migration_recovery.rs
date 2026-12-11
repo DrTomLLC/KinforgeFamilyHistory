@@ -68,7 +68,7 @@ fn protected_startup_migration_restores_exact_schema19_preimage() {
     // startup backups are disabled.
     std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
     std::fs::write(&recovery, b"not a recovery directory").unwrap();
-    assert!(Application::open_desktop(config.clone()).is_err());
+    assert!(Application::open_existing_migrating_desktop(config.clone()).is_err());
     assert_eq!(version(path), 19);
     std::fs::remove_file(&recovery).unwrap();
     // Keep a connection with a committed WAL write open through startup.
@@ -79,7 +79,7 @@ fn protected_startup_migration_restores_exact_schema19_preimage() {
         )
         .unwrap();
     event.notes = Some("Later verified register wording".into());
-    let app = Application::open_desktop(config.clone()).unwrap();
+    let app = Application::open_existing_migrating_desktop(config.clone()).unwrap();
     assert_eq!(version(path), 22);
     assert_eq!(app.database().get_person(&person.id).unwrap(), person);
     assert_eq!(app.database().get_place(&place.id).unwrap(), place);
@@ -108,7 +108,7 @@ fn protected_startup_migration_restores_exact_schema19_preimage() {
     drop(restored_db);
     drop(app);
     drop(writer);
-    let app = Application::open_desktop(config).unwrap();
+    let app = Application::open_existing_migrating_desktop(config).unwrap();
     assert_eq!(app.recovery_details().unwrap().points.len(), 1);
 }
 
@@ -190,4 +190,38 @@ fn protected_schema21_upgrade_preserves_primary_link_without_inventing_holdings(
     let db = kinforge_storage::Database::open(&restored).unwrap();
     assert_eq!(db.get_source(&source.id).unwrap(), source);
     assert_eq!(db.get_archival_repository(&repo.id).unwrap(), repo);
+}
+
+#[test]
+fn existing_migration_opener_refuses_missing_and_unrelated_database_without_initialization() {
+    let f = Fixture::new();
+    let missing = f.0.join("missing.db");
+    let config = Config {
+        database_path: missing.clone(),
+        backup_on_open: false,
+        ..Default::default()
+    };
+    assert!(Application::open_existing_migrating_desktop(config.clone()).is_err());
+    assert!(!missing.exists());
+    assert!(
+        kinforge_storage::Database::open_existing_with_migration_guard(&missing, |_| {
+            panic!("missing database must never enter the migration guard")
+        })
+        .is_err()
+    );
+    assert!(!missing.exists());
+    let unrelated = f.0.join("unrelated.db");
+    let conn = rusqlite::Connection::open(&unrelated).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('preserve');",
+    )
+    .unwrap();
+    drop(conn);
+    let before = std::fs::read(&unrelated).unwrap();
+    let config = Config {
+        database_path: unrelated.clone(),
+        ..config
+    };
+    assert!(Application::open_existing_migrating_desktop(config).is_err());
+    assert_eq!(std::fs::read(&unrelated).unwrap(), before);
 }
