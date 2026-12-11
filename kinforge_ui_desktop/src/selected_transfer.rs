@@ -228,7 +228,7 @@ impl Workspace {
                         ui.label("Filter names or IDs");
                         ui.text_edit_singleline(&mut self.query);
                         if ui.button("Clear selection").clicked() { self.selected.clear(); }
-                        ui.checkbox(&mut self.selected_only, "Selected only");
+                        crate::tracked_control(ui.checkbox(&mut self.selected_only, "Selected only"), "transfer:selected-only");
                     });
                     let query = self.query.trim().to_lowercase();
                     let rows: Vec<_> = people.iter().filter(|p|
@@ -256,17 +256,18 @@ impl Workspace {
                     ui.label("Destination: existing local Kinforge database file");
                     ui.small("Enter the path, drop one database file here, or choose a recent library.");
                     if !recent.is_empty() {
-                        egui::ComboBox::from_id_salt("transfer-recent-destination")
+                        let combo = egui::ComboBox::from_id_salt("transfer-recent-destination")
                             .selected_text("Choose recent library")
                             .show_ui(ui, |ui| {
-                                for path in recent {
+                                for (index, path) in recent.iter().enumerate() {
                                     if path == &app.config.database_path { continue; }
                                     let label = path.display().to_string();
-                                    if ui.selectable_label(false, &label).on_hover_text(&label).clicked() {
+                                    if crate::tracked_control(ui.selectable_label(false, &label).on_hover_text(&label), &format!("transfer:recent:{index}")).clicked() {
                                         self.choose_destination(path);
                                     }
                                 }
                             });
+                        crate::tracked_control(combo.response, "transfer:recent");
                     }
                     crate::tracked_control(ui.add(egui::TextEdit::singleline(&mut self.destination).desired_width(f32::INFINITY)), "transfer:destination");
                     prepare = crate::tracked_control(ui.add_enabled(!self.selected.is_empty() && !self.destination.trim().is_empty(), egui::Button::new("Review transfer")), "transfer:review").clicked();

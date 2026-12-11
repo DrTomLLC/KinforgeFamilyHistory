@@ -7569,11 +7569,26 @@ mod full_window_acceptance {
         let ctx = egui::Context::default();
         apply_desktop_style(&ctx);
         let size = egui::vec2(1440., 960.);
-        for commit in [false, true] {
+        ui.recent_libraries = vec![dir.join("source.db"), destination_path.clone()];
+        for mode in 0..3 {
+            let commit = mode == 2;
             click(&ctx, &mut ui, size, "people:copy-selected");
             assert!(ui.selected_transfer.is_some());
             click(&ctx, &mut ui, size, &format!("transfer:person:{}", b.id));
-            if commit {
+            click(&ctx, &mut ui, size, "transfer:selected-only");
+            frame(&ctx, &mut ui, size, vec![]);
+            ACTION_RECTS.with(|r| {
+                let rects = r.borrow();
+                assert!(rects.contains_key(&format!("transfer:person:{}", a.id)));
+                assert!(rects.contains_key(&format!("transfer:person:{}", b.id)));
+                assert!(!rects.contains_key(&format!("transfer:person:{}", c.id)));
+            });
+            click(&ctx, &mut ui, size, "transfer:selected-only");
+            if mode == 1 {
+                click(&ctx, &mut ui, size, "transfer:recent");
+                click(&ctx, &mut ui, size, "transfer:recent:1");
+                assert!(destination.list_people().unwrap().is_empty());
+            } else if commit {
                 let _ = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
