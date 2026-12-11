@@ -222,7 +222,15 @@ fn resolve_relationship_extensions(
 struct ResolvedSharedRecords {
     records: Vec<GedcomRecord>,
     repositories: Vec<RepositoryRecord>,
-    source_repositories: HashMap<String, RepositoryId>,
+    source_repositories: HashMap<String, SourceRepositoryResolution>,
+}
+
+struct SourceRepositoryResolution {
+    primary: RepositoryId,
+    holdings: Vec<RepositoryHolding>,
+    text: Option<String>,
+    exact: bool,
+    legacy: bool,
 }
 
 fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<ResolvedSharedRecords> {
@@ -230,7 +238,7 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Reso
     let mut ids = HashSet::new();
     let mut notes = HashMap::new();
     let mut repositories = HashMap::new();
-    let mut source_repositories = HashMap::new();
+    let mut source_repositories: HashMap<String, SourceRepositoryResolution> = HashMap::new();
     for rec in &records {
         if !ids.insert(rec.xref_id.clone()) {
             return Err(KinforgeError::ImportExport(format!(
@@ -414,16 +422,19 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Reso
         .iter_mut()
         .filter(|r| !matches!(r.tag.as_str(), "NOTE" | "REPO"))
     {
+        let repo_lines: Vec<_> = rec
+            .lines
+            .iter()
+            .filter(|l| l.level == 1 && l.tag == "REPO")
+            .collect();
         if rec.tag == "SOUR"
-            && rec
-                .lines
+            && repo_lines.len() > 1
+            && repo_lines
                 .iter()
-                .filter(|l| l.level == 1 && l.tag == "REPO")
-                .count()
-                > 1
+                .any(|line| extract_xref(line.value.as_deref()).is_none())
         {
             return Err(KinforgeError::ImportExport(
-                "Multiple repository holdings per source are not yet supported".into(),
+                "Multiple inline or mixed repository descriptions are unsupported".into(),
             ));
         }
         let mut resolved = Vec::new();
@@ -459,52 +470,58 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Reso
                     let (description, record) = repositories.get(&id).ok_or_else(|| {
                         KinforgeError::ImportExport(format!("Unresolved REPO {id}"))
                     })?;
-                    if source_repositories
-                        .insert(rec.xref_id.clone(), record.id.clone())
-                        .is_some()
-                    {
-                        return Err(KinforgeError::ImportExport(
-                            "Multiple repository holdings per source are not yet supported".into(),
-                        ));
-                    }
                     let mut value = description.clone();
-                    let mut verbatim = false;
-                    let mut note = None;
-                    let mut holding_fields = false;
-                    let mut holding_parent = "";
-                    let mut holding_child = "";
+                    let mut holding = RepositoryHolding::new(record.id.clone());
+                    let mut legacy = false;
+                    let mut exact = false;
+                    let mut source_text = None;
+                    let mut parent = "";
+                    let mut child = "";
                     for (j, sub) in rec.lines.iter().enumerate().take(end).skip(i + 1) {
                         let offset = sub.level - line.level;
                         if offset == 1 {
-                            holding_parent = sub.tag.as_str();
-                            holding_child = "";
+                            parent = sub.tag.as_str();
+                            child = "";
                         } else if offset == 2 {
-                            holding_child = sub.tag.as_str();
+                            child = sub.tag.as_str();
                         }
                         match (offset, sub.tag.as_str()) {
                             (1, "CALN") => {
-                                holding_fields = true;
+                                let number = multiline_value(&rec.lines, j);
                                 value.push_str("\nCALN: ");
-                                value.push_str(&multiline_value(&rec.lines, j));
+                                value.push_str(&number);
+                                holding.call_numbers.push(RepositoryCallNumber {
+                                    number,
+                                    media_types: Vec::new(),
+                                });
                             }
-                            (2, "MEDI") if holding_parent == "CALN" => {
+                            (2, "MEDI") if parent == "CALN" => {
+                                let medium = multiline_value(&rec.lines, j);
                                 value.push_str("\nMEDI: ");
-                                value.push_str(&multiline_value(&rec.lines, j));
+                                value.push_str(&medium);
+                                holding
+                                    .call_numbers
+                                    .last_mut()
+                                    .expect("CALN parent")
+                                    .media_types
+                                    .push(medium);
                             }
-                            (1, "_KF_VERBATIM")
-                                if !verbatim && sub.value.as_deref() == Some("Y") =>
-                            {
-                                verbatim = true;
+                            (1, "_KF_VERBATIM") if !legacy && sub.value.as_deref() == Some("Y") => {
+                                legacy = true;
                             }
-                            (1, "NOTE")
-                                if note.is_none()
-                                    && extract_xref(sub.value.as_deref()).is_none() =>
-                            {
-                                note = Some(multiline_value(&rec.lines, j));
+                            (1, "_KF_HOLDING") if !exact && sub.value.as_deref() == Some("Y") => {
+                                exact = true;
                             }
-                            (2, "CONT" | "CONC") if matches!(holding_parent, "CALN" | "NOTE") => {}
-                            (3, "CONT" | "CONC")
-                                if holding_parent == "CALN" && holding_child == "MEDI" => {}
+                            (1, "_KF_SOURCE_TEXT") if source_text.is_none() => {
+                                source_text = Some(multiline_value(&rec.lines, j));
+                            }
+                            (1, "NOTE") if extract_xref(sub.value.as_deref()).is_none() => {
+                                let note = multiline_value(&rec.lines, j);
+                                append_text(&mut holding.notes, &note, true);
+                            }
+                            (2, "CONT" | "CONC")
+                                if matches!(parent, "CALN" | "NOTE" | "_KF_SOURCE_TEXT") => {}
+                            (3, "CONT" | "CONC") if parent == "CALN" && child == "MEDI" => {}
                             _ => {
                                 return Err(KinforgeError::ImportExport(format!(
                                     "Unsupported source repository field {}",
@@ -513,25 +530,68 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Reso
                             }
                         }
                     }
-                    if verbatim {
-                        if holding_fields {
-                            return Err(KinforgeError::ImportExport("Verbatim repository extension conflicts with separate holding fields".into()));
-                        }
-                        if let Some(note) = note {
-                            value = note;
-                        } else {
-                            // No original source description, distinct from an
-                            // explicitly empty description.
-                            used.insert(id);
-                            i = end;
-                            continue;
-                        }
-                    } else if let Some(note) = note {
-                        value.push_str("\nNOTE: ");
-                        value.push_str(&note);
+                    if legacy
+                        && (exact
+                            || source_text.is_some()
+                            || !holding.call_numbers.is_empty()
+                            || repo_lines.len() != 1)
+                    {
+                        return Err(KinforgeError::ImportExport(
+                            "Conflicting legacy repository description marker".into(),
+                        ));
                     }
-                    // Internal multiline_value decodes GEDCOM escapes.
-                    value.replace('@', "@@")
+                    if !exact && source_text.is_some() {
+                        return Err(KinforgeError::ImportExport(
+                            "Source text marker requires structured holding".into(),
+                        ));
+                    }
+                    let existing = source_repositories.get_mut(&rec.xref_id);
+                    if let Some(previous) = existing {
+                        if previous.legacy
+                            || legacy
+                            || previous.exact != exact
+                            || source_text.is_some()
+                        {
+                            return Err(KinforgeError::ImportExport(
+                                "Conflicting repository holding markers".into(),
+                            ));
+                        }
+                        if !exact {
+                            let transcript = previous.text.get_or_insert_with(String::new);
+                            transcript.push_str("\n\n");
+                            transcript.push_str(&value);
+                            if let Some(note) = &holding.notes {
+                                transcript.push_str("\nNOTE: ");
+                                transcript.push_str(note);
+                            }
+                        }
+                        previous.holdings.push(holding);
+                    } else {
+                        let text = if legacy {
+                            holding.notes.clone()
+                        } else if exact {
+                            source_text
+                        } else {
+                            if let Some(note) = &holding.notes {
+                                value.push_str("\nNOTE: ");
+                                value.push_str(note);
+                            }
+                            Some(value)
+                        };
+                        source_repositories.insert(
+                            rec.xref_id.clone(),
+                            SourceRepositoryResolution {
+                                primary: record.id.clone(),
+                                holdings: if legacy { Vec::new() } else { vec![holding] },
+                                text,
+                                exact,
+                                legacy,
+                            },
+                        );
+                    }
+                    used.insert(id);
+                    i = end;
+                    continue;
                 };
                 used.insert(id);
                 resolved.push(GedcomLine {
@@ -585,7 +645,11 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
     for rec in &records {
         if rec.tag == "SOUR" {
             let mut source = parse_source_record(rec)?;
-            source.repository_id = source_repositories.get(&rec.xref_id).cloned();
+            if let Some(resolution) = source_repositories.get(&rec.xref_id) {
+                source.repository_id = Some(resolution.primary.clone());
+                source.repository_holdings = resolution.holdings.clone();
+                source.repository = resolution.text.clone();
+            }
             if source_map
                 .insert(rec.xref_id.clone(), source.id.clone())
                 .is_some()
@@ -1952,10 +2016,94 @@ mod safety_tests {
         check(&restored);
         let mut archive = Vec::new();
         crate::export_json(&db, &mut archive).unwrap();
-        assert!(std::str::from_utf8(&archive).unwrap().contains("1.10.0"));
+        assert!(std::str::from_utf8(&archive).unwrap().contains("1.11.0"));
         let restored = Database::open_in_memory().unwrap();
         crate::import_json(&restored, &mut archive.as_slice()).unwrap();
         check(&restored);
+    }
+
+    #[test]
+    fn multiple_repository_holdings_preserve_call_number_associations_through_gedcom_and_native_archive(
+    ) {
+        let db = Database::open_in_memory().unwrap();
+        let input=concat!("0 HEAD\n0 @R1@ REPO\n1 NAME Archive\n1 ADDR Street 1\n",
+            "0 @R2@ REPO\n1 NAME Archive\n1 ADDR Street 2\n",
+            "0 @S1@ SOUR\n1 TITL Register\n1 REPO @R1@\n2 CALN Shelf @@@@ 1\n3 MEDI book\n3 MEDI microfilm\n2 CALN Shelf 2\n3 MEDI digital\n2 NOTE Original note\n3 CONT second line\n",
+            "1 REPO @R2@\n2 CALN R 12\n3 MEDI manuscript\n1 REPO @R1@\n2 CALN Additional holding\n0 TRLR\n");
+        import_gedcom(input, &db).unwrap();
+        let source = db.list_sources().unwrap().remove(0);
+        let holdings = &source.repository_holdings;
+        assert_eq!(holdings.len(), 3);
+        assert_eq!(holdings[0].repository_id, holdings[2].repository_id);
+        assert_ne!(holdings[0].repository_id, holdings[1].repository_id);
+        assert_eq!(holdings[0].call_numbers[0].number, "Shelf @@ 1");
+        assert_eq!(
+            holdings[0].call_numbers[0].media_types,
+            vec!["book", "microfilm"]
+        );
+        assert_eq!(holdings[0].call_numbers[1].media_types, vec!["digital"]);
+        assert_eq!(
+            holdings[0].notes.as_deref(),
+            Some("Original note\nsecond line")
+        );
+        assert_eq!(holdings[1].call_numbers[0].number, "R 12");
+        assert_eq!(holdings[2].call_numbers[0].number, "Additional holding");
+        let mut gedcom = Vec::new();
+        crate::export_gedcom(&db, &mut gedcom).unwrap();
+        let text = std::str::from_utf8(&gedcom).unwrap();
+        assert_eq!(
+            text.lines().filter(|l| l.starts_with("1 REPO @")).count(),
+            3
+        );
+        assert!(text.contains("3 MEDI microfilm"));
+        let restored = Database::open_in_memory().unwrap();
+        import_gedcom(text, &restored).unwrap();
+        let mut actual = restored.list_sources().unwrap().remove(0);
+        assert_eq!(actual.repository, source.repository);
+        for (expected, actual) in holdings.iter().zip(&mut actual.repository_holdings) {
+            let mut repository = restored
+                .get_archival_repository(&actual.repository_id)
+                .unwrap();
+            repository.id = expected.repository_id.clone();
+            assert_eq!(
+                repository,
+                db.get_archival_repository(&expected.repository_id).unwrap()
+            );
+            actual.repository_id = expected.repository_id.clone();
+            assert_eq!(actual, expected);
+        }
+        let person = Person::new(Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let event = Event::new(EventType::Birth, person.id.clone());
+        db.insert_event(&event).unwrap();
+        db.insert_citation(&Citation::new(source.id.clone(), event.id.clone()))
+            .unwrap();
+        let mut unrelated = RepositoryRecord::new("Unrelated archive");
+        unrelated.provenance = "Other source".into();
+        db.insert_archival_repository(&unrelated).unwrap();
+        let selected =
+            crate::json::SelectedArchive::snapshot(&db, std::slice::from_ref(&person.id)).unwrap();
+        assert_eq!(selected.report().included.archival_repositories, 2);
+        assert_eq!(selected.report().excluded.archival_repositories, 1);
+        let dest = Database::open_in_memory().unwrap();
+        selected.into_archive().merge_additive(&dest).unwrap();
+        assert_eq!(dest.get_source(&source.id).unwrap(), source);
+        assert!(dest.get_archival_repository(&unrelated.id).is_err());
+        let mut bytes = Vec::new();
+        crate::export_json(&db, &mut bytes).unwrap();
+        assert!(std::str::from_utf8(&bytes).unwrap().contains("1.11.0"));
+        let native = Database::open_in_memory().unwrap();
+        crate::import_json(&native, &mut bytes.as_slice()).unwrap();
+        assert_eq!(native.get_source(&source.id).unwrap(), source);
+        let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        invalid["version"] = serde_json::json!("1.10.0");
+        let rejected = Database::open_in_memory().unwrap();
+        assert!(crate::import_json(
+            &rejected,
+            &mut serde_json::to_vec(&invalid).unwrap().as_slice()
+        )
+        .is_err());
+        assert!(rejected.list_sources().unwrap().is_empty());
     }
 
     #[test]

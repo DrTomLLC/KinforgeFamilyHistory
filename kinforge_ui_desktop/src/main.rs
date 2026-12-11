@@ -3947,7 +3947,7 @@ impl KinforgeApp {
                                     ui.group(|ui| {
                                         ui.heading(&record.name);
                                         ui.label(format!("{} | {} | {}",record.street_address,record.locality,record.country));
-                                        ui.label(format!("{} source links",self.sources.iter().filter(|s| s.repository_id.as_ref()==Some(&record.id)).count()));
+                                        ui.label(format!("{} source links",self.sources.iter().filter(|s| s.links_repository(&record.id)).count()));
                                         ui.monospace(record.id.as_str());
                                         if tracked_control(ui.add_enabled(!editing,egui::Button::new("Show identity-linked sources")),&format!("repo-record:linked:{}",record.id)).clicked() {
                                             linked = Some(record.id.clone());
@@ -4068,7 +4068,7 @@ impl KinforgeApp {
                     .filter(|source| {
                         self.repository_identity_filter
                             .as_ref()
-                            .is_none_or(|id| source.repository_id.as_ref() == Some(id))
+                            .is_none_or(|id| source.links_repository(id))
                     })
                     .filter(
                         |source| match repository_directory::source_id_query(&query) {
@@ -4112,6 +4112,19 @@ impl KinforgeApp {
                 };
                 ui.small(egui::RichText::new("SOURCE RECORD").strong().color(desktop_style::tone(ui, [151,175,196], [58,83,104])));
                 ui.heading(&source.title);
+                for holding in &source.repository_holdings {
+                    ui.group(|ui| {
+                        match app.database().get_archival_repository(&holding.repository_id) {
+                            Ok(record) => { ui.strong(format!("Holding: {} ({})",record.name,record.id)); }
+                            Err(error) => { ui.colored_label(egui::Color32::RED,error.to_string()); }
+                        }
+                        for call in &holding.call_numbers {
+                            ui.label(format!("Call number: {}",call.number));
+                            for media in &call.media_types { ui.label(format!("Media: {media}")); }
+                        }
+                        if let Some(notes)=&holding.notes { ui.label(notes); }
+                    });
+                }
                 if let Some(repository_id) = &source.repository_id {
                     match app.database().get_archival_repository(repository_id) {
                         Ok(record) => { ui.label(format!("Reviewed archival identity: {} ({})",record.name,record.id)); }
@@ -4765,7 +4778,7 @@ impl KinforgeApp {
                     ui.small("Preserve the recorded repository name, address, contact details and original wording.");
                     edit_optional(ui, "Repository", &mut edit.draft.repository, true);
                     if let Some(app) = &self.app {
-                        repository_identity::picker(ui,app,&mut edit.draft.repository_id);
+                        repository_identity::edit_holdings(ui,app,&mut edit.draft);
                     }
 
                     edit_optional(
@@ -8875,6 +8888,48 @@ mod full_window_acceptance {
         assert_eq!(
             restored_app.list_events_for_person(&person.id).unwrap(),
             events
+        );
+    }
+
+    #[test]
+    fn structured_holding_source_editor_preserves_verbatim_text() {
+        let app = Application::open_in_memory().unwrap();
+        let mut record = RepositoryRecord::new("Synthetic archive");
+        record.provenance = "Directory".into();
+        app.add_archival_repository(record.clone()).unwrap();
+        let mut source = Source::new("Register");
+        source.repository = Some("Original text".into());
+        source.repository_id = Some(record.id.clone());
+        app.add_source_record(source.clone()).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_sources();
+        ui.current_tab = Tab::Sources;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, &format!("source:select:{}", source.id));
+        click(&ctx, &mut ui, size, "Edit source");
+        click(&ctx, &mut ui, size, "holding:start");
+        click(&ctx, &mut ui, size, "holding:add-call:0");
+        click(&ctx, &mut ui, size, "holding:call:0:0");
+        frame(
+            &ctx,
+            &mut ui,
+            size,
+            vec![egui::Event::Text("Shelf 7".into())],
+        );
+        click(&ctx, &mut ui, size, "Save source");
+        assert!(ui.source_edit.is_none(), "{}", ui.status_msg);
+        let mut holding = RepositoryHolding::new(record.id);
+        holding.call_numbers.push(RepositoryCallNumber {
+            number: "Shelf 7".into(),
+            media_types: vec![],
+        });
+        source.set_repository_holdings(vec![holding]);
+        assert_eq!(
+            ui.app.as_ref().unwrap().get_source(&source.id).unwrap(),
+            source
         );
     }
 

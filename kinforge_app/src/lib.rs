@@ -1299,7 +1299,7 @@ impl Application {
                 .db
                 .list_sources()?
                 .iter()
-                .any(|s| s.repository_id.as_ref() == Some(&original.id))
+                .any(|s| s.links_repository(&original.id))
             {
                 return Err(KinforgeError::Validation(
                     "Archival repository is linked to sources; review and unlink them first".into(),

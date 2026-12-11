@@ -70,6 +70,14 @@ pub fn validate_relationship(rel: &Relationship) -> KinforgeResult<()> {
 
 /// Validate a `Source` before storage.
 pub fn validate_source(source: &Source) -> KinforgeResult<()> {
+    if let Some(first) = source.repository_holdings.first() {
+        if source.repository_id.as_ref() != Some(&first.repository_id) {
+            return Err(KinforgeError::Validation(
+                "Primary repository must match first structured holding".into(),
+            ));
+        }
+    }
+
     if source.title.trim().is_empty() {
         return Err(KinforgeError::Validation(
             "Source title must not be empty".to_string(),

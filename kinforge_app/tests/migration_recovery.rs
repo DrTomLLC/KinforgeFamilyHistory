@@ -58,7 +58,7 @@ fn protected_startup_migration_restores_exact_schema19_preimage() {
     drop(app);
     // Reconstruct only the v19 index layout in this disposable fixture.
     let writer = rusqlite::Connection::open(path).unwrap();
-    writer.execute_batch("DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20;").unwrap();
+    writer.execute_batch("DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DROP INDEX idx_events_place; DROP INDEX idx_places_parent; DROP INDEX idx_places_name; DELETE FROM schema_version WHERE version>=20;").unwrap();
     assert_eq!(version(path), 19);
     assert!(Application::open_existing_desktop(config.clone()).is_err());
     assert!(Application::open_existing_read_only(config.clone()).is_err());
@@ -80,7 +80,7 @@ fn protected_startup_migration_restores_exact_schema19_preimage() {
         .unwrap();
     event.notes = Some("Later verified register wording".into());
     let app = Application::open_desktop(config.clone()).unwrap();
-    assert_eq!(version(path), 21);
+    assert_eq!(version(path), 22);
     assert_eq!(app.database().get_person(&person.id).unwrap(), person);
     assert_eq!(app.database().get_place(&place.id).unwrap(), place);
     assert_eq!(app.database().get_event(&event.id).unwrap(), event);
@@ -134,11 +134,11 @@ fn protected_schema20_upgrade_preserves_verbatim_unlinked_repository_text() {
         .unwrap();
     drop(app);
     let writer = rusqlite::Connection::open(path).unwrap();
-    writer.execute_batch("DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DELETE FROM schema_version WHERE version=21;").unwrap();
+    writer.execute_batch("DROP TABLE repository_holdings; DROP INDEX idx_sources_repository; ALTER TABLE sources DROP COLUMN repository_id; DROP TABLE archival_repositories; DELETE FROM schema_version WHERE version>=21;").unwrap();
     assert_eq!(version(path), 20);
     assert!(Application::open_existing_desktop(config.clone()).is_err());
     let app = Application::open_desktop(config.clone()).unwrap();
-    assert_eq!(version(path), 21);
+    assert_eq!(version(path), 22);
     assert_eq!(app.get_source(&source.id).unwrap(), source);
     assert!(app
         .database()
@@ -152,4 +152,42 @@ fn protected_schema20_upgrade_preserves_verbatim_unlinked_repository_text() {
     assert_eq!(version(&restored), 20);
     let db = kinforge_storage::Database::open(&restored).unwrap();
     assert_eq!(db.get_source(&source.id).unwrap(), source);
+}
+
+#[test]
+fn protected_schema21_upgrade_preserves_primary_link_without_inventing_holdings() {
+    let f = Fixture::new();
+    let config = Config {
+        database_path: f.0.join("family.db"),
+        backup_on_open: false,
+        ..Default::default()
+    };
+    let path = &config.database_path;
+    let app = Application::open_desktop(config.clone()).unwrap();
+    let mut repo = RepositoryRecord::new("Archive");
+    repo.provenance = "Directory".into();
+    app.add_archival_repository(repo.clone()).unwrap();
+    let mut source = Source::new("Register");
+    source.repository_id = Some(repo.id.clone());
+    source.repository = Some("CALN: Original 1".into());
+    app.add_source_record(source.clone()).unwrap();
+    drop(app);
+    let writer = rusqlite::Connection::open(path).unwrap();
+    writer
+        .execute_batch(
+            "DROP TABLE repository_holdings; DELETE FROM schema_version WHERE version=22;",
+        )
+        .unwrap();
+    assert_eq!(version(path), 21);
+    let app = Application::open_desktop(config.clone()).unwrap();
+    assert_eq!(version(path), 22);
+    assert_eq!(app.get_source(&source.id).unwrap(), source);
+    let points = app.recovery_details().unwrap().points;
+    assert_eq!(points.len(), 1);
+    let restored = f.0.join("restored.db");
+    kinforge_storage::recovery::restore(&points[0].path, &restored).unwrap();
+    assert_eq!(version(&restored), 21);
+    let db = kinforge_storage::Database::open(&restored).unwrap();
+    assert_eq!(db.get_source(&source.id).unwrap(), source);
+    assert_eq!(db.get_archival_repository(&repo.id).unwrap(), repo);
 }

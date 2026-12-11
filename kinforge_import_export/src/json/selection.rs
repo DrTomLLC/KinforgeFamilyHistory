@@ -84,11 +84,7 @@ fn select_archive(db: &Database, selected: &[PersonId]) -> KinforgeResult<Select
         .chain(a.claims.iter().flatten().map(|c| c.source_id.clone()))
         .collect();
     a.sources.retain(|s| sources.contains(&s.id));
-    let repository_ids: HashSet<_> = a
-        .sources
-        .iter()
-        .filter_map(|s| s.repository_id.as_ref())
-        .collect();
+    let repository_ids: HashSet<_> = a.sources.iter().flat_map(|s| s.repository_ids()).collect();
     if let Some(records) = &mut a.archival_repositories {
         records.retain(|r| repository_ids.contains(&r.id));
     }

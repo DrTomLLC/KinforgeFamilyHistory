@@ -1,6 +1,6 @@
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 21;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 22;
 
 pub(crate) fn schema_version(conn: &Connection) -> rusqlite::Result<i64> {
     let exists: bool = conn.query_row(
@@ -211,6 +211,18 @@ pub(crate) fn run_migrations_guarded(
             ALTER TABLE sources ADD COLUMN repository_id TEXT REFERENCES archival_repositories(id) ON DELETE RESTRICT;
             CREATE INDEX idx_sources_repository ON sources(repository_id);")?;
         tx.execute("INSERT INTO schema_version (version) VALUES (21)", [])?;
+    }
+    if version < 22 {
+        tx.execute_batch(
+            "CREATE TABLE repository_holdings (
+            source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL CHECK(position>=0),
+            repository_id TEXT NOT NULL REFERENCES archival_repositories(id) ON DELETE RESTRICT,
+            payload TEXT NOT NULL,
+            PRIMARY KEY(source_id,position));
+            CREATE INDEX idx_holdings_repository ON repository_holdings(repository_id);",
+        )?;
+        tx.execute("INSERT INTO schema_version (version) VALUES (22)", [])?;
     }
     tx.commit()?;
     Ok(())

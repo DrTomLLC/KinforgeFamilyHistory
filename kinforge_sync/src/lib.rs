@@ -402,15 +402,26 @@ mod tests {
 
     #[test]
     fn structured_repository_sync_preserves_identity_and_manifest_counts() {
-        use kinforge_core::models::{RepositoryRecord, Source};
+        use kinforge_core::models::{
+            RepositoryCallNumber, RepositoryHolding, RepositoryId, RepositoryRecord, Source,
+        };
         let src = app();
         let mut repo = RepositoryRecord::new("Synthetic archive");
         repo.provenance = "Directory".into();
         repo.postal_code = "00123".into();
         src.add_archival_repository(repo.clone()).unwrap();
+        let mut other = repo.clone();
+        other.id = RepositoryId::new();
+        other.street_address = "Second archive".into();
+        src.add_archival_repository(other.clone()).unwrap();
         let mut source = Source::new("Register");
         source.repository = Some("Original text".into());
-        source.repository_id = Some(repo.id.clone());
+        let mut holding = RepositoryHolding::new(other.id.clone());
+        holding.call_numbers.push(RepositoryCallNumber {
+            number: "Shelf 12".into(),
+            media_types: vec!["microfilm".into()],
+        });
+        source.set_repository_holdings(vec![RepositoryHolding::new(repo.id.clone()), holding]);
         src.add_source_record(source.clone()).unwrap();
         let dir = temp_sync_dir();
         let backend = FileSyncBackend::with_device_id(dir.to_path_buf(), "repo-device");
@@ -422,7 +433,7 @@ mod tests {
                 .unwrap()
                 .counts
                 .archival_repositories,
-            1
+            2
         );
         let dst = app();
         backend.pull(dst.database()).unwrap();
@@ -431,6 +442,10 @@ mod tests {
             repo
         );
         assert_eq!(dst.get_source(&source.id).unwrap(), source);
+        assert_eq!(
+            dst.database().get_archival_repository(&other.id).unwrap(),
+            other
+        );
         assert_eq!(backend.pull(dst.database()).unwrap().records_pulled, 0);
     }
 

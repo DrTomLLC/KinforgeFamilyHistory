@@ -140,3 +140,175 @@ pub(super) fn picker(ui: &mut egui::Ui, app: &Application, id: &mut Option<Repos
         "Link only after reviewing the source and repository identity; recorded text is preserved.",
     );
 }
+
+/// The legacy picker stays available until the user explicitly starts an
+/// ordered holding list. No inferred repository links are created.
+pub(super) fn edit_holdings(ui: &mut egui::Ui, app: &Application, source: &mut Source) {
+    if source.repository_holdings.is_empty() {
+        picker(ui, app, &mut source.repository_id);
+        if let Some(id) = source.repository_id.clone() {
+            if tracked_control(ui.button("Manage structured holdings"), "holding:start").clicked() {
+                source.set_repository_holdings(vec![RepositoryHolding::new(id)]);
+            }
+        }
+        return;
+    }
+    let records = match app.database().list_archival_repositories() {
+        Ok(records) => records,
+        Err(error) => {
+            ui.colored_label(egui::Color32::RED, error.to_string());
+            return;
+        }
+    };
+    ui.heading("Repository holdings");
+    ui.small("The first holding is the primary link. Source wording stays separate. Changes are saved through the reviewed source editor.");
+    let mut remove = None;
+    let mut swap = None;
+    let count = source.repository_holdings.len();
+    egui::ScrollArea::vertical()
+        .max_height(300.)
+        .id_salt("source-holdings")
+        .show(ui, |ui| {
+            for (i, holding) in source.repository_holdings.iter_mut().enumerate() {
+                ui.push_id(("holding", i), |ui| {
+                    ui.group(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!("Holding {}", i + 1));
+                            if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                                swap = Some((i, i - 1));
+                            }
+                            if ui
+                                .add_enabled(i + 1 < count, egui::Button::new("Down"))
+                                .clicked()
+                            {
+                                swap = Some((i, i + 1));
+                            }
+                            if tracked_control(
+                                ui.button("Remove holding"),
+                                &format!("holding:remove:{i}"),
+                            )
+                            .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                        });
+                        let label = records
+                            .iter()
+                            .find(|r| r.id == holding.repository_id)
+                            .map(|r| format!("{} | {} ({})", r.name, r.locality, r.id))
+                            .unwrap_or_else(|| {
+                                format!("Missing repository {}", holding.repository_id)
+                            });
+                        egui::ComboBox::from_id_salt("repository")
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for record in &records {
+                                    tracked_control(
+                                        ui.selectable_value(
+                                            &mut holding.repository_id,
+                                            record.id.clone(),
+                                            format!(
+                                                "{} | {} ({})",
+                                                record.name, record.locality, record.id
+                                            ),
+                                        ),
+                                        &format!("holding:repo:{i}:{}", record.id),
+                                    );
+                                }
+                            });
+                        let mut remove_call = None;
+                        for (j, call) in holding.call_numbers.iter_mut().enumerate() {
+                            ui.push_id(j, |ui| {
+                                ui.label("Call number");
+                                tracked_control(
+                                    ui.text_edit_multiline(&mut call.number),
+                                    &format!("holding:call:{i}:{j}"),
+                                );
+                                let mut remove_media = None;
+                                for (k, media) in call.media_types.iter_mut().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Media type");
+                                        tracked_control(
+                                            ui.text_edit_singleline(media),
+                                            &format!("holding:media:{i}:{j}:{k}"),
+                                        );
+                                        if ui.button("Remove type").clicked() {
+                                            remove_media = Some(k);
+                                        }
+                                    });
+                                }
+                                if let Some(k) = remove_media {
+                                    call.media_types.remove(k);
+                                }
+                                if tracked_control(
+                                    ui.button("Add media type"),
+                                    &format!("holding:add-media:{i}:{j}"),
+                                )
+                                .clicked()
+                                {
+                                    call.media_types.push(String::new());
+                                }
+                                if ui.button("Remove call number").clicked() {
+                                    remove_call = Some(j);
+                                }
+                            });
+                        }
+                        if let Some(j) = remove_call {
+                            holding.call_numbers.remove(j);
+                        }
+                        if tracked_control(
+                            ui.button("Add call number"),
+                            &format!("holding:add-call:{i}"),
+                        )
+                        .clicked()
+                        {
+                            holding.call_numbers.push(RepositoryCallNumber {
+                                number: String::new(),
+                                media_types: Vec::new(),
+                            });
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Holding notes");
+                            if holding.notes.is_none() && ui.button("Add notes").clicked() {
+                                holding.notes = Some(String::new());
+                            } else if holding.notes.is_some() && ui.button("Remove notes").clicked()
+                            {
+                                holding.notes = None;
+                            }
+                        });
+                        if let Some(notes) = &mut holding.notes {
+                            ui.text_edit_multiline(notes);
+                        }
+                    });
+                });
+            }
+        });
+    if let Some(i) = remove {
+        source.repository_holdings.remove(i);
+    } else if let Some((a, b)) = swap {
+        source.repository_holdings.swap(a, b);
+    }
+    egui::ComboBox::from_id_salt("add-holding")
+        .selected_text("Add holding: choose exact repository")
+        .show_ui(ui, |ui| {
+            for record in &records {
+                if tracked_control(
+                    ui.button(format!(
+                        "{} | {} ({})",
+                        record.name, record.locality, record.id
+                    )),
+                    &format!("holding:add:{}", record.id),
+                )
+                .clicked()
+                {
+                    source
+                        .repository_holdings
+                        .push(RepositoryHolding::new(record.id.clone()));
+                }
+            }
+        });
+    source.repository_id = source
+        .repository_holdings
+        .first()
+        .map(|h| h.repository_id.clone());
+}

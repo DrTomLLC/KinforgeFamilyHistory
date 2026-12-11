@@ -4296,3 +4296,59 @@ fn structured_repository_identity_is_explicit_checked_and_recoverable() {
     assert_eq!(app.get_source(&a.id).unwrap(), a_unlinked);
     assert_eq!(app.get_source(&b.id).unwrap(), b_unlinked);
 }
+
+#[test]
+fn multiple_holdings_preserve_exact_source_and_recovery_and_reject_missing_repositories() {
+    let root = std::env::temp_dir().join(format!("kf-holdings-{}", SourceId::new()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let app = Application::open(kinforge_config::Config {
+        database_path: root.join("library.db"),
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut a = RepositoryRecord::new("Archive");
+    a.provenance = "Directory A".into();
+    let mut b = a.clone();
+    b.id = RepositoryId::new();
+    b.provenance = "Directory B".into();
+    for repo in [&a, &b] {
+        app.add_archival_repository(repo.clone()).unwrap();
+    }
+    let mut source = Source::new("Register");
+    source.repository = Some("Original recorded text".into());
+    source.repository_id = Some(a.id.clone());
+    app.add_source_record(source.clone()).unwrap();
+    let mut first = RepositoryHolding::new(a.id.clone());
+    first.call_numbers.push(RepositoryCallNumber {
+        number: "Shelf 7".into(),
+        media_types: vec!["book".into(), "film".into()],
+    });
+    let second = RepositoryHolding::new(b.id.clone());
+    let mut updated = source.clone();
+    updated.set_repository_holdings(vec![first, second]);
+    app.update_source_checked(&source, updated.clone()).unwrap();
+    assert_eq!(app.get_source(&source.id).unwrap(), updated);
+    assert!(app.delete_archival_repository_checked(&b).is_err());
+    let mut invalid = updated.clone();
+    invalid
+        .repository_holdings
+        .push(RepositoryHolding::new(RepositoryId::new()));
+    assert!(app.database().update_source(&invalid).is_err());
+    assert_eq!(app.get_source(&source.id).unwrap(), updated);
+    assert!(app.update_source_checked(&source, source.clone()).is_err());
+    let points = app.recovery_details().unwrap().points;
+    assert_eq!(points.len(), 1);
+    let restored = root.join("restored.db");
+    kinforge_storage::recovery::restore(&points[0].path, &restored).unwrap();
+    let db = kinforge_storage::Database::open_existing_current(&restored).unwrap();
+    assert_eq!(db.get_source(&source.id).unwrap(), source);
+    assert_eq!(db.get_archival_repository(&b.id).unwrap(), b);
+}

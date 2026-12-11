@@ -19,9 +19,8 @@ fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeRe
     let sources = db.list_sources()?;
     if sources.iter().any(|source| {
         source
-            .repository_id
-            .as_ref()
-            .is_some_and(|id| !repository_gid.contains_key(id))
+            .repository_ids()
+            .any(|id| !repository_gid.contains_key(id))
     }) {
         return Err(KinforgeError::ImportExport(
             "Source repository identity is missing".into(),
@@ -416,7 +415,30 @@ fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeRe
         if let Some(year) = source.year {
             writeln!(writer, "1 _KF_YEAR {}", year)?;
         }
-        if let Some(id) = &source.repository_id {
+        if !source.repository_holdings.is_empty() {
+            for (position, holding) in source.repository_holdings.iter().enumerate() {
+                writeln!(
+                    writer,
+                    "1 REPO @{}@",
+                    repository_gid[&holding.repository_id]
+                )?;
+                writeln!(writer, "2 _KF_HOLDING Y")?;
+                if position == 0 {
+                    if let Some(text) = &source.repository {
+                        write_text(writer, 2, "_KF_SOURCE_TEXT", text)?;
+                    }
+                }
+                for call in &holding.call_numbers {
+                    write_text(writer, 2, "CALN", &call.number)?;
+                    for media in &call.media_types {
+                        write_text(writer, 3, "MEDI", media)?;
+                    }
+                }
+                if let Some(note) = &holding.notes {
+                    write_text(writer, 2, "NOTE", note)?;
+                }
+            }
+        } else if let Some(id) = &source.repository_id {
             writeln!(writer, "1 REPO @{}@", repository_gid[id])?;
             // A private marker distinguishes absent verbatim text from the
             // fallback transcript of a standard incoming repository citation.

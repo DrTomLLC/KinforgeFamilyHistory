@@ -19,7 +19,7 @@ pub use media::{Media, MediaEntityType, MediaLink, MediaType};
 pub use person::{NameType, Person, PersonName, RecordedNameSearch, Sex};
 pub use place::Place;
 pub use relationship::{Relationship, RelationshipType};
-pub use source::Source;
+pub use source::{RepositoryCallNumber, RepositoryHolding, Source};
 pub use task::{Task, TaskPriority, TaskStatus};
 
 pub mod claim;

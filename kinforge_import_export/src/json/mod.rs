@@ -71,25 +71,28 @@ fn collect_archive_metadata(db: &Database) -> KinforgeResult<KinforgeExport> {
     let jurisdictions = db.list_jurisdictions()?;
     let person_groups = db.list_person_groups()?;
     let archival_repositories = db.list_archival_repositories()?;
-    let version = if !archival_repositories.is_empty() {"1.10.0"} else if !person_groups.is_empty() {"1.9.0"} else if !jurisdictions.is_empty() {"1.8.0"} else if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
+    let sources = db.list_sources()?;
+    let version = if sources.iter().any(|source| !source.repository_holdings.is_empty()) {"1.11.0"} else if !archival_repositories.is_empty() {"1.10.0"} else if !person_groups.is_empty() {"1.9.0"} else if !jurisdictions.is_empty() {"1.8.0"} else if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
     Ok(KinforgeExport {
         version: version.to_string(),
         people: db.list_people()?,
         events,
         places: db.list_places()?,
         relationships: db.list_all_relationships()?,
-        sources: db.list_sources()?,
+        sources,
         citations: db.list_all_citations()?,
         media: Some(media),
         media_links: Some(media_links),
         tasks: Some(db.list_tasks()?),
         originals: Some(Vec::new()),
         claims: Some(claims),
-        research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0")
+        research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0")
             .then_some(research_cases),
-        jurisdictions: matches!(version, "1.8.0" | "1.9.0" | "1.10.0").then_some(jurisdictions),
-        person_groups: matches!(version, "1.9.0" | "1.10.0").then_some(person_groups),
-        archival_repositories: (version == "1.10.0").then_some(archival_repositories),
+        jurisdictions: matches!(version, "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0")
+            .then_some(jurisdictions),
+        person_groups: matches!(version, "1.9.0" | "1.10.0" | "1.11.0").then_some(person_groups),
+        archival_repositories: matches!(version, "1.10.0" | "1.11.0")
+            .then_some(archival_repositories),
     })
 }
 
@@ -158,9 +161,21 @@ fn parse_archive(content: &str) -> KinforgeResult<KinforgeExport> {
 }
 
 fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport> {
-    if (export.version == "1.10.0") != export.archival_repositories.is_some() {
+    if matches!(export.version.as_str(), "1.10.0" | "1.11.0")
+        != export.archival_repositories.is_some()
+    {
         return Err(KinforgeError::ImportExport(
             "Archival repositories require complete archive v1.10.0".into(),
+        ));
+    }
+    if export.version != "1.11.0"
+        && export
+            .sources
+            .iter()
+            .any(|source| !source.repository_holdings.is_empty())
+    {
+        return Err(KinforgeError::ImportExport(
+            "Structured holdings require native archive v1.11.0".into(),
         ));
     }
     let mut repository_ids = std::collections::HashSet::new();
@@ -174,9 +189,8 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if export.sources.iter().any(|source| {
         source
-            .repository_id
-            .as_ref()
-            .is_some_and(|id| !repository_ids.contains(id))
+            .repository_ids()
+            .any(|id| !repository_ids.contains(id))
     }) {
         return Err(KinforgeError::ImportExport(
             "Source refers to an archival repository absent from the archive".into(),
@@ -202,13 +216,17 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
             }
         }
     }
-    if matches!(export.version.as_str(), "1.9.0" | "1.10.0") != export.person_groups.is_some() {
+    if matches!(export.version.as_str(), "1.9.0" | "1.10.0" | "1.11.0")
+        != export.person_groups.is_some()
+    {
         return Err(KinforgeError::ImportExport(
             "Person groups require complete archive v1.9.0".into(),
         ));
     }
-    if matches!(export.version.as_str(), "1.8.0" | "1.9.0" | "1.10.0")
-        != export.jurisdictions.is_some()
+    if matches!(
+        export.version.as_str(),
+        "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0"
+    ) != export.jurisdictions.is_some()
     {
         return Err(KinforgeError::ImportExport(
             "Jurisdictions require complete archive v1.8.0".into(),
@@ -216,7 +234,7 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if matches!(
         export.version.as_str(),
-        "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
+        "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0"
     ) != export.research_cases.is_some()
     {
         return Err(KinforgeError::ImportExport(
@@ -225,7 +243,7 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if !matches!(
         export.version.as_str(),
-        "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
+        "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0"
     ) && export.claims.as_ref().is_some_and(|claims| {
         claims
             .iter()
@@ -256,14 +274,14 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
             ))
         }
         "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
-        | "1.10.0"
+        | "1.10.0" | "1.11.0"
             if export.media.is_some()
                 && export.media_links.is_some()
                 && export.tasks.is_some()
                 && export.originals.is_some()
                 && export.claims.is_some() => {}
         "1.2.0" | "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0"
-        | "1.10.0" => {
+        | "1.10.0" | "1.11.0" => {
             return Err(KinforgeError::ImportExport(
                 "Incomplete modern archive".into(),
             ))
@@ -276,7 +294,7 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if !matches!(
         export.version.as_str(),
-        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
+        "1.3.0" | "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0"
     ) && export.events.iter().any(|e| {
         e.partner_id.is_some()
             || e.additional_parent_id.is_some()
@@ -288,7 +306,7 @@ fn validate_archive(mut export: KinforgeExport) -> KinforgeResult<KinforgeExport
     }
     if !matches!(
         export.version.as_str(),
-        "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0"
+        "1.4.0" | "1.5.0" | "1.6.0" | "1.7.0" | "1.8.0" | "1.9.0" | "1.10.0" | "1.11.0"
     ) && export.events.iter().any(|e| {
         e.description.is_some()
             || matches!(
