@@ -8315,6 +8315,7 @@ mod full_window_acceptance {
         let source = Application::open(Config {
             database_path: dir.join("source.db"),
             backup_on_open: false,
+            automatic_backup_minutes: 0,
             ..Config::default()
         })
         .unwrap();
@@ -8322,6 +8323,7 @@ mod full_window_acceptance {
         let destination = Application::open(Config {
             database_path: destination_path.clone(),
             backup_on_open: false,
+            automatic_backup_minutes: 0,
             ..Config::default()
         })
         .unwrap();
@@ -8346,7 +8348,11 @@ mod full_window_acceptance {
         for mode in 0..3 {
             let commit = mode == 2;
             click(&ctx, &mut ui, size, "people:copy-selected");
-            assert!(ui.selected_transfer.is_some());
+            assert!(
+                ui.selected_transfer.is_some(),
+                "transfer mode {mode}: {}",
+                ui.status_msg
+            );
             click(&ctx, &mut ui, size, &format!("transfer:person:{}", b.id));
             click(&ctx, &mut ui, size, "transfer:selected-only");
             frame(&ctx, &mut ui, size, vec![]);

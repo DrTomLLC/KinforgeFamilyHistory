@@ -495,7 +495,7 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Reso
                                     media_types: Vec::new(),
                                 });
                             }
-                            (2, "MEDI") if parent == "CALN" => {
+                            (2, "MEDI" | "_KF_MEDIA") if parent == "CALN" => {
                                 let medium = multiline_value(&rec.lines, j);
                                 value.push_str("\nMEDI: ");
                                 value.push_str(&medium);
@@ -521,7 +521,8 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Reso
                             }
                             (2, "CONT" | "CONC")
                                 if matches!(parent, "CALN" | "NOTE" | "_KF_SOURCE_TEXT") => {}
-                            (3, "CONT" | "CONC") if parent == "CALN" && child == "MEDI" => {}
+                            (3, "CONT" | "CONC")
+                                if parent == "CALN" && matches!(child, "MEDI" | "_KF_MEDIA") => {}
                             _ => {
                                 return Err(KinforgeError::ImportExport(format!(
                                     "Unsupported source repository field {}",
@@ -2055,7 +2056,21 @@ mod safety_tests {
             text.lines().filter(|l| l.starts_with("1 REPO @")).count(),
             3
         );
-        assert!(text.contains("3 MEDI microfilm"));
+        assert!(text.contains("3 MEDI book"));
+        assert!(text.contains("3 _KF_MEDIA microfilm"));
+        assert!(text.contains("3 _KF_MEDIA digital"));
+        assert!(!text.contains("3 MEDI microfilm"));
+        assert!(!text.contains("3 MEDI digital"));
+        let mut medi_count = 0;
+        for line in text.lines() {
+            if line.starts_with("2 CALN") {
+                medi_count = 0;
+            }
+            if line.starts_with("3 MEDI ") {
+                medi_count += 1;
+                assert_eq!(medi_count, 1);
+            }
+        }
         let restored = Database::open_in_memory().unwrap();
         import_gedcom(text, &restored).unwrap();
         let mut actual = restored.list_sources().unwrap().remove(0);

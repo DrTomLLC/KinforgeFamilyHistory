@@ -430,8 +430,17 @@ fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeRe
                 }
                 for call in &holding.call_numbers {
                     write_text(writer, 2, "CALN", &call.number)?;
-                    for media in &call.media_types {
-                        write_text(writer, 3, "MEDI", media)?;
+                    // GEDCOM 5.5.1 permits at most one MEDI enumeration per
+                    // CALN. Preserve remaining and nonstandard classifications
+                    // using a private sibling tag in original order.
+                    for (index, media) in call.media_types.iter().enumerate() {
+                        let standard = super::standard_holding_media(index, media);
+                        write_text(
+                            writer,
+                            3,
+                            if standard { "MEDI" } else { "_KF_MEDIA" },
+                            media,
+                        )?;
                     }
                 }
                 if let Some(note) = &holding.notes {

@@ -27,6 +27,7 @@ pub struct GedcomCoverage {
     pub person_group_members: usize,
     pub unused_places: usize,
     pub places_with_coordinates_or_hierarchy: usize,
+    pub repository_media_extensions: usize,
 }
 impl GedcomCoverage {
     fn inspect(db: &kinforge_storage::Database) -> kinforge_core::KinforgeResult<Self> {
@@ -42,8 +43,23 @@ impl GedcomCoverage {
             .filter_map(|e| e.place_id)
             .collect();
         let groups = db.list_person_groups()?;
+        let mut repository_media_extensions = 0;
+        for source in db.list_sources()? {
+            for holding in source.repository_holdings {
+                for call in holding.call_numbers {
+                    repository_media_extensions += call
+                        .media_types
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, media)| !gedcom::standard_holding_media(*i, media))
+                        .count();
+                }
+            }
+        }
+
         Ok(Self {
             media: media.len(),
+            repository_media_extensions,
             media_links,
             managed_originals: db.list_original_info()?.len(),
             research_tasks: db.list_tasks()?.len(),
@@ -62,7 +78,7 @@ impl GedcomCoverage {
 }
 impl std::fmt::Display for GedcomCoverage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "GEDCOM is an exchange format, not a native backup. Omitted: {} media records, {} media links, {} managed originals, {} research tasks, {} evidence claims, {} research cases, {} historical jurisdictions, {} person groups ({} memberships), {} unused places. Location metadata simplified: {} places. Internal identities and Kinforge-specific extensions may not survive external software. Retain a native backup or JSON archive.", self.media,self.media_links,self.managed_originals,self.research_tasks,self.evidence_claims,self.research_cases,self.jurisdictions,self.person_groups,self.person_group_members,self.unused_places,self.places_with_coordinates_or_hierarchy)
+        write!(f, "GEDCOM is an exchange format, not a native backup. Omitted: {} media records, {} media links, {} managed originals, {} research tasks, {} evidence claims, {} research cases, {} historical jurisdictions, {} person groups ({} memberships), {} unused places. Location metadata simplified: {} places. Additional or nonstandard repository media classifications in private extensions: {} (may be lost in third-party software). Internal identities and Kinforge-specific extensions may not survive external software. Retain a native backup or JSON archive.", self.media,self.media_links,self.managed_originals,self.research_tasks,self.evidence_claims,self.research_cases,self.jurisdictions,self.person_groups,self.person_group_members,self.unused_places,self.places_with_coordinates_or_hierarchy,self.repository_media_extensions)
     }
 }
 
@@ -123,7 +139,26 @@ mod exchange_coverage_tests {
         let mut birth = Event::new(EventType::Birth, a.id.clone());
         birth.place_id = Some(place.id.clone());
         db.insert_event(&birth).unwrap();
-        let source = Source::new("Synthetic register");
+        let mut source = Source::new("Synthetic register");
+        let mut repository = RepositoryRecord::new("Synthetic archive");
+        repository.provenance = "Synthetic directory".into();
+        db.insert_archival_repository(&repository).unwrap();
+        let mut holding = RepositoryHolding::new(repository.id);
+        holding.call_numbers = vec![
+            RepositoryCallNumber {
+                number: "A".into(),
+                media_types: vec!["book".into(), "microfilm".into()],
+            },
+            RepositoryCallNumber {
+                number: "B".into(),
+                media_types: vec!["Digital scan".into(), "photo".into()],
+            },
+            RepositoryCallNumber {
+                number: "C".into(),
+                media_types: vec!["film".into()],
+            },
+        ];
+        source.set_repository_holdings(vec![holding]);
         db.insert_source(&source).unwrap();
         let mut claim = EvidenceClaim::new(a.id.clone(), source.id);
         claim.field = "Mother".into();
@@ -170,10 +205,13 @@ mod exchange_coverage_tests {
                 person_groups: 0,
                 person_group_members: 0,
                 unused_places: 1,
-                places_with_coordinates_or_hierarchy: 1
+                places_with_coordinates_or_hierarchy: 1,
+                repository_media_extensions: 3
             }
         );
         assert!(coverage.to_string().contains("not a native backup"));
+        assert!(coverage.to_string().contains("private extensions: 3"));
+
         let bytes = std::fs::read(&output).unwrap();
         assert!(export_gedcom_file_report(&db, &output).is_err());
         assert_eq!(std::fs::read(&output).unwrap(), bytes);
