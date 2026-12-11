@@ -945,8 +945,17 @@ mod transaction_tests {
         assert!(empty.list_sources().unwrap().is_empty());
         assert!(empty.list_people().unwrap().is_empty());
         let mut gedcom = Vec::new();
-        assert!(crate::export_gedcom(&db, &mut gedcom).is_err());
-        assert!(gedcom.is_empty());
+        crate::export_gedcom(&db, &mut gedcom).unwrap();
+        let exchanged = Database::open_in_memory().unwrap();
+        crate::import_gedcom(std::str::from_utf8(&gedcom).unwrap(), &exchanged).unwrap();
+        assert_eq!(exchanged.list_archival_repositories().unwrap().len(), 2);
+        let exchanged_source = &exchanged.list_sources().unwrap()[0];
+        let mut exchanged_repo = exchanged
+            .get_archival_repository(exchanged_source.repository_id.as_ref().unwrap())
+            .unwrap();
+        exchanged_repo.id = repository.id.clone();
+        assert_eq!(exchanged_repo, repository);
+        assert_eq!(exchanged_source.repository, source.repository);
     }
 
     #[test]

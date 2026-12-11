@@ -217,14 +217,20 @@ fn resolve_relationship_extensions(
     Ok(extended)
 }
 
-// Resolve supported shared text records before ordinary field validation. Native
-// records store text, not shared NOTE/REPO identities; copy the original content
-// into every referencing record and reject unreferenced or unsupported records.
-fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<GedcomRecord>> {
+// Preserve shared repositories as independent identities, in addition to the
+// verbatim source descriptions that existing imports have always retained.
+struct ResolvedSharedRecords {
+    records: Vec<GedcomRecord>,
+    repositories: Vec<RepositoryRecord>,
+    source_repositories: HashMap<String, RepositoryId>,
+}
+
+fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<ResolvedSharedRecords> {
     use std::collections::{HashMap, HashSet};
     let mut ids = HashSet::new();
     let mut notes = HashMap::new();
     let mut repositories = HashMap::new();
+    let mut source_repositories = HashMap::new();
     for rec in &records {
         if !ids.insert(rec.xref_id.clone()) {
             return Err(KinforgeError::ImportExport(format!(
@@ -258,14 +264,25 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
             }
             let mut fields = Vec::new();
             let mut name = None;
+            let mut record = RepositoryRecord::new("");
+            let mut provenance = None;
+            let mut seen_fields = HashSet::new();
             let mut parent = "";
+            let mut address_child = "";
             for (i, line) in rec.lines.iter().enumerate() {
                 let tag = line.tag.as_str();
                 if line.level == 1 {
                     parent = tag;
+                    address_child = "";
+                } else if line.level == 2 {
+                    address_child = tag;
                 }
                 let allowed = match (line.level, tag) {
-                    (1, "NAME" | "ADDR" | "PHON" | "EMAIL" | "FAX" | "WWW" | "NOTE") => true,
+                    (
+                        1,
+                        "NAME" | "ADDR" | "PHON" | "EMAIL" | "FAX" | "WWW" | "NOTE"
+                        | "_KF_PROVENANCE",
+                    ) => true,
                     (2, "ADR1" | "ADR2" | "ADR3" | "CITY" | "STAE" | "POST" | "CTRY")
                         if parent == "ADDR" =>
                     {
@@ -274,12 +291,27 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
                     (2, "CONT" | "CONC")
                         if matches!(
                             parent,
-                            "NAME" | "ADDR" | "NOTE" | "PHON" | "EMAIL" | "FAX" | "WWW"
+                            "NAME"
+                                | "ADDR"
+                                | "NOTE"
+                                | "PHON"
+                                | "EMAIL"
+                                | "FAX"
+                                | "WWW"
+                                | "_KF_PROVENANCE"
                         ) =>
                     {
                         true
                     }
-                    (3, "CONT" | "CONC") if parent == "ADDR" => true,
+                    (3, "CONT" | "CONC")
+                        if parent == "ADDR"
+                            && matches!(
+                                address_child,
+                                "ADR1" | "ADR2" | "ADR3" | "CITY" | "STAE" | "POST" | "CTRY"
+                            ) =>
+                    {
+                        true
+                    }
                     _ => false,
                 };
                 if !allowed {
@@ -297,6 +329,26 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
                     ));
                 }
                 let value = multiline_value(&rec.lines, i);
+                if !matches!(tag, "NOTE" | "FAX") && !seen_fields.insert(tag) {
+                    return Err(KinforgeError::ImportExport(format!(
+                        "Repeated repository field {tag}; retain the original file"
+                    )));
+                }
+                match tag {
+                    "ADDR" => record.street_address = value.clone(),
+                    "CITY" => record.locality = value.clone(),
+                    "STAE" => record.region = value.clone(),
+                    "POST" => record.postal_code = value.clone(),
+                    "CTRY" => record.country = value.clone(),
+                    "PHON" => record.telephone = value.clone(),
+                    "EMAIL" => record.email = value.clone(),
+                    "WWW" => record.website = value.clone(),
+                    "_KF_PROVENANCE" => {
+                        provenance = Some(value);
+                        continue;
+                    }
+                    _ => {}
+                }
                 if tag == "NAME" {
                     if name.replace(value).is_some() {
                         return Err(KinforgeError::ImportExport(
@@ -310,11 +362,46 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
             let mut value = name
                 .filter(|n| !n.trim().is_empty())
                 .ok_or_else(|| KinforgeError::ImportExport("Repository NAME is required".into()))?;
-            for field in fields {
-                value.push('\n');
-                value.push_str(&field);
+            record.name = value.clone();
+            // Address component lines remain in the original transcript. If no
+            // free-form ADDR was supplied, use the recorded street components.
+            if record.street_address.is_empty() {
+                record.street_address = fields
+                    .iter()
+                    .filter_map(|field| {
+                        ["ADR1: ", "ADR2: ", "ADR3: "]
+                            .iter()
+                            .find_map(|prefix| field.strip_prefix(prefix))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
             }
-            repositories.insert(rec.xref_id.clone(), value);
+            for field in &fields {
+                value.push('\n');
+                value.push_str(field);
+            }
+            record.provenance = if let Some(provenance) = provenance {
+                // Do not silently discard extra fields alongside the private
+                // exact-provenance representation.
+                if fields.iter().any(|f| {
+                    ["FAX: ", "NOTE: ", "ADR1: ", "ADR2: ", "ADR3: "]
+                        .iter()
+                        .any(|prefix| f.starts_with(prefix))
+                }) {
+                    return Err(KinforgeError::ImportExport(
+                        "Repository provenance extension conflicts with extra recorded fields"
+                            .into(),
+                    ));
+                }
+                provenance
+            } else {
+                format!(
+                    "Imported GEDCOM REPO @{}@ (recorded fields, not independently verified):\n{}",
+                    rec.xref_id, value
+                )
+            };
+            record.validate()?;
+            repositories.insert(rec.xref_id.clone(), (value, record));
         } else if rec.root_value.as_deref().is_some_and(|s| !s.is_empty()) {
             return Err(KinforgeError::ImportExport(format!(
                 "Unsupported root value for {}",
@@ -327,6 +414,18 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
         .iter_mut()
         .filter(|r| !matches!(r.tag.as_str(), "NOTE" | "REPO"))
     {
+        if rec.tag == "SOUR"
+            && rec
+                .lines
+                .iter()
+                .filter(|l| l.level == 1 && l.tag == "REPO")
+                .count()
+                > 1
+        {
+            return Err(KinforgeError::ImportExport(
+                "Multiple repository holdings per source are not yet supported".into(),
+            ));
+        }
         let mut resolved = Vec::new();
         let mut i = 0;
         while i < rec.lines.len() {
@@ -352,23 +451,60 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
                         KinforgeError::ImportExport(format!("Unresolved shared NOTE {id}"))
                     })?
                 } else {
-                    let mut value = repositories.get(&id).cloned().ok_or_else(|| {
+                    if rec.tag != "SOUR" || line.level != 1 {
+                        return Err(KinforgeError::ImportExport(
+                            "Repository pointer outside a source".into(),
+                        ));
+                    }
+                    let (description, record) = repositories.get(&id).ok_or_else(|| {
                         KinforgeError::ImportExport(format!("Unresolved REPO {id}"))
                     })?;
-                    let mut previous_call_number = false;
+                    if source_repositories
+                        .insert(rec.xref_id.clone(), record.id.clone())
+                        .is_some()
+                    {
+                        return Err(KinforgeError::ImportExport(
+                            "Multiple repository holdings per source are not yet supported".into(),
+                        ));
+                    }
+                    let mut value = description.clone();
+                    let mut verbatim = false;
+                    let mut note = None;
+                    let mut holding_fields = false;
+                    let mut holding_parent = "";
+                    let mut holding_child = "";
                     for (j, sub) in rec.lines.iter().enumerate().take(end).skip(i + 1) {
                         let offset = sub.level - line.level;
+                        if offset == 1 {
+                            holding_parent = sub.tag.as_str();
+                            holding_child = "";
+                        } else if offset == 2 {
+                            holding_child = sub.tag.as_str();
+                        }
                         match (offset, sub.tag.as_str()) {
                             (1, "CALN") => {
+                                holding_fields = true;
                                 value.push_str("\nCALN: ");
                                 value.push_str(&multiline_value(&rec.lines, j));
-                                previous_call_number = true;
                             }
-                            (2, "MEDI") if previous_call_number => {
+                            (2, "MEDI") if holding_parent == "CALN" => {
                                 value.push_str("\nMEDI: ");
                                 value.push_str(&multiline_value(&rec.lines, j));
                             }
-                            (2, "CONT" | "CONC") if previous_call_number => {}
+                            (1, "_KF_VERBATIM")
+                                if !verbatim && sub.value.as_deref() == Some("Y") =>
+                            {
+                                verbatim = true;
+                            }
+                            (1, "NOTE")
+                                if note.is_none()
+                                    && extract_xref(sub.value.as_deref()).is_none() =>
+                            {
+                                note = Some(multiline_value(&rec.lines, j));
+                            }
+                            (2, "CONT" | "CONC") if matches!(holding_parent, "CALN" | "NOTE") => {}
+                            (3, "CONT" | "CONC")
+                                if holding_parent == "CALN" && holding_child == "MEDI" => {}
                             _ => {
                                 return Err(KinforgeError::ImportExport(format!(
                                     "Unsupported source repository field {}",
@@ -376,6 +512,23 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
                                 )))
                             }
                         }
+                    }
+                    if verbatim {
+                        if holding_fields {
+                            return Err(KinforgeError::ImportExport("Verbatim repository extension conflicts with separate holding fields".into()));
+                        }
+                        if let Some(note) = note {
+                            value = note;
+                        } else {
+                            // No original source description, distinct from an
+                            // explicitly empty description.
+                            used.insert(id);
+                            i = end;
+                            continue;
+                        }
+                    } else if let Some(note) = note {
+                        value.push_str("\nNOTE: ");
+                        value.push_str(&note);
                     }
                     // Internal multiline_value decodes GEDCOM escapes.
                     value.replace('@', "@@")
@@ -394,7 +547,7 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
         }
         rec.lines = resolved;
     }
-    for id in notes.keys().chain(repositories.keys()) {
+    for id in notes.keys() {
         if !used.contains(id) {
             return Err(KinforgeError::ImportExport(format!(
                 "Unreferenced shared GEDCOM record {id}; retain original file"
@@ -402,12 +555,26 @@ fn resolve_shared_records(mut records: Vec<GedcomRecord>) -> KinforgeResult<Vec<
         }
     }
     records.retain(|r| !matches!(r.tag.as_str(), "NOTE" | "REPO"));
-    Ok(records)
+    Ok(ResolvedSharedRecords {
+        records,
+        repositories: repositories
+            .into_values()
+            .map(|(_, record)| record)
+            .collect(),
+        source_repositories,
+    })
 }
 
 fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportStats> {
-    let records = resolve_shared_records(parse_top_level(content)?)?;
+    let ResolvedSharedRecords {
+        records,
+        repositories,
+        source_repositories,
+    } = resolve_shared_records(parse_top_level(content)?)?;
     validate_record_fields(&records)?;
+    for record in &repositories {
+        db.insert_archival_repository(record)?;
+    }
     let mut stats = ImportStats::default();
 
     // Map gedcom xref → internal ID for cross-references.
@@ -417,7 +584,8 @@ fn import_gedcom_inner(content: &str, db: &Database) -> KinforgeResult<ImportSta
     // Pass 1: sources (resolve citations regardless of file record order)
     for rec in &records {
         if rec.tag == "SOUR" {
-            let source = parse_source_record(rec)?;
+            let mut source = parse_source_record(rec)?;
+            source.repository_id = source_repositories.get(&rec.xref_id).cloned();
             if source_map
                 .insert(rec.xref_id.clone(), source.id.clone())
                 .is_some()
@@ -1784,10 +1952,114 @@ mod safety_tests {
         check(&restored);
         let mut archive = Vec::new();
         crate::export_json(&db, &mut archive).unwrap();
-        assert!(std::str::from_utf8(&archive).unwrap().contains("1.4.0"));
+        assert!(std::str::from_utf8(&archive).unwrap().contains("1.10.0"));
         let restored = Database::open_in_memory().unwrap();
         crate::import_json(&restored, &mut archive.as_slice()).unwrap();
         check(&restored);
+    }
+
+    #[test]
+    fn structured_repository_roundtrip_preserves_shared_links_contact_fields_and_verbatim_states() {
+        let db = Database::open_in_memory().unwrap();
+        let mut repo = RepositoryRecord::new("Archive @ town");
+        repo.street_address = "Street 1\nSecond floor".into();
+        repo.locality = "Locality".into();
+        repo.region = "Region".into();
+        repo.postal_code = "00123".into();
+        repo.country = "Country".into();
+        repo.telephone = "+1 555 0100".into();
+        repo.email = "archive@example.invalid".into();
+        repo.website = "https://example.invalid".into();
+        repo.provenance = format!(
+            "Published directory @ page 12\n{}",
+            "long evidence ".repeat(40)
+        );
+        let mut other = repo.clone();
+        other.id = RepositoryId::new();
+        other.street_address = "Street 2".into();
+        db.insert_archival_repository(&repo).unwrap();
+        db.insert_archival_repository(&other).unwrap();
+        for (title, text) in [
+            ("A", Some("Original @ call number\nCALN: 12".to_owned())),
+            ("B", None),
+            ("C", Some(String::new())),
+        ] {
+            let mut source = Source::new(title);
+            source.repository_id = Some(repo.id.clone());
+            source.repository = text;
+            db.insert_source(&source).unwrap();
+        }
+        let mut bytes = Vec::new();
+        crate::export_gedcom(&db, &mut bytes).unwrap();
+        let content = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(
+            content
+                .lines()
+                .filter(|line| line.ends_with("@ REPO"))
+                .count(),
+            2
+        );
+        assert!(content.contains("2 POST 00123"));
+        let restored = Database::open_in_memory().unwrap();
+        import_gedcom(content, &restored).unwrap();
+        let sources = restored.list_sources().unwrap();
+        assert_eq!(sources.len(), 3);
+        assert!(sources
+            .iter()
+            .all(|s| s.repository_id == sources[0].repository_id));
+        assert_eq!(
+            sources[0].repository.as_deref(),
+            Some("Original @ call number\nCALN: 12")
+        );
+        assert_eq!(sources[1].repository, None);
+        assert_eq!(sources[2].repository.as_deref(), Some(""));
+        let mut linked = restored
+            .get_archival_repository(sources[0].repository_id.as_ref().unwrap())
+            .unwrap();
+        linked.id = repo.id.clone();
+        assert_eq!(linked, repo);
+        let mut unlinked = restored
+            .list_archival_repositories()
+            .unwrap()
+            .into_iter()
+            .find(|r| Some(&r.id) != sources[0].repository_id.as_ref())
+            .unwrap();
+        unlinked.id = other.id.clone();
+        assert_eq!(unlinked, other);
+    }
+
+    #[test]
+    fn standard_repository_pointers_keep_distinct_same_name_records_and_original_holdings() {
+        let db = Database::open_in_memory().unwrap();
+        let data = concat!("0 HEAD\n",
+            "0 @S1@ SOUR\n1 TITL A\n1 REPO @R1@\n2 CALN Shelf 7\n3 MEDI book\n2 NOTE Source note\n",
+            "0 @S2@ SOUR\n1 TITL B\n1 REPO @R1@\n2 CALN Shelf 8\n",
+            "0 @S3@ SOUR\n1 TITL C\n1 REPO @R2@\n",
+            "0 @R1@ REPO\n1 NAME Archive\n1 ADDR\n2 ADR1 Main Street\n2 ADR2 Second Floor\n2 CITY Town\n2 POST 00123\n1 FAX 5550101\n1 NOTE Catalog note\n",
+            "0 @R2@ REPO\n1 NAME Archive\n1 ADDR Other Street\n0 TRLR\n");
+        import_gedcom(data, &db).unwrap();
+        let sources = db.list_sources().unwrap();
+        assert_eq!(sources[0].repository_id, sources[1].repository_id);
+        assert_ne!(sources[0].repository_id, sources[2].repository_id);
+        assert!(sources[0]
+            .repository
+            .as_ref()
+            .unwrap()
+            .contains("CALN: Shelf 7\nMEDI: book\nNOTE: Source note"));
+        assert!(sources[1]
+            .repository
+            .as_ref()
+            .unwrap()
+            .contains("CALN: Shelf 8"));
+        let record = db
+            .get_archival_repository(sources[0].repository_id.as_ref().unwrap())
+            .unwrap();
+        assert_eq!(record.street_address, "Main Street\nSecond Floor");
+        assert_eq!(record.postal_code, "00123");
+        assert!(record
+            .provenance
+            .contains("FAX: 5550101\nNOTE: Catalog note"));
+        assert_eq!(db.list_archival_repositories().unwrap().len(), 2);
     }
 
     #[test]
@@ -1798,6 +2070,10 @@ mod safety_tests {
             "0 HEAD\n0 @S1@ SOUR\n1 REPO @R1@\n0 @R1@ REPO\n1 NAME Archive\n1 OBJE @O1@\n0 TRLR\n",
             "0 HEAD\n0 @I1@ INDI\n1 NOTE @N1@\n0 @N1@ NOTE text\n0 @N1@ REPO\n1 NAME Archive\n0 TRLR\n",
             "0 HEAD\n0 @N1@ NOTE Unreferenced text\n0 TRLR\n",
+            "0 HEAD\n0 @S1@ SOUR\n1 REPO @R1@\n2 _KF_VERBATIM Y\n1 REPO Archive\n0 @R1@ REPO\n1 NAME Archive\n0 TRLR\n",
+            "0 HEAD\n0 @S1@ SOUR\n1 REPO @R1@\n2 _KF_VERBATIM Y\n2 CALN Shelf 1\n0 @R1@ REPO\n1 NAME Archive\n0 TRLR\n",
+            "0 HEAD\n0 @R1@ REPO\n1 NAME Archive\n1 PHON 1\n1 PHON 2\n0 TRLR\n",
+            "0 HEAD\n0 @R1@ REPO\n1 NAME Archive\n1 ADDR Street\n2 CONT Line\n3 CONT Unexpected\n0 TRLR\n",
         ] {
             let db=Database::open_in_memory().unwrap();
             let existing=Person::new(Sex::Unknown);
@@ -1805,6 +2081,7 @@ mod safety_tests {
             assert!(import_gedcom(data,&db).is_err(),"{data}");
             assert_eq!(db.list_people().unwrap(),vec![existing]);
             assert!(db.list_sources().unwrap().is_empty());
+            assert!(db.list_archival_repositories().unwrap().is_empty());
         }
     }
 

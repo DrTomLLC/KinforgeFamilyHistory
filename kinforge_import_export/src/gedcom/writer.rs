@@ -9,8 +9,23 @@ pub fn export_gedcom<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<
 }
 
 fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
-    if !db.list_archival_repositories()?.is_empty() {
-        return Err(KinforgeError::ImportExport("Structured archival repositories are not yet supported by GEDCOM export; use the lossless native archive".into()));
+    let repositories = db.list_archival_repositories()?;
+    let repository_gid: HashMap<_, _> = repositories
+        .iter()
+        .enumerate()
+        .map(|(i, record)| (record.id.clone(), format!("R{}", i + 1)))
+        .collect();
+    // Validate all repository links before emitting any bytes.
+    let sources = db.list_sources()?;
+    if sources.iter().any(|source| {
+        source
+            .repository_id
+            .as_ref()
+            .is_some_and(|id| !repository_gid.contains_key(id))
+    }) {
+        return Err(KinforgeError::ImportExport(
+            "Source repository identity is missing".into(),
+        ));
     }
     // Write header
     writeln!(writer, "0 HEAD")?;
@@ -27,7 +42,6 @@ fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeRe
     writeln!(writer, "1 NAME Not specified")?;
 
     let people = db.list_people()?;
-    let sources = db.list_sources()?;
     let all_rels = db.list_all_relationships()?;
 
     let mut relationship_extensions: HashMap<PersonId, Vec<&Relationship>> = HashMap::new();
@@ -402,9 +416,15 @@ fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeRe
         if let Some(year) = source.year {
             writeln!(writer, "1 _KF_YEAR {}", year)?;
         }
-        if let Some(ref repository) = source.repository {
-            // GEDCOM 5.5.1 permits a repository citation without a pointer,
-            // with the repository location described in a subordinate note.
+        if let Some(id) = &source.repository_id {
+            writeln!(writer, "1 REPO @{}@", repository_gid[id])?;
+            // A private marker distinguishes absent verbatim text from the
+            // fallback transcript of a standard incoming repository citation.
+            writeln!(writer, "2 _KF_VERBATIM Y")?;
+            if let Some(text) = &source.repository {
+                write_text(writer, 2, "NOTE", text)?;
+            }
+        } else if let Some(ref repository) = source.repository {
             writeln!(writer, "1 REPO")?;
             write_text(writer, 2, "NOTE", repository)?;
         }
@@ -413,6 +433,42 @@ fn export_gedcom_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeRe
         }
     }
 
+    for record in &repositories {
+        writeln!(writer, "0 @{}@ REPO", repository_gid[&record.id])?;
+        write_text(writer, 1, "NAME", &record.name)?;
+        if [
+            &record.street_address,
+            &record.locality,
+            &record.region,
+            &record.postal_code,
+            &record.country,
+        ]
+        .iter()
+        .any(|s| !s.is_empty())
+        {
+            write_text(writer, 1, "ADDR", &record.street_address)?;
+            for (tag, value) in [
+                ("CITY", &record.locality),
+                ("STAE", &record.region),
+                ("POST", &record.postal_code),
+                ("CTRY", &record.country),
+            ] {
+                if !value.is_empty() {
+                    write_text(writer, 2, tag, value)?;
+                }
+            }
+        }
+        for (tag, value) in [
+            ("PHON", &record.telephone),
+            ("EMAIL", &record.email),
+            ("WWW", &record.website),
+        ] {
+            if !value.is_empty() {
+                write_text(writer, 1, tag, value)?;
+            }
+        }
+        write_text(writer, 1, "_KF_PROVENANCE", &record.provenance)?;
+    }
     writeln!(writer, "0 TRLR")?;
     writer.flush()?;
     Ok(())
