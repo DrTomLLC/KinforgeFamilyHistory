@@ -3,7 +3,7 @@
 use super::*;
 use egui::{
     epaint::{ImageData, Primitive, Vertex},
-    Color32, TextureId,
+    TextureId,
 };
 use std::collections::HashMap;
 type Textures = HashMap<TextureId, egui::ColorImage>;
@@ -105,10 +105,21 @@ fn triangle(
     }
 }
 fn capture(app: &mut KinforgeApp, tab: Tab, path: &std::path::Path) {
+    rasterize(app, tab, egui::vec2(1440., 960.), Appearance::Dark)
+        .save(path)
+        .unwrap();
+}
+
+fn rasterize(
+    app: &mut KinforgeApp,
+    tab: Tab,
+    size: egui::Vec2,
+    appearance: Appearance,
+) -> image::RgbaImage {
     let ctx = egui::Context::default();
-    apply_desktop_style(&ctx);
+    apply_appearance(&ctx, appearance);
+    app.appearance = appearance;
     app.current_tab = tab;
-    let size = egui::vec2(1440., 960.);
     let mut textures = Textures::new();
     let mut frame = None;
     for _ in 0..4 {
@@ -122,7 +133,7 @@ fn capture(app: &mut KinforgeApp, tab: Tab, path: &std::path::Path) {
         update_textures(&mut textures, output.textures_delta);
         frame = Some(ctx.tessellate(output.shapes, output.pixels_per_point));
     }
-    let bg = Color32::from_rgb(23, 29, 37).to_array();
+    let bg = ctx.global_style().visuals.panel_fill.to_array();
     let mut image = image::RgbaImage::from_pixel(size.x as u32, size.y as u32, image::Rgba(bg));
     for item in frame.unwrap() {
         let Primitive::Mesh(mesh) = item.primitive else {
@@ -140,7 +151,7 @@ fn capture(app: &mut KinforgeApp, tab: Tab, path: &std::path::Path) {
             );
         }
     }
-    image.save(path).unwrap();
+    image
 }
 #[test]
 #[ignore = "Explicit private visual QA: set KINFORGE_VISUAL_ARCHIVE and KINFORGE_VISUAL_OUTPUT"]
@@ -175,4 +186,80 @@ fn render_real_research_workspace() {
     ui.refresh_selected_person();
     capture(&mut ui, Tab::FamilyTree, &output.join("family.png"));
     capture(&mut ui, Tab::People, &output.join("profile.png"));
+}
+
+/// Synthetic software-rendering smoke test. No personal archive, GPU, screenshot
+/// capture, or permanent image output is required. This is not visual approval.
+#[test]
+fn synthetic_workspace_rasterizes_at_minimum_and_standard_sizes() {
+    let app = Application::open_in_memory().unwrap();
+    let parent = app
+        .add_person(Some("Synthetic"), Some("Parent"), Sex::Female, None)
+        .unwrap();
+    let child = app
+        .add_person(Some("Synthetic"), Some("Child"), Sex::Male, None)
+        .unwrap();
+    let partner = app
+        .add_person(Some("Synthetic"), Some("Partner"), Sex::Unknown, None)
+        .unwrap();
+    app.add_relationship(
+        RelationshipType::ParentChild,
+        parent.id.clone(),
+        child.id.clone(),
+        None,
+    )
+    .unwrap();
+    app.add_relationship(
+        RelationshipType::Spouse,
+        parent.id.clone(),
+        partner.id.clone(),
+        None,
+    )
+    .unwrap();
+    app.add_relationship(RelationshipType::ParentChild, partner.id, child.id, None)
+        .unwrap();
+    let mut ui = KinforgeApp::new();
+    ui.app = Some(app);
+    ui.db_path_str = "Synthetic visual fixture.db".into();
+    ui.refresh_people();
+    ui.refresh_sources();
+    ui.selected_person_id = Some(parent.id.clone());
+    ui.refresh_selected_person();
+
+    for size in [egui::vec2(900., 600.), egui::vec2(1440., 960.)] {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            for (name, tab) in [
+                ("family", Tab::FamilyTree),
+                ("profile", Tab::People),
+                ("transfer", Tab::People),
+            ] {
+                ui.selected_transfer = (name == "transfer")
+                    .then(|| selected_transfer::Workspace::new(Some(&parent.id)));
+                let image = rasterize(&mut ui, tab, size, appearance);
+                assert_eq!(image.dimensions(), (size.x as u32, size.y as u32));
+                let colors: std::collections::HashSet<_> =
+                    image.pixels().step_by(13).map(|p| p.0).collect();
+                assert!(
+                    colors.len() >= 32,
+                    "Insufficient raster detail: {name} {size:?} {appearance:?}"
+                );
+                println!(
+                    "Synthetic {name} {size:?} {appearance:?}: {} sampled colors",
+                    colors.len()
+                );
+            }
+        }
+    }
+    ui.selected_transfer = None;
+    assert_eq!(ui.app.as_ref().unwrap().list_people().unwrap().len(), 3);
+    assert_eq!(
+        ui.app
+            .as_ref()
+            .unwrap()
+            .database()
+            .list_all_relationships()
+            .unwrap()
+            .len(),
+        3
+    );
 }
