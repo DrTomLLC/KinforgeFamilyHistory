@@ -108,6 +108,11 @@ impl PortableArchive {
         db.atomic(|| validate_archive(collect_archive(db)?).map(Self))
     }
 
+    /// Exact individual records in the retained archive, for review only.
+    pub fn people(&self) -> &[Person] {
+        &self.0.people
+    }
+
     pub fn counts(&self) -> ArchiveCounts {
         counts_of(&self.0)
     }

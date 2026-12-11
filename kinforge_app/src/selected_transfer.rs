@@ -64,6 +64,10 @@ impl PreparedSelectedTransfer {
         &self.destination.config.database_path
     }
 
+    pub fn people(&self) -> &[Person] {
+        self.archive.people()
+    }
+
     pub fn report(&self) -> &SelectionReport {
         &self.report
     }

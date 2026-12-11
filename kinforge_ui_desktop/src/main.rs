@@ -26,6 +26,7 @@ mod problem_workspace;
 mod profile;
 mod recent_libraries;
 mod research_dashboard;
+mod selected_transfer;
 mod spatial_mesh;
 #[cfg(test)]
 mod visual_qa;
@@ -601,6 +602,7 @@ struct KinforgeApp {
     library_target: String,
     library_error: Option<String>,
     library_switch: Option<LibrarySwitch>,
+    selected_transfer: Option<selected_transfer::Workspace>,
     recent_libraries: Vec<PathBuf>,
     recent_history_path: Option<PathBuf>,
     remember_recent_libraries: bool,
@@ -719,6 +721,7 @@ impl KinforgeApp {
             library_target: String::new(),
             library_error: None,
             library_switch: None,
+            selected_transfer: None,
             recent_libraries: Vec::new(),
             recent_history_path: None,
             remember_recent_libraries: false,
@@ -1481,6 +1484,18 @@ impl KinforgeApp {
             return;
         }
 
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.selected_transfer = None;
+        }
+        if let Some(transfer) = self.selected_transfer.as_mut() {
+            if let Some(app) = &self.app {
+                if let Some(status) = transfer.show(root, app, &self.people) {
+                    self.status_msg = status;
+                    self.selected_transfer = None;
+                }
+                return;
+            }
+        }
         if self.library_switch_barrier(root) {
             return;
         }
@@ -2528,7 +2543,8 @@ impl KinforgeApp {
     }
 
     fn has_open_editor(&self) -> bool {
-        self.confirm_delete_person.is_some()
+        self.selected_transfer.is_some()
+            || self.confirm_delete_person.is_some()
             || self.merge_dialog.is_some()
             || self.edit_person.is_some()
             || self.edit_event.is_some()
@@ -2825,6 +2841,11 @@ impl KinforgeApp {
                 ui.separator();
 
                 let editing = self.has_open_editor();
+                if tracked_control(ui.add_enabled(!editing && !self.library_dialog && self.backup_job.is_none() && !self.closing_for_backup,
+                    egui::Button::new("Copy selected people")), "people:copy-selected").clicked() {
+                    self.selected_transfer = Some(selected_transfer::Workspace::new(self.selected_person_id.as_ref()));
+                    ctx.request_repaint();
+                }
                 if let Some(app) = &self.app {
                     let selected = self
                         .selected_person_id
