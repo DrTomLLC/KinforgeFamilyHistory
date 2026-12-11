@@ -2930,6 +2930,7 @@ impl KinforgeApp {
                     if jump==Some("overview"){header.scroll_to_me_animation(Some(egui::Align::TOP),egui::style::ScrollAnimation::none());}
                     ui.label(egui::RichText::new(person.display_name()).size(31.0).strong());
                     ui.horizontal_wrapped(|ui| {
+                        let _ = people_directory::copy_person_id(ui, pid);
                         if ui.button("Family tree").clicked() { self.current_tab=Tab::FamilyTree; }
                         if tracked_control(ui.add_enabled(!self.has_open_editor(), egui::Button::new("Add relative")), "profile:add-relative").clicked() {
                             self.begin_relative_entry(pid.clone());

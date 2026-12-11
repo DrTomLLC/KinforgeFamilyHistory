@@ -4,6 +4,17 @@ use eframe::egui;
 use kinforge_core::models::{Person, PersonId, RecordedNameSearch, Sex};
 use std::cmp::Reverse;
 
+/// Copy only the exact identifier of the explicitly selected record.
+pub(crate) fn copy_person_id(ui: &mut egui::Ui, id: &PersonId) -> egui::Response {
+    let response = ui
+        .small_button("Copy person ID")
+        .on_hover_text(format!("Copy exact record identifier: {id}"));
+    if response.clicked() {
+        ui.ctx().copy_text(id.to_string());
+    }
+    response
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Order {
     #[default]
@@ -277,6 +288,71 @@ mod tests {
         assert_eq!(directory.indices(&people, ""), &[0, first, second, 2]);
         directory.order = Order::GivenDescending;
         assert_eq!(directory.indices(&people, ""), &[first, second, 0, 2]);
+    }
+
+    #[test]
+    fn copy_id_control_emits_only_explicitly_clicked_record_id() {
+        let people = [
+            person("Same", "Name", Sex::Unknown),
+            person("Same", "Name", Sex::Unknown),
+            Person::new(Sex::Unknown),
+        ];
+        let ctx = egui::Context::default();
+        for index in [1, 2] {
+            let mut rect = egui::Rect::NOTHING;
+            let mut render = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(640., 480.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        rect = copy_person_id(ui, &people[index].id).rect;
+                    },
+                )
+            };
+            let idle = render(vec![]);
+            assert!(idle.platform_output.commands.is_empty());
+            // The button is in the root layout at the same position each frame.
+            let pos = rect.center();
+            let render = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(640., 480.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = copy_person_id(ui, &people[index].id);
+                    },
+                )
+            };
+            let _ = render(vec![egui::Event::PointerMoved(pos)]);
+            let press = render(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            assert!(press.platform_output.commands.is_empty());
+            let release = render(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            assert_eq!(
+                release.platform_output.commands,
+                vec![egui::OutputCommand::CopyText(people[index].id.to_string())]
+            );
+        }
     }
 
     #[test]
