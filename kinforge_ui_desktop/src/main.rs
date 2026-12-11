@@ -903,7 +903,12 @@ impl KinforgeApp {
 
     fn forget_recent_history(&mut self) {
         let previous = std::mem::take(&mut self.recent_libraries);
-        if self.remember_recent_libraries && !self.write_recent_history(true, false) {
+        // An unreadable preference is not consent to retain its paths.
+        // Explicit clearing must also reset a damaged on-disk preference,
+        // without enabling history that was not opted into.
+        if (self.remember_recent_libraries || self.recent_history_error.is_some())
+            && !self.write_recent_history(self.remember_recent_libraries, false)
+        {
             self.recent_libraries = previous;
         }
     }
@@ -1457,10 +1462,12 @@ impl KinforgeApp {
                                 self.db_path_str = path.display().to_string();
                                 self.open_db_mode(true);
                             }
-                            if ui.button("Clear recent library list").clicked() {
-                                self.forget_recent_history();
-                            }
                         });
+                    }
+                    if (!self.recent_libraries.is_empty() || self.recent_history_error.is_some())
+                        && ui.button("Clear recent library list").clicked()
+                    {
+                        self.forget_recent_history();
                     }
                     if let Some(error) = &self.recent_history_error {
                         ui.label(error);
@@ -6117,6 +6124,53 @@ mod full_window_acceptance {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn explicit_clear_resets_damaged_recent_history_without_enabling_it() {
+        let dir = std::env::temp_dir().join(format!("kf-history-clear-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let preference = dir.join("recent.json");
+        let damaged = b"invalid history containing private-path.db";
+        std::fs::write(&preference, damaged).unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.recent_history_path = Some(preference.clone());
+        ui.load_recent_history();
+        assert!(ui.recent_history_error.is_some());
+        assert!(!ui.remember_recent_libraries);
+        assert_eq!(std::fs::read(&preference).unwrap(), damaged);
+        ui.forget_recent_history();
+        assert!(ui.recent_history_error.is_none());
+        assert!(ui.recent_libraries.is_empty());
+        assert!(!ui.remember_recent_libraries);
+        assert_eq!(recent_libraries::load(&preference).unwrap(), None);
+        assert!(!std::fs::read_to_string(&preference)
+            .unwrap()
+            .contains("private-path.db"));
+
+        // An ordinary session-only clear must not create a preference file.
+        std::fs::remove_file(&preference).unwrap();
+        ui.recent_libraries.push(dir.join("session.db"));
+        ui.forget_recent_history();
+        assert!(ui.recent_libraries.is_empty());
+        assert!(!preference.exists());
+
+        // A failed reset remains visible; do not report a successful clear.
+        std::fs::create_dir(&preference).unwrap();
+        ui.load_recent_history();
+        assert!(ui.recent_history_error.is_some());
+        ui.recent_libraries.push(dir.join("session.db"));
+        ui.forget_recent_history();
+        assert!(ui.recent_history_error.is_some());
+        assert_eq!(ui.recent_libraries, vec![dir.join("session.db")]);
+        assert!(preference.is_dir());
     }
 
     #[test]
