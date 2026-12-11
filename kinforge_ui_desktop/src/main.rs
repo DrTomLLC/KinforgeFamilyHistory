@@ -21,6 +21,7 @@ mod pdf_preview;
 mod people_directory;
 mod person_groups;
 mod person_merge;
+mod place_directory;
 mod place_usage;
 mod print_report;
 mod problem_workspace;
@@ -659,6 +660,8 @@ struct KinforgeApp {
     rel_reverse: bool,
     place_edit: Option<PlaceEdit>,
     place_filter: String,
+    place_directory: place_directory::Directory,
+    place_name_only: bool,
     place_usage: Option<place_usage::Usage>,
     place_jurisdiction_editor: historical_jurisdiction::Editor,
     place_merge_review: Option<kinforge_app::PlaceMergeReview>,
@@ -779,6 +782,8 @@ impl KinforgeApp {
             rel_reverse: false,
             place_edit: None,
             place_filter: String::new(),
+            place_directory: Default::default(),
+            place_name_only: false,
             place_usage: None,
             place_jurisdiction_editor: Default::default(),
             place_merge_review: None,
@@ -978,6 +983,10 @@ impl KinforgeApp {
                 self.person_groups = person_groups::Workspace::default();
                 self.recent_libraries
                     .retain(|p| p != &a.config.database_path);
+                self.place_directory = Default::default();
+                self.place_usage = None;
+                self.place_filter.clear();
+                self.place_name_only = false;
                 self.app = Some(a);
                 if self.remember_recent_libraries {
                     self.write_recent_history(true, true);
@@ -3970,6 +3979,7 @@ impl KinforgeApp {
         let mut next = None;
         let mut event = None;
         let mut back = false;
+        let mut similar = false;
         let editing = self.has_open_editor();
         let Some(usage) = self.place_usage.as_ref() else {
             return;
@@ -3981,6 +3991,7 @@ impl KinforgeApp {
             ui.horizontal_wrapped(|ui| {
                 back = tracked_control(ui.add_enabled(!jurisdiction_editor.has_draft(), egui::Button::new("All places")), "place-usage:back").clicked();
                 ui.heading(&usage.place.name);
+                similar = tracked_control(ui.add_enabled(!editing && !jurisdiction_editor.has_draft(), egui::Button::new("Find similar names")), "place-usage:similar").clicked();
                 if tracked_control(ui.button("Refresh"), "place-usage:refresh").clicked() {
                     next = Some(usage.place.id.clone());
                 }
@@ -4050,7 +4061,11 @@ impl KinforgeApp {
             });
         });
         self.place_jurisdiction_editor = jurisdiction_editor;
-        if let Some(target) = merge {
+        if similar {
+            self.place_filter = usage.place.name.clone();
+            self.place_name_only = true;
+            self.place_usage = None;
+        } else if let Some(target) = merge {
             if self.place_jurisdiction_editor.has_draft() {
                 return;
             }
@@ -4091,46 +4106,44 @@ impl KinforgeApp {
             return;
         }
         let mut inspect = None;
+        let editing = self.has_open_editor();
         egui::CentralPanel::default().show_inside(root, |ui| {
             ui.heading("Historical places");
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut self.place_filter);
-                if ui.button("Add place").clicked() && self.place_edit.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                tracked_control(ui.add(egui::TextEdit::singleline(&mut self.place_filter).hint_text("Place, hierarchy or id: UUID")), "place:search");
+                if ui.button("Clear").clicked() { self.place_filter.clear(); self.place_name_only = false; }
+                tracked_control(ui.checkbox(&mut self.place_name_only, "Similar recorded name"), "place:name-only");
+                if ui.add_enabled(!editing, egui::Button::new("Add place")).clicked() {
                     self.place_edit = Some(PlaceEdit::new(None));
                 }
             });
+            ui.small("Search ignores case, punctuation and spacing; recorded names are unchanged. Similar names are not proof of identity.");
             let Some(app) = &self.app else { return };
-            let places = match app.list_places() {
-                Ok(p) => p,
-                Err(e) => {
-                    ui.colored_label(egui::Color32::RED, e.to_string());
-                    return;
-                }
-            };
-            let query = self.place_filter.to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for place in &places {
-                    let label = place_label(&places, &place.id);
-                    if !label.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    ui.push_id(place.id.to_string(), |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(label);
-                            if let (Some(lat), Some(lon)) = (place.latitude, place.longitude) {
-                                ui.label(format!("{lat}, {lon}"));
-                            }
-                            if ui.button("Edit").clicked() && self.place_edit.is_none() {
+            if let Err(e) = self.place_directory.refresh(app) {
+                ui.colored_label(egui::Color32::RED, e.to_string());
+                return;
+            }
+            self.place_directory.filter(&self.place_filter, self.place_name_only);
+            let directory = &self.place_directory;
+            ui.label(format!("{} of {} recorded places", directory.filtered.len(), directory.entries.len()));
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show_rows(ui, 28.0, directory.filtered.len(), |ui, visible| {
+                for &index in &directory.filtered[visible] {
+                    let entry = &directory.entries[index];
+                    let place = &entry.place;
+                    ui.push_id(place.id.as_str(), |ui| {
+                        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),28.0),egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if ui.add_enabled(!editing, egui::Button::new("Edit")).clicked() {
                                 self.place_edit = Some(PlaceEdit::new(Some(place.clone())));
                             }
-                            if tracked_control(
-                                ui.small_button("Inspect"),
-                                &format!("place:inspect:{}", place.id),
-                            )
-                            .clicked()
-                            {
+                            if tracked_control(ui.add_enabled(!editing, egui::Button::new("Inspect")), &format!("place:inspect:{}", place.id)).clicked() {
                                 inspect = Some(place.id.clone());
                             }
+                            let coordinates = match (place.latitude,place.longitude) {
+                                (Some(lat),Some(lon)) => format!(" | {lat}, {lon}"),
+                                _ => String::new(),
+                            };
+                            ui.add(egui::Label::new(format!("{}{coordinates}",entry.label)).truncate())
+                                .on_hover_text(format!("{}\nExact place ID: {}",entry.label,place.id));
                         });
                     });
                 }
@@ -7749,6 +7762,37 @@ mod full_window_acceptance {
         assert!(ui.person_groups.bookmarked(&a.id));
         assert!(ui.person_groups.bookmarked(&c.id));
         assert!(!ui.person_groups.bookmarked(&b.id));
+    }
+
+    #[test]
+    fn place_directory_similar_name_review_retains_original_localities() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let a = Place::new("St. Mary");
+        let b = Place::new("ST MARY");
+        let c = Place::new("St. Mary Parish");
+        for place in [&a, &b, &c] {
+            db.insert_place(place).unwrap();
+        }
+        let token = db.change_token().unwrap();
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.current_tab = Tab::Places;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", a.id));
+        click(&ctx, &mut ui, size, "place-usage:similar");
+        frame(&ctx, &mut ui, size, vec![]);
+        assert!(ui.place_usage.is_none());
+        assert!(ui.place_name_only);
+        assert_eq!(ui.place_directory.filtered.len(), 2);
+        click(&ctx, &mut ui, size, &format!("place:inspect:{}", b.id));
+        assert_eq!(ui.place_usage.as_ref().unwrap().place, b);
+        let db = ui.app.as_ref().unwrap().database();
+        assert_eq!(db.change_token().unwrap(), token);
+        assert_eq!(db.get_place(&a.id).unwrap(), a);
+        assert_eq!(db.get_place(&c.id).unwrap(), c);
     }
 
     #[test]
