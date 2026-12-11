@@ -7,6 +7,8 @@ pub use kinforge_storage::repository::PlaceMergeReview;
 use kinforge_storage::{repository::DatabaseStats, Database, FtsPage, FtsResult};
 pub use person_merge::{MergeResult, MergeReview, MergeSide};
 pub use selected_transfer::{PreparedSelectedTransfer, SelectedTransferReceipt};
+mod repository_addition;
+pub use repository_addition::RepositoryAdditionReview;
 use std::path::Path;
 use std::sync::Mutex;
 pub mod archive_review;

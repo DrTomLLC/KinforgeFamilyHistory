@@ -4146,3 +4146,89 @@ fn sourced_jurisdiction_append_preserves_competing_assertions_and_event_location
     assert_eq!(db.get_event(&event.id).unwrap(), event);
     assert_eq!(db.get_place(&place.id).unwrap(), place);
 }
+
+#[test]
+fn repository_contact_addition_rechecks_group_and_restores_original_evidence() {
+    let root = std::env::temp_dir().join(format!("kf-repo-add-{}", SourceId::new()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let app = Application::open(kinforge_config::Config {
+        database_path: root.join("library.db"),
+        backup_on_open: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let db = app.database();
+    let mut a = Source::new("Same title");
+    a.repository = Some("Archive A\nCALN: Original 1".into());
+    let mut b = a.clone();
+    b.id = SourceId::new();
+    let mut c = Source::new("Same title");
+    c.repository = Some("Archive A\nCALN: Original 2".into());
+    for source in [&a, &b, &c] {
+        db.insert_source(source).unwrap();
+    }
+    let person = Person::new(Sex::Unknown);
+    db.insert_person(&person).unwrap();
+    let event = Event::new(EventType::Birth, person.id.clone());
+    db.insert_event(&event).unwrap();
+    let citation = Citation::new(a.id.clone(), event.id.clone());
+    db.insert_citation(&citation).unwrap();
+    let details = "ADDR: 12 Main St\nEMAIL: archive@example.invalid";
+    let provenance = "Published directory, page 2";
+    assert!(app
+        .prepare_repository_addition(&[a.clone(), c.clone()], details, provenance)
+        .is_err());
+    assert!(app
+        .prepare_repository_addition(std::slice::from_ref(&a), details, provenance)
+        .is_err());
+    assert!(app
+        .prepare_repository_addition(&[a.clone(), b.clone()], details, "")
+        .is_err());
+    let stale = app
+        .prepare_repository_addition(&[a.clone(), b.clone()], details, provenance)
+        .unwrap();
+    b.notes = Some("New reviewed evidence".into());
+    db.update_source(&b).unwrap();
+    assert!(app.commit_repository_addition(&stale).is_err());
+    assert!(app.recovery_details().unwrap().points.is_empty());
+    let review = app
+        .prepare_repository_addition(&[a.clone(), b.clone()], details, provenance)
+        .unwrap();
+    assert!(review
+        .proposed()
+        .starts_with(a.repository.as_deref().unwrap()));
+    assert_eq!(app.commit_repository_addition(&review).unwrap(), 2);
+    let mut after_a = a.clone();
+    after_a.repository = Some(review.proposed().to_owned());
+    let mut after_b = b.clone();
+    after_b.repository = after_a.repository.clone();
+    assert_eq!(db.get_source(&a.id).unwrap(), after_a);
+    assert_eq!(db.get_source(&b.id).unwrap(), after_b);
+    assert_eq!(db.get_source(&c.id).unwrap(), c);
+    assert_eq!(
+        db.list_citations_for_source(&a.id).unwrap(),
+        vec![citation.clone()]
+    );
+    assert!(app
+        .prepare_repository_addition(&[after_a, after_b], details, provenance)
+        .is_err());
+    let points = app.recovery_details().unwrap().points;
+    assert_eq!(points.len(), 1);
+    let restored = root.join("restored.db");
+    kinforge_storage::recovery::restore(&points[0].path, &restored).unwrap();
+    let restored = kinforge_storage::Database::open_existing_current(&restored).unwrap();
+    assert_eq!(restored.get_source(&a.id).unwrap(), a);
+    assert_eq!(restored.get_source(&b.id).unwrap(), b);
+    assert_eq!(restored.get_source(&c.id).unwrap(), c);
+    assert_eq!(
+        restored.list_citations_for_source(&a.id).unwrap(),
+        vec![citation]
+    );
+}

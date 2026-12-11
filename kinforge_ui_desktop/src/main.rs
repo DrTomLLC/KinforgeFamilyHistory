@@ -413,6 +413,14 @@ fn place_label(places: &[Place], id: &PlaceId) -> String {
     parts.join(", ")
 }
 
+struct RepositoryAdditionDraft {
+    sources: Vec<Source>,
+    details: String,
+    provenance: String,
+    review: Option<kinforge_app::RepositoryAdditionReview>,
+    acknowledged: bool,
+}
+
 struct SourceEdit {
     original: Option<Source>,
     draft: Source,
@@ -676,6 +684,7 @@ struct KinforgeApp {
     repository_directory_open: bool,
     repository_query: String,
     repository_filter: Option<Option<String>>,
+    repository_addition: Option<RepositoryAdditionDraft>,
     selected_source: Option<SourceId>,
     source_edit: Option<SourceEdit>,
     citation_event: Option<EventId>,
@@ -799,6 +808,7 @@ impl KinforgeApp {
             repository_directory_open: false,
             repository_query: String::new(),
             repository_filter: None,
+            repository_addition: None,
             selected_source: None,
             source_edit: None,
             citation_event: None,
@@ -1541,6 +1551,14 @@ impl KinforgeApp {
                 self.tab_place_merge_review(root);
                 return;
             }
+        }
+        if self.repository_addition.is_some() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.status_msg = "Finish or cancel the repository review before closing.".into();
+            }
+            self.tab_repository_addition(root);
+            return;
         }
         if self.library_switch_barrier(root) {
             return;
@@ -2591,6 +2609,7 @@ impl KinforgeApp {
     fn has_open_editor(&self) -> bool {
         self.selected_transfer.is_some()
             || self.place_merge_review.is_some()
+            || self.repository_addition.is_some()
             || self.place_jurisdiction_editor.has_draft()
             || self.geography.has_jurisdiction_draft()
             || self.confirm_delete_person.is_some()
@@ -3787,7 +3806,92 @@ impl KinforgeApp {
 // ── Sources tab ───────────────────────────────────────────────────────────────
 
 impl KinforgeApp {
+    fn tab_repository_addition(&mut self, root: &mut egui::Ui) {
+        let Some(mut draft) = self.repository_addition.take() else {
+            return;
+        };
+        let mut prepare = false;
+        let mut commit = false;
+        let mut cancel = false;
+        let mut revise = false;
+        egui::CentralPanel::default().show_inside(root, |ui| {
+            ui.heading("Append sourced repository contact details");
+            ui.small("Only the exact reviewed source records will change. Earlier recorded text is retained verbatim; matching descriptions do not prove a shared identity.");
+            if let Some(review) = &draft.review {
+                egui::ScrollArea::vertical().max_height((ui.available_height()-130.).max(80.)).show(ui, |ui| {
+                    ui.heading("Proposed complete repository description");
+                    ui.label(review.proposed());
+                    ui.separator();
+                    ui.heading(format!("{} exact source records", review.sources().len()));
+                    for source in review.sources() {
+                        ui.label(format!("{} ({})", source.title, source.id));
+                    }
+                });
+                tracked_control(ui.checkbox(&mut draft.acknowledged, "I reviewed every source and verified that the sourced addition applies to all of them."), "repo-add:ack");
+                ui.horizontal_wrapped(|ui| {
+                    commit = tracked_control(ui.add_enabled(draft.acknowledged, egui::Button::new("Apply with recovery")), "repo-add:commit").clicked();
+                    revise = tracked_control(ui.button("Revise"), "repo-add:revise").clicked();
+                    cancel = tracked_control(ui.button("Cancel"), "repo-add:cancel").clicked();
+                });
+            } else {
+                egui::ScrollArea::vertical().max_height((ui.available_height()-60.).max(80.)).show(ui, |ui| {
+                    ui.heading("Recorded description (unchanged)");
+                    ui.label(draft.sources.first().and_then(|s| s.repository.as_deref()).unwrap_or("No repository recorded"));
+                    ui.label(format!("{} sources in this exact description group", draft.sources.len()));
+                    ui.label("New contact details (address, telephone, email, website, etc.)");
+                    tracked_control(ui.text_edit_multiline(&mut draft.details), "repo-add:details");
+                    ui.label("Evidence / provenance (required)");
+                    tracked_control(ui.text_edit_multiline(&mut draft.provenance), "repo-add:provenance");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    prepare = tracked_control(ui.button("Review exact changes"), "repo-add:prepare").clicked();
+                    cancel = tracked_control(ui.button("Cancel"), "repo-add:cancel").clicked();
+                });
+            }
+            ui.label(&self.status_msg);
+        });
+        if cancel {
+            return;
+        }
+        if revise {
+            draft.review = None;
+            draft.acknowledged = false;
+        } else if prepare {
+            match self
+                .app
+                .as_ref()
+                .expect("open library")
+                .prepare_repository_addition(&draft.sources, &draft.details, &draft.provenance)
+            {
+                Ok(review) => {
+                    draft.review = Some(review);
+                    self.status_msg.clear();
+                }
+                Err(error) => self.status_msg = error.to_string(),
+            }
+        } else if commit {
+            match self
+                .app
+                .as_ref()
+                .expect("open library")
+                .commit_repository_addition(draft.review.as_ref().expect("reviewed addition"))
+            {
+                Ok(count) => {
+                    self.refresh_sources();
+                    self.repository_query.clear();
+                    self.repository_filter = None;
+                    self.status_msg =
+                        format!("Sourced contact details appended to {count} source records.");
+                    return;
+                }
+                Err(error) => self.status_msg = error.to_string(),
+            }
+        }
+        self.repository_addition = Some(draft);
+    }
+
     fn tab_repository_directory(&mut self, root: &mut egui::Ui) {
+        let mut addition = None;
         let mut chosen = None;
         let mut back = false;
         let editing = self.has_open_editor();
@@ -3809,6 +3913,9 @@ impl KinforgeApp {
                             if tracked_control(ui.add_enabled(!editing, egui::Button::new("Show linked sources")), &format!("repository:group:{index}")).clicked() {
                                 chosen = Some((group.description.map(str::to_owned), None));
                             }
+                            if tracked_control(ui.add_enabled(!editing && self.backup_job.is_none() && group.description.is_some(), egui::Button::new("Append sourced contact details")), &format!("repository:addition:{index}")).clicked() {
+                                addition = Some(group.sources.iter().map(|s| (*s).clone()).collect::<Vec<_>>());
+                            }
                             egui::CollapsingHeader::new("Linked source records").id_salt("linked").show(ui, |ui| {
                                 for source in &group.sources {
                                     ui.push_id(source.id.as_str(), |ui| {
@@ -3823,7 +3930,16 @@ impl KinforgeApp {
                 }
             });
         });
-        if let Some((description, source)) = chosen {
+        if let Some(sources) = addition {
+            self.status_msg.clear();
+            self.repository_addition = Some(RepositoryAdditionDraft {
+                sources,
+                details: String::new(),
+                provenance: String::new(),
+                review: None,
+                acknowledged: false,
+            });
+        } else if let Some((description, source)) = chosen {
             self.repository_filter = Some(description);
             self.selected_source = source;
             self.sources_search.clear();
@@ -8675,6 +8791,65 @@ mod full_window_acceptance {
             restored_app.list_events_for_person(&person.id).unwrap(),
             events
         );
+    }
+
+    #[test]
+    fn repository_contact_addition_requires_review_and_acknowledgment() {
+        let app = Application::open_in_memory().unwrap();
+        let db = app.database();
+        let mut a = Source::new("Same title");
+        a.repository = Some("Archive A".into());
+        let mut b = a.clone();
+        b.id = SourceId::new();
+        for source in [&a, &b] {
+            db.insert_source(source).unwrap();
+        }
+        let mut ui = KinforgeApp::new();
+        ui.app = Some(app);
+        ui.refresh_sources();
+        ui.current_tab = Tab::Sources;
+        let ctx = egui::Context::default();
+        apply_desktop_style(&ctx);
+        let size = egui::vec2(1440., 960.);
+        click(&ctx, &mut ui, size, "source:repositories");
+        for commit in [false, true] {
+            click(&ctx, &mut ui, size, "repository:addition:0");
+            click(&ctx, &mut ui, size, "repo-add:details");
+            frame(
+                &ctx,
+                &mut ui,
+                size,
+                vec![egui::Event::Text("ADDR: 12 Main St".into())],
+            );
+            click(&ctx, &mut ui, size, "repo-add:prepare");
+            assert!(ui.repository_addition.as_ref().unwrap().review.is_none());
+            click(&ctx, &mut ui, size, "repo-add:provenance");
+            frame(
+                &ctx,
+                &mut ui,
+                size,
+                vec![egui::Event::Text("Published directory".into())],
+            );
+            click(&ctx, &mut ui, size, "repo-add:prepare");
+            assert!(ui.repository_addition.as_ref().unwrap().review.is_some());
+            click(&ctx, &mut ui, size, "repo-add:commit");
+            assert_eq!(ui.app.as_ref().unwrap().get_source(&a.id).unwrap(), a);
+            if commit {
+                click(&ctx, &mut ui, size, "repo-add:ack");
+                click(&ctx, &mut ui, size, "repo-add:commit");
+            } else {
+                click(&ctx, &mut ui, size, "repo-add:cancel");
+            }
+            assert!(ui.repository_addition.is_none(), "{}", ui.status_msg);
+        }
+        let app = ui.app.as_ref().unwrap();
+        let left = app.get_source(&a.id).unwrap();
+        let right = app.get_source(&b.id).unwrap();
+        assert_eq!(left.repository, right.repository);
+        assert!(left
+            .repository
+            .unwrap()
+            .contains("Provenance: Published directory"));
     }
 
     #[test]
