@@ -23,6 +23,7 @@ pub struct GedcomCoverage {
     pub evidence_claims: usize,
     pub research_cases: usize,
     pub jurisdictions: usize,
+    pub locality_assertions: usize,
     pub person_groups: usize,
     pub person_group_members: usize,
     pub unused_places: usize,
@@ -66,6 +67,7 @@ impl GedcomCoverage {
             evidence_claims: db.list_claims()?.len(),
             research_cases: db.list_research_cases()?.len(),
             jurisdictions: db.list_jurisdictions()?.len(),
+            locality_assertions: db.list_locality_assertions()?.len(),
             person_groups: groups.len(),
             person_group_members: groups.iter().map(|g| g.members.len()).sum(),
             unused_places: places.iter().filter(|p| !used.contains(&p.id)).count(),
@@ -78,7 +80,7 @@ impl GedcomCoverage {
 }
 impl std::fmt::Display for GedcomCoverage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "GEDCOM is an exchange format, not a native backup. Omitted: {} media records, {} media links, {} managed originals, {} research tasks, {} evidence claims, {} research cases, {} historical jurisdictions, {} person groups ({} memberships), {} unused places. Location metadata simplified: {} places. Additional or nonstandard repository media classifications in private extensions: {} (may be lost in third-party software). Internal identities and Kinforge-specific extensions may not survive external software. Retain a native backup or JSON archive.", self.media,self.media_links,self.managed_originals,self.research_tasks,self.evidence_claims,self.research_cases,self.jurisdictions,self.person_groups,self.person_group_members,self.unused_places,self.places_with_coordinates_or_hierarchy,self.repository_media_extensions)
+        write!(f, "GEDCOM is an exchange format, not a native backup. Omitted: {} media records, {} media links, {} managed originals, {} research tasks, {} evidence claims, {} research cases, {} historical jurisdictions, {} locality assertions, {} person groups ({} memberships), {} unused places. Location metadata simplified: {} places. Additional or nonstandard repository media classifications in private extensions: {} (may be lost in third-party software). Internal identities and Kinforge-specific extensions may not survive external software. Retain a native backup or JSON archive.", self.media,self.media_links,self.managed_originals,self.research_tasks,self.evidence_claims,self.research_cases,self.jurisdictions,self.locality_assertions,self.person_groups,self.person_group_members,self.unused_places,self.places_with_coordinates_or_hierarchy,self.repository_media_extensions)
     }
 }
 

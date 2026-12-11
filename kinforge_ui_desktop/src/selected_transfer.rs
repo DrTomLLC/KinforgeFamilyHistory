@@ -344,6 +344,7 @@ fn show_counts(ui: &mut egui::Ui, included: &ArchiveCounts, excluded: &ArchiveCo
             row!("Events", events);
             row!("Places", places);
             row!("Jurisdictions", jurisdictions);
+            row!("Locality assertions", locality_assertions);
             row!("Sources", sources);
             row!("Citations", citations);
             row!("Claims", claims);

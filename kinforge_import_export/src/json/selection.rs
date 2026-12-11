@@ -115,6 +115,9 @@ fn select_archive(db: &Database, selected: &[PersonId]) -> KinforgeResult<Select
     if let Some(records) = &mut a.jurisdictions {
         records.retain(|j| places.contains(&j.place_id));
     }
+    if let Some(records) = &mut a.locality_assertions {
+        records.retain(|r| places.contains(&r.place_id));
+    }
     // A shared attachment is excluded as a whole if any link leaves the scope.
     // This does not imply that the contents of included documents are redacted.
     let mut inside = HashSet::new();
@@ -189,6 +192,7 @@ fn select_archive(db: &Database, selected: &[PersonId]) -> KinforgeResult<Select
         claims,
         research_cases,
         jurisdictions,
+        locality_assertions,
         person_groups,
         person_group_members,
         archival_repositories

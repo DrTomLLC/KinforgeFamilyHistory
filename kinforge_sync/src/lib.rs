@@ -43,6 +43,8 @@ pub struct ManifestCounts {
     #[serde(default)]
     pub jurisdictions: usize,
     #[serde(default)]
+    pub locality_assertions: usize,
+    #[serde(default)]
     pub person_groups: usize,
     #[serde(default)]
     pub person_group_members: usize,
@@ -151,6 +153,7 @@ fn counts(c: &ArchiveCounts) -> ManifestCounts {
         claims: c.claims,
         research_cases: c.research_cases,
         jurisdictions: c.jurisdictions,
+        locality_assertions: c.locality_assertions,
         person_groups: c.person_groups,
         person_group_members: c.person_group_members,
         archival_repositories: c.archival_repositories,
