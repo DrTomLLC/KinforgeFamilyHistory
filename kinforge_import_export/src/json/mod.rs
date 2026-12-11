@@ -39,6 +39,15 @@ pub fn export_json<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()
 }
 
 fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResult<()> {
+    let export = collect_archive(db)?;
+    serde_json::to_writer_pretty(&mut *writer, &export)
+        .map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
+    writer.flush()?;
+    Ok(())
+}
+
+// Caller must hold a consistent database transaction.
+fn collect_archive(db: &Database) -> KinforgeResult<KinforgeExport> {
     let media = db.list_media()?;
     let mut media_links = Vec::new();
     for item in &media {
@@ -50,7 +59,7 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
     let jurisdictions = db.list_jurisdictions()?;
     let person_groups = db.list_person_groups()?;
     let version = if !person_groups.is_empty() {"1.9.0"} else if !jurisdictions.is_empty() {"1.8.0"} else if !research_cases.is_empty() { "1.7.0" } else if claims.iter().any(|c| c.translation.is_some() || c.translation_notes.is_some()) { "1.6.0" } else if events.iter().any(|e| matches!(&e.event_type, EventType::Other(label) if !matches!(label.parse::<EventType>().unwrap(), EventType::Other(_)))) { "1.5.0" } else if events.iter().any(|e| e.description.is_some() || matches!(e.event_type, EventType::DivorceFiled | EventType::Christening | EventType::AdultChristening)) { "1.4.0" } else if events.iter().any(|e| e.partner_id.is_some() || e.additional_parent_id.is_some() || e.event_type == EventType::Adoption) { "1.3.0" } else { "1.2.0" };
-    let export = KinforgeExport {
+    Ok(KinforgeExport {
         version: version.to_string(),
         people: db.list_people()?,
         events,
@@ -66,12 +75,36 @@ fn export_json_snapshot<W: Write>(db: &Database, writer: &mut W) -> KinforgeResu
         research_cases: matches!(version, "1.7.0" | "1.8.0" | "1.9.0").then_some(research_cases),
         jurisdictions: matches!(version, "1.8.0" | "1.9.0").then_some(jurisdictions),
         person_groups: (version == "1.9.0").then_some(person_groups),
-    };
+    })
+}
 
-    serde_json::to_writer_pretty(&mut *writer, &export)
-        .map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
-    writer.flush()?;
-    Ok(())
+/// A complete, validated archive with the existing JSON wire representation.
+/// Private contents prevent mutation after validation.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct PortableArchive(KinforgeExport);
+
+impl<'de> Deserialize<'de> for PortableArchive {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let archive = KinforgeExport::deserialize(deserializer)?;
+        validate_archive(archive)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl PortableArchive {
+    pub fn snapshot(db: &Database) -> KinforgeResult<Self> {
+        db.atomic(|| validate_archive(collect_archive(db)?).map(Self))
+    }
+
+    pub fn counts(&self) -> ArchiveCounts {
+        counts_of(&self.0)
+    }
+
+    pub fn merge_additive(self, db: &Database) -> KinforgeResult<AdditiveMergeStats> {
+        merge_archive_additive(db, self.0)
+    }
 }
 
 pub fn import_json<R: Read>(db: &Database, reader: &mut R) -> KinforgeResult<ImportStats> {
@@ -358,8 +391,11 @@ impl ArchiveCounts {
 }
 
 pub fn archive_counts(content: &str) -> KinforgeResult<ArchiveCounts> {
-    let a = parse_archive(content)?;
-    Ok(ArchiveCounts {
+    Ok(counts_of(&parse_archive(content)?))
+}
+
+fn counts_of(a: &KinforgeExport) -> ArchiveCounts {
+    ArchiveCounts {
         people: a.people.len(),
         events: a.events.len(),
         places: a.places.len(),
@@ -378,7 +414,7 @@ pub fn archive_counts(content: &str) -> KinforgeResult<ArchiveCounts> {
             .person_groups
             .as_ref()
             .map_or(0, |groups| groups.iter().map(|g| g.members.len()).sum()),
-    })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -427,12 +463,15 @@ fn filter_new<T: PartialEq>(
 /// Strict additive transfer of a complete archive. No overwrites, deletions,
 /// or silent conflicts. All collections commit together or not at all.
 pub fn merge_json_additive(db: &Database, content: &str) -> KinforgeResult<AdditiveMergeStats> {
-    let mut remote = parse_archive(content)?;
+    merge_archive_additive(db, parse_archive(content)?)
+}
+
+fn merge_archive_additive(
+    db: &Database,
+    mut remote: KinforgeExport,
+) -> KinforgeResult<AdditiveMergeStats> {
     db.atomic(|| {
-        let mut local_json = Vec::new();
-        export_json(db, &mut local_json)?;
-        let local: KinforgeExport = serde_json::from_slice(&local_json)
-            .map_err(|e| KinforgeError::ImportExport(e.to_string()))?;
+        let local = collect_archive(db)?;
         let mut stats = AdditiveMergeStats::default();
         macro_rules! filter {
             ($field:ident) => {

@@ -5,8 +5,7 @@
 //! generation file; divergent UUIDs abort the entire import.
 use kinforge_core::calendar::UtcTimestamp;
 use kinforge_core::{KinforgeError, KinforgeResult};
-use kinforge_import_export::export_json;
-use kinforge_import_export::json::{archive_counts, merge_json_additive, ArchiveCounts};
+use kinforge_import_export::json::{ArchiveCounts, PortableArchive};
 use kinforge_storage::{backup::publish_new_file, Database};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -120,7 +119,7 @@ pub trait SyncBackend: Send + Sync {
 #[serde(deny_unknown_fields)]
 struct Bundle {
     manifest: SyncManifest,
-    archive: serde_json::Value,
+    archive: PortableArchive,
 }
 
 fn error(message: impl Into<String>) -> KinforgeError {
@@ -218,12 +217,13 @@ impl FileSyncBackend {
         Ok(None)
     }
 
-    fn read_bundle(&self) -> KinforgeResult<Option<(PathBuf, Bundle, String)>> {
+    fn read_bundle(&self) -> KinforgeResult<Option<(PathBuf, Bundle)>> {
         let Some(path) = self.latest_path()? else {
             return Ok(None);
         };
-        let bundle: Bundle = serde_json::from_reader(fs::File::open(&path)?)
-            .map_err(|e| error(format!("Invalid snapshot {}: {e}", path.display())))?;
+        let bundle: Bundle =
+            serde_json::from_reader(std::io::BufReader::new(fs::File::open(&path)?))
+                .map_err(|e| error(format!("Invalid snapshot {}: {e}", path.display())))?;
         if bundle.manifest.export_version != VERSION
             && bundle.manifest.export_version != "2.0.0"
             && bundle.manifest.export_version != "2.1.0"
@@ -233,15 +233,14 @@ impl FileSyncBackend {
                 bundle.manifest.export_version
             )));
         }
-        let content = serde_json::to_string(&bundle.archive).map_err(|e| error(e.to_string()))?;
-        if counts(&archive_counts(&content)?) != bundle.manifest.counts {
+        if counts(&bundle.archive.counts()) != bundle.manifest.counts {
             return Err(error("Snapshot manifest counts do not match its archive"));
         }
-        Ok(Some((path, bundle, content)))
+        Ok(Some((path, bundle)))
     }
 
     pub fn read_manifest(&self) -> KinforgeResult<Option<SyncManifest>> {
-        Ok(self.read_bundle()?.map(|(_, bundle, _)| bundle.manifest))
+        Ok(self.read_bundle()?.map(|(_, bundle)| bundle.manifest))
     }
 }
 
@@ -252,10 +251,8 @@ impl SyncBackend for FileSyncBackend {
 
     fn push(&self, db: &Database) -> KinforgeResult<SyncResult> {
         fs::create_dir_all(&self.sync_dir)?;
-        let mut data = Vec::new();
-        db.atomic(|| export_json(db, &mut data))?;
-        let content = std::str::from_utf8(&data).map_err(|e| error(e.to_string()))?;
-        let c = archive_counts(content)?;
+        let archive = PortableArchive::snapshot(db)?;
+        let c = archive.counts();
         let now = UtcTimestamp::now();
         let manifest = SyncManifest {
             device_id: self.device_id.clone(),
@@ -263,7 +260,6 @@ impl SyncBackend for FileSyncBackend {
             export_version: VERSION.into(),
             counts: counts(&c),
         };
-        let archive = serde_json::from_slice(&data).map_err(|e| error(e.to_string()))?;
         let bundle = Bundle { manifest, archive };
         let path = self.sync_dir.join(format!(
             "{PREFIX}{}_{}.json",
@@ -281,10 +277,10 @@ impl SyncBackend for FileSyncBackend {
     }
 
     fn pull(&self, db: &Database) -> KinforgeResult<SyncResult> {
-        let (path, _, content) = self
+        let (path, bundle) = self
             .read_bundle()?
             .ok_or_else(|| error("No snapshot generation found"))?;
-        let merged = merge_json_additive(db, &content)?;
+        let merged = bundle.archive.merge_additive(db)?;
         Ok(SyncResult {
             records_pulled: merged.inserted,
             duplicates_skipped: merged.identical,
@@ -587,6 +583,32 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_archive_fields_are_rejected_before_additive_transfer() {
+        let source = app();
+        source
+            .add_person(Some("Imported"), None, Sex::Unknown, None)
+            .unwrap();
+        let dir = temp_sync_dir();
+        let backend = FileSyncBackend::new(dir.to_path_buf());
+        let path = backend
+            .push(source.database())
+            .unwrap()
+            .snapshot_path
+            .unwrap();
+        let destination = app();
+        let existing = destination
+            .add_person(Some("Existing"), None, Sex::Unknown, None)
+            .unwrap();
+        let original = fs::read_to_string(&path).unwrap();
+        let altered = original.replacen("\"archive\":{", "\"archive\":{\"version\":\"0.1.0\",", 1);
+        assert_ne!(original, altered);
+        fs::write(&path, altered).unwrap();
+        assert!(backend.read_manifest().is_err());
+        assert!(backend.pull(destination.database()).is_err());
+        assert_eq!(destination.list_people().unwrap(), vec![existing]);
+    }
+
+    #[test]
     fn managed_originals_are_transferred_and_corruption_is_rejected() {
         use kinforge_core::models::*;
         use kinforge_storage::originals::ManagedOriginal;
@@ -609,8 +631,9 @@ mod tests {
         assert_eq!(dst.database().get_original(&media.id).unwrap(), original);
         assert_eq!(backend.pull(dst.database()).unwrap().duplicates_skipped, 2);
         let path = result.snapshot_path.unwrap();
-        let mut bundle: Bundle = serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
-        bundle.archive["originals"][0]["bytes"] = serde_json::Value::String("AAAA".into());
+        let mut bundle: serde_json::Value =
+            serde_json::from_reader(fs::File::open(&path).unwrap()).unwrap();
+        bundle["archive"]["originals"][0]["bytes"] = serde_json::Value::String("AAAA".into());
         fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
         let other = app();
         assert!(backend.pull(other.database()).is_err());
