@@ -1706,7 +1706,7 @@ impl KinforgeApp {
         }
         egui::Panel::bottom("workspace_status").show_inside(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("{} people", self.people.len())).small());
+                ui.label(egui::RichText::new(person_count_label(self.people.len())).small());
                 ui.separator();
                 ui.label(egui::RichText::new("Local library").small());
                 if !self.status_msg.is_empty() {
@@ -1743,24 +1743,28 @@ impl KinforgeApp {
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("Research");
-                    if tracked_control(
-                        ui.add_enabled(
-                            !editing && self.backup_job.is_none(),
-                            egui::Label::new(
-                                egui::RichText::new(format!("{library} ▾")).strong().color(
-                                    desktop_style::tone(ui, [113, 198, 220], [24, 103, 128]),
+                    let switch_requested = ui
+                        .horizontal(|ui| {
+                            let requested = tracked_control(
+                                ui.add_enabled(
+                                    !editing && self.backup_job.is_none(),
+                                    egui::Button::new("Switch"),
                                 ),
+                                "library:switch",
                             )
-                            .sense(egui::Sense::click()),
-                        ),
-                        "library:switch",
-                    )
-                    .on_hover_text(format!(
-                        "{}\nSwitch to another local library",
-                        self.db_path_str
-                    ))
-                    .clicked()
-                    {
+                            .on_hover_text("Switch to another local library")
+                            .clicked();
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(library).strong().color(
+                                    desktop_style::tone(ui, [113, 198, 220], [24, 103, 128]),
+                                ))
+                                .truncate(),
+                            )
+                            .on_hover_text(&self.db_path_str);
+                            requested
+                        })
+                        .inner;
+                    if switch_requested {
                         self.library_dialog = true;
                         self.library_error = None;
                     }
@@ -5697,6 +5701,10 @@ fn tracked_control(response: egui::Response, _key: &str) -> egui::Response {
     response
 }
 
+fn person_count_label(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "person" } else { "people" })
+}
+
 fn tracked_action(ui: &mut egui::Ui, label: &str) -> egui::Response {
     tracked_control(ui.button(label), label)
 }
@@ -6783,6 +6791,14 @@ mod full_window_acceptance {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn status_person_count_handles_singular_and_plural() {
+        assert_eq!(person_count_label(0), "0 people");
+        assert_eq!(person_count_label(1), "1 person");
+        assert_eq!(person_count_label(2), "2 people");
+        assert_eq!(person_count_label(100_000), "100000 people");
     }
 
     #[test]
