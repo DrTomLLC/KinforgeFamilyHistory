@@ -238,6 +238,62 @@ class StageTests(unittest.TestCase):
         with self.assertRaises(s.StageError): self.run_stage(byte_budget=1)
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def final_package_bytes(self):
+        _, hashes = s.package_info(self.source, s.GIB)
+        return sum((self.source / n).stat().st_size for n in s.FILES) + len(s.inventory(hashes))
+
+    def test_aggregate_budget_counts_legacy_and_unknown_files(self):
+        legacy = self.root / 'legacy' / 'nested'
+        legacy.mkdir(parents=True)
+        (legacy / 'old.bin').write_bytes(b'x' * 100)
+        (self.root / 'unknown.part').write_bytes(b'y' * 20)
+        limit = self.final_package_bytes() + 119
+        with self.assertRaisesRegex(s.StageError, 'Aggregate staging'):
+            self.run_stage(total_budget=limit)
+        self.assertFalse(self.pending.exists())
+        self.assertFalse(self.final.exists())
+        self.assertEqual((legacy / 'old.bin').read_bytes(), b'x' * 100)
+        self.assertEqual(self.run_stage(total_budget=limit + 1)[0], 'staged and verified')
+        self.assertEqual(s.staging_bytes(self.root), limit + 1)
+
+    def test_aggregate_budget_resume_counts_only_remaining_bytes(self):
+        self.start_pending()
+        (self.pending / 'kinforge.exe.part').write_bytes(
+            (self.source / 'kinforge.exe').read_bytes()[:5])
+        limit = self.final_package_bytes()
+        with self.assertRaisesRegex(s.StageError, 'Aggregate staging'):
+            self.run_stage(total_budget=limit - 1)
+        self.assertEqual((self.pending / 'kinforge.exe.part').stat().st_size, 5)
+        self.assertEqual(self.run_stage(total_budget=limit)[0], 'staged and verified')
+        self.assertEqual(s.staging_bytes(self.root), limit)
+
+    def test_over_budget_existing_release_can_be_verified_without_mutation(self):
+        self.run_stage()
+        before = s.staging_bytes(self.root)
+        self.assertEqual(self.run_stage(total_budget=1)[0], 'already verified')
+        self.assertEqual(s.staging_bytes(self.root), before)
+
+    def test_aggregate_lease_prevents_publication(self):
+        with s.lease(self.root / s.BUDGET_LEASE):
+            with self.assertRaises(OSError):
+                self.run_stage()
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.run_stage()[0], 'staged and verified')
+
+    def test_aggregate_budget_rechecks_before_publication(self):
+        original = s.verify_dir
+        def grow(path, hashes, *, complete):
+            original(path, hashes, complete=complete)
+            if path == self.pending and complete:
+                (self.root / 'unexpected-growth').write_bytes(b'x')
+        with patch.object(s, 'verify_dir', side_effect=grow):
+            with self.assertRaisesRegex(s.StageError, 'before publication'):
+                self.run_stage(total_budget=self.final_package_bytes())
+        self.assertTrue(self.pending.is_dir())
+        self.assertFalse(self.final.exists())
+        self.assertEqual(self.run_stage(total_budget=self.final_package_bytes() + 1)[0],
+                         'staged and verified')
+
     def test_reserve_refusal(self):
         with self.assertRaises(s.StageError): s.stage(self.source, self.root, reserve=2**60)
         self.assertFalse(self.final.exists())

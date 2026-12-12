@@ -225,7 +225,33 @@ def verify_dir(path: Path, hashes: dict[str, str], *, complete: bool) -> None:
             raise StageError(f'Staged checksum mismatch: {name}')
 
 
+BUDGET_LEASE = '.staging-budget.stage-lock'
+
+
+def staging_bytes(root: Path) -> int:
+    """Logical byte occupancy, including legacy, partial and unknown packages.
+
+    Do not follow links or ignore unrecognized files. Fail closed rather than
+    reporting false headroom when a directory cannot be safely inspected.
+    """
+    total = 0
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        ordinary(directory, True)
+        for entry in directory.iterdir():
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                ordinary(entry, True)
+                pending.append(entry)
+            else:
+                ordinary(entry)
+                total += info.st_size
+    return total
+
+
 def stage(package: Path, root: Path, *, byte_budget: int = GIB,
+          total_budget: int = GIB,
           reserve: int = 25 * GIB) -> tuple[str, Path]:
     """Return staged/already-verified; fail closed on a conflicting package.
 
@@ -241,7 +267,9 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
     commit, hashes = package_info(package, byte_budget)
     name = f'{commit[:7]}-windows-x64'
     final, pending = root / name, root / (name + '.pending')
-    with lease(root / (name + '.stage-lock')):
+    # All cooperating publishers take the same budget lease first. Per-release
+    # leases remain in place for compatibility with previous staging helpers.
+    with lease(root / BUDGET_LEASE), lease(root / (name + '.stage-lock')):
         if exists(final):
             verify_dir(final, hashes, complete=True)
             if exists(pending):
@@ -249,14 +277,11 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
             return 'already verified', final
         if shutil.disk_usage(package).free < reserve:
             raise StageError('Source staging reserve unavailable (not proof of disk exhaustion)')
-        if exists(pending):
+        pending_exists = exists(pending)
+        if pending_exists:
             verify_dir(pending, hashes, complete=False)
-        else:
-            pending.mkdir(mode=0o700)
-            write_new(pending / INVENTORY, inventory(hashes))
-            sync_dir(pending)
         missing = [name for name in FILES if not exists(pending / name)]
-        remaining = 0
+        remaining = 0 if pending_exists else len(inventory(hashes))
         for name in missing:
             size = (package / name).stat().st_size
             part = pending / (name + '.part')
@@ -264,8 +289,15 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
             if offset > size:
                 raise StageError(f'Partial file larger than source: {name}')
             remaining += size - offset
+        occupied = staging_bytes(root)
+        if occupied + remaining > total_budget:
+            raise StageError('Aggregate staging byte budget exceeded; reconcile retention before retrying')
         if shutil.disk_usage(root).free < remaining:
             raise StageError('Destination space insufficient for remaining files')
+        if not pending_exists:
+            pending.mkdir(mode=0o700)
+            write_new(pending / INVENTORY, inventory(hashes))
+            sync_dir(pending)
         for name in missing:
             source, dest = package / name, pending / name
             part = pending / (name + '.part')
@@ -307,6 +339,10 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
             part.rename(dest)
             sync_dir(pending)
         verify_dir(pending, hashes, complete=True)
+        # Detect unexpected external growth before publication as well. The
+        # lease only serializes cooperating writers, not arbitrary SMB clients.
+        if staging_bytes(root) > total_budget:
+            raise StageError('Aggregate staging byte budget exceeded before publication; preserve pending package')
         if exists(final):
             raise StageError('Completed release appeared concurrently')
         pending.rename(final)

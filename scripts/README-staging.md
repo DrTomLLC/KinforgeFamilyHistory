@@ -37,3 +37,22 @@ Final Windows Python 3.14.3 synthetic suite: 29 collected, 28 passed, one skippe
 Cross-platform requalification of 7679475: exact stage_release.py, test_stage_release.py and smb_qualification.py Git blobs verified in RAM-backed Linux (WSL) temporary directory. Python 3.12.3: 29 collected, 28 passed, one platform-specific skipped, zero failures; symbolic-link test passed. Two independent local synthetic transfer harness runs (Windows NTFS and Linux RAM filesystem) passed lock contention, partial-prefix resume, flush, publication rename, complete checksum verification, idempotent reopen, conflicting-package refusal and isolated cleanup. These were LOCAL filesystem tests, not NAS/SMB tests, despite the harness's generic output labels. No persistent checkout or build created. Git merge-tree for eecd3c0 and 7679475 succeeded without conflicts; main remains 30ccbf8. Actual approved SMB root not available for this run; no main merge, deployment or freeze.
 
 2026-12-11 actual authenticated Windows SMB requalification on the approved private staging root: version-2 receipt harness passed independent-process lease, partial prefix resume, flush, same-root rename, checksum verification, idempotent reopen, conflicting release refusal and isolated cleanup. No existing release or production records modified.
+
+### Aggregate staging budget
+
+The staging helper now enforces a separate 1 GiB aggregate logical-byte budget
+in addition to the per-package limit and the source free-space reserve.
+All existing regular files, including legacy packages, inventories, incomplete
+transfers and unrecognized files, count toward occupancy. Existing matching
+partial bytes are not counted twice. The prospective remaining transfer and
+new inventory must fit before any pending directory is created; occupancy is
+checked again before publication. A verified existing release can be reopened
+without adding package bytes even if the root exceeds the budget.
+
+Cooperating publishers acquire the shared .staging-budget.stage-lock lease
+before the per-release lease. Both remain on disk. Retention operators must
+coordinate with that lease and preserve release/rollback artifacts. Older
+helpers and arbitrary SMB clients do not honor the shared lease; stop or
+upgrade those writers before relying on aggregate enforcement. Links, reparse
+points and ambiguous file types fail closed. No automatic retention, deletion,
+or claim of physical disk reclamation is made by the staging helper.
