@@ -33,7 +33,13 @@ try:
         with zipfile.ZipFile(archive,"w") as z:
             z.writestr("result.txt",data)
             z.writestr("SHA256SUMS.txt",hashlib.sha256(data).hexdigest()+"  result.txt\n")
-        (package/"QUALIFICATION.txt").write_text("Synthetic only\n"+s.hash_file(archive),encoding="ascii")
+        def bind_receipt():
+            names=("kinforge.exe","kinforge-desktop.exe","private-qualification.zip")
+            (package/"QUALIFICATION.txt").write_text(
+                f"Kinforge-Qualification-Receipt: 2\nCommit: {commit}\n"
+                + "".join(f"{s.hash_file(package/n)}  {n}\n" for n in names)
+                + "\nSynthetic only\n",encoding="ascii")
+        bind_receipt()
         _,hashes=s.package_info(package,1024*1024)
         pending=root/"aaaaaaa-windows-x64.pending"
         pending.mkdir()
@@ -60,6 +66,7 @@ try:
         print("PASS idempotent SMB reopen and verification",flush=True)
         (package/"kinforge.exe").write_bytes(b"changed")
         bind()
+        bind_receipt()
         try:
             s.stage(package,root,reserve=0,byte_budget=1024*1024)
         except s.StageError:
@@ -68,6 +75,33 @@ try:
             raise AssertionError("conflicting published release accepted")
         assert (final/"kinforge.exe").read_bytes()==original
         print("PASS conflicting package refused; published synthetic binary unchanged",flush=True)
+        # A different commit must also be excluded by the aggregate lease.
+        commit="b"*40
+        (package/"VERSION.txt").write_text(commit+"\n",encoding="ascii")
+        bind_receipt()
+        second_pending=root/"bbbbbbb-windows-x64.pending"
+        with s.lease(root/s.BUDGET_LEASE):
+            r=subprocess.run([sys.executable,"-B","-c",child,str(package),str(root)],
+                             cwd=Path(__file__).parent,capture_output=True,timeout=15)
+            assert r.returncode==73,r.stderr.decode(errors="replace")
+            assert not second_pending.exists()
+        print("PASS aggregate SMB lease excludes different-commit publisher",flush=True)
+        _,second_hashes=s.package_info(package,1024*1024)
+        projected=(s.staging_bytes(root)+len(s.inventory(second_hashes))
+                   +sum((package/n).stat().st_size for n in s.FILES))
+        try:
+            s.stage(package,root,reserve=0,byte_budget=1024*1024,total_budget=projected-1)
+        except s.StageError as exc:
+            assert "Aggregate staging" in str(exc),str(exc)
+        else:
+            raise AssertionError("Aggregate SMB budget overrun accepted")
+        assert not second_pending.exists()
+        state,second=s.stage(package,root,reserve=0,byte_budget=1024*1024,total_budget=projected)
+        assert state=="staged and verified" and not second_pending.exists()
+        assert s.staging_bytes(root)==projected
+        assert (final/"kinforge.exe").read_bytes()==original
+        assert s.stage(package,root,reserve=0,total_budget=1)[0]=="already verified"
+        print("PASS aggregate SMB capacity refusal, exact fit and read-only verification",flush=True)
         passed=True
 finally:
     if passed:

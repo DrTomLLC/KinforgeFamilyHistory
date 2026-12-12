@@ -9,7 +9,7 @@ import argparse
 import contextlib
 import hashlib
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
 import stat
@@ -84,14 +84,34 @@ def check_archive(path: Path, byte_budget: int) -> None:
             raise StageError('Duplicate or case-colliding archive member')
         if sum(item.file_size for item in items) > byte_budget:
             raise StageError('Evidence archive exceeds uncompressed byte budget')
+        # Require a single portable spelling for each directory and file.
+        # A valid ZIP may otherwise represent two incompatible Windows paths.
+        paths: dict[tuple[int, str], tuple[str, bool, int]] = {}
         for item in items:
             name = item.filename
-            parts = PurePosixPath(name).parts
+            parts = name.split('/')
             mode = item.external_attr >> 16
-            if (not parts or name.startswith('/') or '\\' in name or ':' in name
-                    or any(part in ('.', '..') for part in name.split('/'))
-                    or item.is_dir() or stat.S_ISLNK(mode) or item.flag_bits & 1):
+            if (item.orig_filename != name or item.is_dir()
+                    or stat.S_ISLNK(mode) or item.flag_bits & 1):
                 raise StageError('Unsafe or unsupported evidence archive member')
+            for part in parts:
+                stem = part.split('.', 1)[0].rstrip(' ').upper()
+                if (not part or part.endswith((' ', '.'))
+                        or any(ord(c) < 32 or c in '<>:"\\|?*' for c in part)
+                        or stem in ('CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$')
+                        or re.fullmatch(r'(COM|LPT)[1-9\u00b9\u00b2\u00b3]', stem)):
+                    raise StageError('Nonportable evidence archive member')
+            parent = 0
+            for i, part in enumerate(parts):
+                key = (parent, part.casefold())
+                is_file = i == len(parts) - 1
+                existing = paths.get(key)
+                if existing is None:
+                    existing = (part, is_file, len(paths) + 1)
+                    paths[key] = existing
+                elif existing[:2] != (part, is_file):
+                    raise StageError('Conflicting evidence archive paths')
+                parent = existing[2]
         info = archive.getinfo('SHA256SUMS.txt')
         if info.file_size > CHUNK:
             raise StageError('Oversized evidence manifest')
@@ -120,8 +140,15 @@ def package_info(package: Path, byte_budget: int) -> tuple[str, dict[str, str]]:
     if binaries != {name: hashes[name] for name in ('kinforge.exe', 'kinforge-desktop.exe')}:
         raise StageError('Executable checksum mismatch')
     receipt = read_text(package / 'QUALIFICATION.txt')
-    if hashes['private-qualification.zip'] not in receipt.lower():
-        raise StageError('Qualification receipt does not bind evidence archive')
+    header = receipt.replace('\r\n', '\n').split('\n\n', 1)[0].splitlines()
+    if (len(header) != 5 or header[0] != 'Kinforge-Qualification-Receipt: 2'
+            or header[1] != f'Commit: {commit}'):
+        raise StageError('Missing version-2 qualification receipt or commit mismatch')
+    qualified = parse_manifest('\n'.join(header[2:]))
+    expected = {name: hashes[name] for name in
+                ('kinforge.exe', 'kinforge-desktop.exe', 'private-qualification.zip')}
+    if qualified != expected:
+        raise StageError('Qualification receipt does not bind exact binaries and evidence')
     check_archive(package / 'private-qualification.zip', byte_budget)
     return commit, hashes
 
@@ -198,7 +225,33 @@ def verify_dir(path: Path, hashes: dict[str, str], *, complete: bool) -> None:
             raise StageError(f'Staged checksum mismatch: {name}')
 
 
+BUDGET_LEASE = '.staging-budget.stage-lock'
+
+
+def staging_bytes(root: Path) -> int:
+    """Logical byte occupancy, including legacy, partial and unknown packages.
+
+    Do not follow links or ignore unrecognized files. Fail closed rather than
+    reporting false headroom when a directory cannot be safely inspected.
+    """
+    total = 0
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        ordinary(directory, True)
+        for entry in directory.iterdir():
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                ordinary(entry, True)
+                pending.append(entry)
+            else:
+                ordinary(entry)
+                total += info.st_size
+    return total
+
+
 def stage(package: Path, root: Path, *, byte_budget: int = GIB,
+          total_budget: int = GIB,
           reserve: int = 25 * GIB) -> tuple[str, Path]:
     """Return staged/already-verified; fail closed on a conflicting package.
 
@@ -214,7 +267,9 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
     commit, hashes = package_info(package, byte_budget)
     name = f'{commit[:7]}-windows-x64'
     final, pending = root / name, root / (name + '.pending')
-    with lease(root / (name + '.stage-lock')):
+    # All cooperating publishers take the same budget lease first. Per-release
+    # leases remain in place for compatibility with previous staging helpers.
+    with lease(root / BUDGET_LEASE), lease(root / (name + '.stage-lock')):
         if exists(final):
             verify_dir(final, hashes, complete=True)
             if exists(pending):
@@ -222,14 +277,11 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
             return 'already verified', final
         if shutil.disk_usage(package).free < reserve:
             raise StageError('Source staging reserve unavailable (not proof of disk exhaustion)')
-        if exists(pending):
+        pending_exists = exists(pending)
+        if pending_exists:
             verify_dir(pending, hashes, complete=False)
-        else:
-            pending.mkdir(mode=0o700)
-            write_new(pending / INVENTORY, inventory(hashes))
-            sync_dir(pending)
         missing = [name for name in FILES if not exists(pending / name)]
-        remaining = 0
+        remaining = 0 if pending_exists else len(inventory(hashes))
         for name in missing:
             size = (package / name).stat().st_size
             part = pending / (name + '.part')
@@ -237,8 +289,15 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
             if offset > size:
                 raise StageError(f'Partial file larger than source: {name}')
             remaining += size - offset
+        occupied = staging_bytes(root)
+        if occupied + remaining > total_budget:
+            raise StageError('Aggregate staging byte budget exceeded; reconcile retention before retrying')
         if shutil.disk_usage(root).free < remaining:
             raise StageError('Destination space insufficient for remaining files')
+        if not pending_exists:
+            pending.mkdir(mode=0o700)
+            write_new(pending / INVENTORY, inventory(hashes))
+            sync_dir(pending)
         for name in missing:
             source, dest = package / name, pending / name
             part = pending / (name + '.part')
@@ -280,6 +339,10 @@ def stage(package: Path, root: Path, *, byte_budget: int = GIB,
             part.rename(dest)
             sync_dir(pending)
         verify_dir(pending, hashes, complete=True)
+        # Detect unexpected external growth before publication as well. The
+        # lease only serializes cooperating writers, not arbitrary SMB clients.
+        if staging_bytes(root) > total_budget:
+            raise StageError('Aggregate staging byte budget exceeded before publication; preserve pending package')
         if exists(final):
             raise StageError('Completed release appeared concurrently')
         pending.rename(final)
