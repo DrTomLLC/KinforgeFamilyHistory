@@ -1,5 +1,5 @@
 //! Separately sourced locality evidence; no assertion silently replaces recorded facts.
-use super::{LocalityAssertionId, PlaceId};
+use super::{JurisdictionRecord, LocalityAssertionId, PlaceId};
 use crate::{calendar::CivilDate, KinforgeError, KinforgeResult};
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,67 @@ impl LocalityDateCoverage {
             Self::UnknownBounds => "Possible; recorded bounds incomplete",
             Self::OutsideRecordedBounds => "Outside recorded bounds",
         }
+    }
+}
+
+/// A search-only key. Case, spacing and punctuation are tolerant; recorded
+/// text remains untouched. This is not transliteration, Unicode canonical
+/// normalization, accent folding, or a determination of historical identity.
+pub fn locality_search_key(value: &str) -> String {
+    let mut result = String::new();
+    let mut separator = false;
+    for c in value.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            if separator && !result.is_empty() {
+                result.push(' ');
+            }
+            separator = false;
+            result.push(c);
+        } else {
+            separator = true;
+        }
+    }
+    result
+}
+
+#[derive(Debug)]
+pub struct LocalityEvidenceSearch {
+    key: String,
+}
+
+impl LocalityEvidenceSearch {
+    pub fn new(name: &str) -> KinforgeResult<Self> {
+        let key = locality_search_key(name);
+        if key.is_empty() {
+            return Err(KinforgeError::Validation(
+                "Enter a locality name or jurisdiction containing letters or numbers".into(),
+            ));
+        }
+        Ok(Self { key })
+    }
+
+    /// Cached keys must be generated from the corresponding record's text
+    /// with locality_search_key. Coordinate records are never name matches.
+    pub fn matches_alias(
+        &self,
+        record: &LocalityAssertion,
+        name_key: &str,
+        date: Option<CivilDate>,
+    ) -> bool {
+        matches!(&record.value, LocalityValue::Name { .. })
+            && name_key.contains(&self.key)
+            && date.is_none_or(|d| {
+                record.date_coverage(d) != LocalityDateCoverage::OutsideRecordedBounds
+            })
+    }
+
+    pub fn matches_jurisdiction(
+        &self,
+        record: &JurisdictionRecord,
+        name_key: &str,
+        date: Option<CivilDate>,
+    ) -> bool {
+        name_key.contains(&self.key) && date.is_none_or(|d| record.from <= d && d <= record.to)
     }
 }
 
@@ -135,6 +196,64 @@ impl LocalityAssertion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_evidence_search_preserves_distinct_records_and_bounds() {
+        let day = |s| CivilDate::parse_iso(s).unwrap();
+        let from = day("1800-01-01");
+        let to = day("1850-12-31");
+        let later = day("1851-01-01");
+        let name = "Ancienne r\u{e9}gion";
+        let key = locality_search_key(name);
+        let query = LocalityEvidenceSearch::new("  ANCIENNE--R\u{c9}GION  ").unwrap();
+        assert!(LocalityEvidenceSearch::new("---").is_err());
+        assert!(LocalityEvidenceSearch::new(" ").is_err());
+        let mut alias = LocalityAssertion {
+            id: LocalityAssertionId::new(),
+            place_id: PlaceId::new(),
+            value: LocalityValue::Name {
+                text: name.into(),
+                language: Some("fr".into()),
+            },
+            from: Some(from),
+            to: Some(to),
+            provenance: "Synthetic A".into(),
+            notes: None,
+        };
+        let original = alias.clone();
+        assert!(query.matches_alias(&alias, &key, Some(from)));
+        assert!(query.matches_alias(&alias, &key, Some(to)));
+        assert!(!query.matches_alias(&alias, &key, Some(later)));
+        assert!(query.matches_alias(&alias, &key, None));
+        assert!(!LocalityEvidenceSearch::new("ancienne region")
+            .unwrap()
+            .matches_alias(&alias, &key, None));
+        assert_eq!(alias, original);
+        let jurisdiction = JurisdictionRecord {
+            id: super::super::JurisdictionId::new(),
+            place_id: alias.place_id.clone(),
+            from,
+            to,
+            category: "Civil".into(),
+            name: name.into(),
+            provenance: "Synthetic B".into(),
+        };
+        assert!(query.matches_jurisdiction(&jurisdiction, &key, Some(from)));
+        assert!(query.matches_jurisdiction(&jurisdiction, &key, Some(to)));
+        assert!(!query.matches_jurisdiction(&jurisdiction, &key, Some(later)));
+        alias.to = None;
+        assert!(query.matches_alias(&alias, &key, Some(later)));
+        assert_eq!(
+            alias.date_coverage(later),
+            LocalityDateCoverage::UnknownBounds
+        );
+        alias.value = LocalityValue::Coordinates {
+            latitude: 48.,
+            longitude: 7.,
+            uncertainty_metres: None,
+        };
+        assert!(!query.matches_alias(&alias, &key, None));
+    }
 
     #[test]
     fn date_coverage_never_turns_missing_bounds_into_established_validity() {

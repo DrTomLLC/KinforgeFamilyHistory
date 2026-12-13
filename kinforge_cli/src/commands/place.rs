@@ -4,7 +4,10 @@ use colored::Colorize;
 use kinforge_app::Application;
 use kinforge_core::{
     calendar::CivilDate,
-    models::{LocalityAssertion, LocalityAssertionId, LocalityDateCoverage, LocalityValue},
+    models::{
+        locality_assertion::{locality_search_key, LocalityEvidenceSearch},
+        LocalityAssertion, LocalityAssertionId, LocalityValue,
+    },
 };
 
 #[derive(Subcommand)]
@@ -65,6 +68,13 @@ pub enum PlaceCommands {
     SearchAliases {
         query: String,
         /// Filter by civil date; incomplete bounds remain explicitly possible matches.
+        #[arg(long)]
+        on: Option<String>,
+    },
+    /// Search sourced historical jurisdictions, without inferring place identity.
+    SearchJurisdictions {
+        query: String,
+        /// Filter by inclusive recorded civil-date bounds.
         #[arg(long)]
         on: Option<String>,
     },
@@ -167,13 +177,10 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
         }
         PlaceCommands::SearchAliases { query, on } => {
             let date = optional_date(on)?;
-            let query = query.trim().to_lowercase();
-            anyhow::ensure!(!query.is_empty(), "Enter a nonempty alias search");
+            let search = LocalityEvidenceSearch::new(&query)?;
             for record in app.database().list_locality_assertions()? {
-                if matches!(&record.value, LocalityValue::Name{text,..} if text.to_lowercase().contains(&query))
-                    && date.is_none_or(|d| {
-                        record.date_coverage(d) != LocalityDateCoverage::OutsideRecordedBounds
-                    })
+                if matches!(&record.value, LocalityValue::Name{text,..}
+                    if search.matches_alias(&record, &locality_search_key(text), date))
                 {
                     let place = app.get_place(&record.place_id)?;
                     println!(
@@ -185,6 +192,28 @@ pub fn handle(cmd: PlaceCommands, app: &Application) -> Result<()> {
                         record.provenance,
                         record.id,
                         date.map(|d| format!(" | {}", record.date_coverage(d).label()))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        PlaceCommands::SearchJurisdictions { query, on } => {
+            let date = optional_date(on)?;
+            let search = LocalityEvidenceSearch::new(&query)?;
+            for record in app.database().list_jurisdictions()? {
+                if search.matches_jurisdiction(&record, &locality_search_key(&record.name), date) {
+                    let place = app.get_place(&record.place_id)?;
+                    println!(
+                        "{} | {} | {}: {} | {} to {} | Source: {} | Assertion: {}{}",
+                        place.id,
+                        place.name,
+                        record.category,
+                        record.name,
+                        record.from,
+                        record.to,
+                        record.provenance,
+                        record.id,
+                        date.map(|_| " | Within recorded bounds")
                             .unwrap_or_default()
                     );
                 }

@@ -3,7 +3,8 @@ use kinforge_app::Application;
 use kinforge_core::{
     calendar::CivilDate,
     models::{
-        JurisdictionRecord, LocalityAssertion, LocalityDateCoverage, LocalityValue, Place, PlaceId,
+        locality_assertion::{locality_search_key as search_key, LocalityEvidenceSearch},
+        JurisdictionRecord, LocalityAssertion, LocalityValue, Place, PlaceId,
     },
     KinforgeError, KinforgeResult,
 };
@@ -27,29 +28,10 @@ pub(super) struct Directory {
     pub(super) query_error: Option<String>,
 }
 
-// Case and punctuation/spacing tolerant only. Do not strip accents, translate,
-// expand abbreviations, or infer equivalence between historical identities.
-fn search_key(value: &str) -> String {
-    let mut result = String::new();
-    let mut separator = false;
-    for c in value.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() {
-            if separator && !result.is_empty() {
-                result.push(' ');
-            }
-            separator = false;
-            result.push(c);
-        } else {
-            separator = true;
-        }
-    }
-    result
-}
-
 /// Explicit evidence searches never resolve historical identity automatically.
 #[derive(Debug)]
 pub(super) struct EvidenceQuery {
-    name: String,
+    search: LocalityEvidenceSearch,
     pub(super) date: Option<CivilDate>,
     alias: bool,
 }
@@ -79,27 +61,21 @@ pub(super) fn evidence_query(raw: &str) -> Result<Option<EvidenceQuery>, &'stati
         ),
         None => (rest, None),
     };
-    let name = search_key(name);
-    if name.is_empty() {
-        return Err("Enter a locality name or jurisdiction after the search prefix");
-    }
-    Ok(Some(EvidenceQuery { name, date, alias }))
+    let search = LocalityEvidenceSearch::new(name)
+        .map_err(|_| "Enter a locality name or jurisdiction after the search prefix")?;
+    Ok(Some(EvidenceQuery {
+        search,
+        date,
+        alias,
+    }))
 }
 
 impl EvidenceQuery {
     fn matches_alias(&self, record: &LocalityAssertion, name: &str) -> bool {
-        self.alias
-            && name.contains(&self.name)
-            && self.date.is_none_or(|date| {
-                record.date_coverage(date) != LocalityDateCoverage::OutsideRecordedBounds
-            })
+        self.alias && self.search.matches_alias(record, name, self.date)
     }
     fn matches_jurisdiction(&self, record: &JurisdictionRecord, name: &str) -> bool {
-        !self.alias
-            && name.contains(&self.name)
-            && self
-                .date
-                .is_none_or(|date| record.from <= date && date <= record.to)
+        !self.alias && self.search.matches_jurisdiction(record, name, self.date)
     }
 }
 
