@@ -61,13 +61,23 @@ pub(crate) fn table(out: &mut String, head: &[&str], rows: &[Vec<String>]) {
     out.push_str("</tbody></table>");
 }
 
+fn required_reference<'a, K: std::hash::Hash + Eq + std::fmt::Display>(
+    records: &'a HashMap<K, String>,
+    id: &K,
+    kind: &str,
+) -> kinforge_core::KinforgeResult<&'a str> {
+    records.get(id).map(String::as_str).ok_or_else(|| {
+        kinforge_core::KinforgeError::Validation(format!("Unresolved {kind} reference {id}"))
+    })
+}
+
 pub(crate) fn family(
     app: &Application,
     selected: Option<&PersonId>,
     path: &Path,
 ) -> kinforge_core::KinforgeResult<()> {
     let db = app.database();
-    db.atomic(||{
+    let out = db.atomic(||{
         let all=db.list_people()?;
         let names:HashMap<_,_>=all.iter().map(|p|(p.id.clone(),p.display_name())).collect();
         let people:Vec<_>=all.iter().filter(|p|selected.is_none_or(|id|*id==p.id)).collect();
@@ -90,20 +100,20 @@ pub(crate) fn family(
             for e in events{
                 let mut citations=Vec::new();
                 for c in db.list_citations_for_event(&e.id)?{
-                    citations.push(format!("{} | {} | {} | {}",sources.get(&c.source_id).map(String::as_str).unwrap_or("Missing source"),c.page.as_deref().unwrap_or("No locator"),c.confidence,c.notes.as_deref().unwrap_or("")));
+                    citations.push(format!("{} | {} | {} | {}",required_reference(&sources, &c.source_id, "source")?,c.page.as_deref().unwrap_or("No locator"),c.confidence,c.notes.as_deref().unwrap_or("")));
                 }
-                let others=std::iter::once(&e.person_id).chain(e.partner_id.iter()).chain(e.additional_parent_id.iter()).filter(|id|**id!=p.id).filter_map(|id|names.get(id)).cloned().collect::<Vec<_>>().join(", ");
-                rows.push(vec![e.date.as_ref().map(ToString::to_string).unwrap_or_else(||"Undated".into()),format!("{} {}",e.event_type,others),e.place_id.as_ref().and_then(|id|places.get(id)).cloned().unwrap_or_default(),[e.description,e.notes].into_iter().flatten().collect::<Vec<_>>().join("\n"),citations.join("\n")]);
+                let others=std::iter::once(&e.person_id).chain(e.partner_id.iter()).chain(e.additional_parent_id.iter()).filter(|id|**id!=p.id).map(|id| required_reference(&names,id,"person")).collect::<kinforge_core::KinforgeResult<Vec<_>>>()?.join(", ");
+                rows.push(vec![e.date.as_ref().map(ToString::to_string).unwrap_or_else(||"Undated".into()),format!("{} {}",e.event_type,others),e.place_id.as_ref().map(|id|required_reference(&places,id,"place")).transpose()?.unwrap_or_default().to_owned(),[e.description,e.notes].into_iter().flatten().collect::<Vec<_>>().join("\n"),citations.join("\n")]);
             }
             table(&mut out,&["Date","Event","Place","Details","Sources / locators"],&rows);
             out.push_str("<h3>Recorded family relationships</h3>");
             let rows=db.list_relationships_for_person(&p.id)?.into_iter().map(|r|{
                 let other=if r.person1_id==p.id{&r.person2_id}else{&r.person1_id};
-                vec![names.get(other).cloned().unwrap_or_else(||"Missing person".into()),family_tree::relation_label(&r,&p.id).into(),r.notes.unwrap_or_default()]
-            }).collect::<Vec<_>>();
+                Ok(vec![required_reference(&names,other,"person")?.to_owned(),family_tree::relation_label(&r,&p.id).into(),r.notes.unwrap_or_default()])
+            }).collect::<kinforge_core::KinforgeResult<Vec<_>>>()?;
             table(&mut out,&["Individual","Relationship to this person","Notes"],&rows);
             out.push_str("<h3>Independent source assertions</h3>");
-            let rows=claims.iter().filter(|c|c.person_id==p.id).map(|c|vec![c.field.clone(),c.proposed_value.clone(),sources.get(&c.source_id).cloned().unwrap_or_default(),c.locator.clone().unwrap_or_default(),c.transcription.clone().unwrap_or_default(),c.translation.clone().unwrap_or_default(),c.translation_notes.clone().unwrap_or_default(),format!("{}\n{}",c.status,c.rationale.as_deref().unwrap_or(""))]).collect::<Vec<_>>();
+            let rows=claims.iter().filter(|c|c.person_id==p.id).map(|c|Ok(vec![c.field.clone(),c.proposed_value.clone(),required_reference(&sources,&c.source_id,"source")?.to_owned(),c.locator.clone().unwrap_or_default(),c.transcription.clone().unwrap_or_default(),c.translation.clone().unwrap_or_default(),c.translation_notes.clone().unwrap_or_default(),format!("{}\n{}",c.status,c.rationale.as_deref().unwrap_or(""))])).collect::<kinforge_core::KinforgeResult<Vec<_>>>()?;
             table(&mut out,&["Field","Assertion","Source","Locator","Original wording","Translation","Translation provenance","Assessment"],&rows);
             out.push_str("<h3>Research tasks</h3>");
             let rows=app.list_tasks_for_person(&p.id)?.iter().map(|t|vec![t.description.clone(),t.status.to_string(),t.notes.clone().unwrap_or_default()]).collect::<Vec<_>>();
@@ -113,8 +123,17 @@ pub(crate) fn family(
             table(&mut out,&["Title","Type","Description"],&rows);
             out.push_str("</section>");
         }
-        publish(path,if selected.is_some(){"Individual family history"}else{"Family history register"},&out)
-    })
+        Ok(out)
+    })?;
+    publish(
+        path,
+        if selected.is_some() {
+            "Individual family history"
+        } else {
+            "Family history register"
+        },
+        &out,
+    )
 }
 
 #[cfg(test)]
@@ -147,5 +166,51 @@ mod tests {
         assert!(content.contains("Evidence &amp; notes"));
         assert!(family(&app, None, &file).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+    }
+
+    #[test]
+    fn unresolved_place_refuses_print_publication() {
+        let dir = std::env::temp_dir().join(format!("kf-print-ref-{}", PersonId::new()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("library.db");
+        let db = kinforge_storage::Database::open(&path).unwrap();
+        let person = kinforge_core::models::Person::new(Sex::Unknown);
+        db.insert_person(&person).unwrap();
+        let mut event = kinforge_core::models::Event::new(
+            kinforge_core::models::EventType::Birth,
+            person.id.clone(),
+        );
+        let place = kinforge_core::models::Place::new("Synthetic locality");
+        db.insert_place(&place).unwrap();
+        event.place_id = Some(place.id.clone());
+        db.insert_event(&event).unwrap();
+        drop(db);
+        let app = Application::open_existing_read_only(kinforge_config::Config {
+            database_path: path.clone(),
+            backup_on_open: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let sql = rusqlite::Connection::open(&path).unwrap();
+        sql.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        sql.execute("DELETE FROM places WHERE id=?1", [place.id.as_str()])
+            .unwrap();
+        drop(sql);
+        let dest = dir.join("report.html");
+        let err = family(&app, None, &dest).unwrap_err();
+        assert!(err.to_string().contains("Unresolved place reference"));
+        assert!(!dest.exists());
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".kf-export-")));
     }
 }

@@ -1215,6 +1215,10 @@ const HTML_CSS: &str = r#"
 
 /// Export all data as a self-contained single-file HTML document.
 pub fn html_export(db: &Database) -> KinforgeResult<String> {
+    db.atomic(|| html_export_snapshot(db))
+}
+
+fn html_export_snapshot(db: &Database) -> KinforgeResult<String> {
     use kinforge_core::calendar::local_today;
     use kinforge_core::models::{EventType, Sex};
 
@@ -1263,7 +1267,7 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
             Sex::Female => "F",
             Sex::Unknown => "?",
         };
-        let events = db.list_events_for_person(&p.id).unwrap_or_default();
+        let events = db.list_events_for_person(&p.id)?;
         let birth_yr = events
             .iter()
             .find(|e| e.event_type == EventType::Birth)
@@ -1297,8 +1301,8 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
     for p in &people {
         let name = p.display_name();
         let anchor = format!("p-{}", p.id.as_str().replace('-', ""));
-        let events = db.list_events_for_person(&p.id).unwrap_or_default();
-        let relationships = db.list_relationships_for_person(&p.id).unwrap_or_default();
+        let events = db.list_events_for_person(&p.id)?;
+        let relationships = db.list_relationships_for_person(&p.id)?;
 
         let birth_yr = events
             .iter()
@@ -1347,28 +1351,12 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
         } else {
             out.push_str("<table class=\"events\"><tr><th>Event</th><th>Date</th><th>Place</th><th>Notes</th></tr>\n");
             for e in &events {
-                let date_str = e
-                    .date
-                    .as_ref()
-                    .map(|d| {
-                        use kinforge_core::models::EventDate;
-                        match d {
-                            EventDate::Exact(nd) => nd.short(),
-                            EventDate::Approximate(nd) => format!("c. {}", nd.year_string()),
-                            EventDate::Before(nd) => format!("bef. {}", nd.year_string()),
-                            EventDate::After(nd) => format!("aft. {}", nd.year_string()),
-                            EventDate::Between(n1, n2) => {
-                                format!("{}/{}", n1.year_string(), n2.year_string())
-                            }
-                            EventDate::Verbatim(value) => value.clone(),
-                            EventDate::Unknown => String::new(),
-                        }
-                    })
-                    .unwrap_or_default();
+                let date_str = e.date.as_ref().map(ToString::to_string).unwrap_or_default();
                 let place_str = e
                     .place_id
                     .as_ref()
-                    .and_then(|pid| db.get_place(pid).ok())
+                    .map(|pid| db.get_place(pid))
+                    .transpose()?
                     .map(|pl| pl.name.clone())
                     .unwrap_or_default();
                 out.push_str(&format!(
@@ -1392,10 +1380,7 @@ pub fn html_export(db: &Database) -> KinforgeResult<String> {
                     &rel.person1_id
                 };
                 let other_anchor = format!("p-{}", other_id.as_str().replace('-', ""));
-                let other_name = db
-                    .get_person(other_id)
-                    .map(|op| op.display_name())
-                    .unwrap_or_else(|_| other_id.to_string());
+                let other_name = db.get_person(other_id)?.display_name();
                 let rel_label = rel.rel_type.to_string();
                 out.push_str(&format!(
                     "<span class=\"rel-item\"><span class=\"badge\">{rel}</span> \

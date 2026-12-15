@@ -88,12 +88,17 @@ pub fn export_gedcom_file_report(
     db: &kinforge_storage::Database,
     path: &std::path::Path,
 ) -> kinforge_core::KinforgeResult<GedcomCoverage> {
-    db.atomic(|| {
-        let coverage = GedcomCoverage::inspect(db)?;
-        kinforge_storage::backup::publish_new_file(path, |file| {
-            export_gedcom(db, &mut std::io::BufWriter::new(file))
-        })?;
-        Ok(coverage)
+    let mut coverage = None;
+    kinforge_storage::backup::publish_new_file(path, |file| {
+        db.atomic(|| {
+            let report = GedcomCoverage::inspect(db)?;
+            export_gedcom(db, &mut std::io::BufWriter::new(file))?;
+            coverage = Some(report);
+            Ok(())
+        })
+    })?;
+    coverage.ok_or_else(|| {
+        kinforge_core::KinforgeError::ImportExport("GEDCOM coverage was not captured".into())
     })
 }
 
@@ -102,10 +107,8 @@ pub fn export_json_file(
     db: &kinforge_storage::Database,
     path: &std::path::Path,
 ) -> kinforge_core::KinforgeResult<()> {
-    db.atomic(|| {
-        kinforge_storage::backup::publish_new_file(path, |file| {
-            export_json(db, &mut std::io::BufWriter::new(file))
-        })
+    kinforge_storage::backup::publish_new_file(path, |file| {
+        export_json(db, &mut std::io::BufWriter::new(file))
     })
 }
 

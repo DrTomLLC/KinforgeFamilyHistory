@@ -155,17 +155,11 @@ fn main() -> Result<()> {
         return commands::config::handle(cmd, &config, cli.config.as_deref());
     }
 
-    // A transfer preview or text export is not permission to initialize,
-    // migrate, or back up a library. Require an existing current-schema database.
+    // Exports and transfer previews must never initialize, migrate, or back
+    // up their input library. Require an existing current-schema library.
     let app = if matches!(
         &cli.command,
-        Commands::Sync(SyncCommands::Preview { .. })
-            | Commands::Export(
-                ExportCommands::Csv { .. }
-                    | ExportCommands::EventsCsv { .. }
-                    | ExportCommands::SourcesCsv { .. }
-                    | ExportCommands::Markdown { .. }
-            )
+        Commands::Sync(SyncCommands::Preview { .. }) | Commands::Export(_)
     ) {
         Application::open_existing_read_only(config)?
     } else {

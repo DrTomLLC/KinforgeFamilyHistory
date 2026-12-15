@@ -1591,6 +1591,7 @@ dependencies = [
  "kinforge_viz",
  "ratatui",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]
@@ -1690,6 +1691,7 @@ dependencies = [
  "kinforge_import_export",
  "kinforge_reports",
  "kinforge_storage",
+ "rusqlite",
  "serde_json",
  "sha2",
  "windows",

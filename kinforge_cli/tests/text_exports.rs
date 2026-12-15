@@ -170,7 +170,15 @@ fn malformed_database_values_never_publish_a_partial_text_export() {
     .unwrap();
     drop(sql);
 
-    for kind in ["csv", "events-csv", "markdown", "sources-csv"] {
+    for kind in [
+        "csv",
+        "events-csv",
+        "markdown",
+        "sources-csv",
+        "html",
+        "json",
+        "gedcom",
+    ] {
         let dest = f.0.join(format!("{kind}.txt"));
         let result = f.run(&path, kind, &dest);
         assert!(
@@ -185,5 +193,92 @@ fn malformed_database_values_never_publish_a_partial_text_export() {
         }
         assert!(!dest.exists(), "{kind} published incomplete output");
     }
+    f.no_partial_files();
+}
+
+#[test]
+fn remaining_formats_preserve_records_and_refuse_missing_inputs() {
+    let f = Fixture::new();
+    let path = f.0.join("library.db");
+    let db = Database::open(&path).unwrap();
+    let mut person = Person::new(Sex::Female);
+    person.names.push(PersonName {
+        given: Some("?lise".into()),
+        surname: Some("<Example>".into()),
+        name_type: NameType::Birth,
+        prefix: None,
+        suffix: None,
+    });
+    db.insert_person(&person).unwrap();
+    let mut place = Place::new("Old\\Town\r\n\"District\"");
+    place.latitude = Some(48.0);
+    place.longitude = Some(7.0);
+    db.insert_place(&place).unwrap();
+    db.insert_place(&Place::new("Unlocated")).unwrap();
+    let mut event = Event::new(EventType::Birth, person.id.clone());
+    event.place_id = Some(place.id.clone());
+    event.date = Some(EventDate::Approximate(
+        CivilDate::parse_iso("1837-12-10").unwrap(),
+    ));
+    db.insert_event(&event).unwrap();
+    drop(db);
+    let html = f.success("html");
+    assert!(html.contains("?lise &lt;Example&gt;"));
+    assert!(html.contains("about 10 Dec 1837"));
+    let geo: serde_json::Value = serde_json::from_str(&f.success("geojson")).unwrap();
+    assert_eq!(geo["features"].as_array().unwrap().len(), 1);
+    assert_eq!(geo["features"][0]["properties"]["name"], place.name);
+    assert_eq!(
+        geo["features"][0]["geometry"]["coordinates"],
+        serde_json::json!([7.0, 48.0])
+    );
+    let json: serde_json::Value = serde_json::from_str(&f.success("json")).unwrap();
+    assert!(json["places"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == place.name));
+    let ged = f.success("gedcom");
+    assert!(ged.contains("0 HEAD") && ged.contains("0 TRLR"));
+    let native = f.0.join("native.db");
+    let result = f.run(&path, "native", &native);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let copy = Database::open_existing_read_only(&native).unwrap();
+    assert_eq!(copy.get_event(&event.id).unwrap(), event);
+    assert_eq!(copy.get_person(&person.id).unwrap(), person);
+    assert_eq!(copy.get_place(&place.id).unwrap(), place);
+    drop(copy);
+    for kind in ["html", "geojson", "json", "gedcom", "native"] {
+        let dest = if kind == "native" {
+            native.clone()
+        } else {
+            f.0.join(format!("{kind}.txt"))
+        };
+        let before = std::fs::read(&dest).unwrap();
+        assert!(!f.run(&path, kind, &dest).status.success());
+        assert_eq!(std::fs::read(&dest).unwrap(), before);
+        let missing = f.0.join("missing.db");
+        let fresh = f.0.join(format!("missing-{kind}.db"));
+        assert!(!f.run(&missing, kind, &fresh).status.success());
+        assert!(!missing.exists() && !fresh.exists());
+    }
+    f.no_partial_files();
+    assert!(!f.0.join("backups").exists());
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    sql.execute(
+        "UPDATE places SET latitude=91 WHERE id=?1",
+        [place.id.as_str()],
+    )
+    .unwrap();
+    drop(sql);
+    let invalid = f.0.join("invalid.geojson");
+    let result = f.run(&path, "geojson", &invalid);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Invalid coordinates"));
+    assert!(!invalid.exists());
     f.no_partial_files();
 }

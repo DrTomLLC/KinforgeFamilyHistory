@@ -249,17 +249,18 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
         }
 
         ExportCommands::Html { output } => {
-            let html = html_export(app.database())?;
+            let (html, people_count) = app
+                .database()
+                .atomic(|| Ok((html_export(app.database())?, app.list_people()?.len())))?;
             kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| {
                 f.write_all(html.as_bytes())?;
                 Ok(())
             })?;
-            let people = app.list_people()?;
             println!(
                 "{} {} {}",
                 "Exported HTML \u{2192}".green().bold(),
                 output.bold(),
-                format!("({} people, {} bytes)", people.len(), html.len()).bright_black()
+                format!("({} people, {} bytes)", people_count, html.len()).bright_black()
             );
         }
 
@@ -394,34 +395,40 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
 
         ExportCommands::Geojson { output } => {
             let places = app.list_places()?;
-            let features: Vec<String> = places
-                .iter()
-                .filter_map(|p| {
-                    let lat = p.latitude?;
-                    let lon = p.longitude?;
-                    Some(format!(
-                        "    {{\"type\":\"Feature\",\"geometry\":{{\"type\":\"Point\",\"coordinates\":[{lon},{lat}]}},\"properties\":{{\"id\":\"{id}\",\"name\":\"{name}\"}}}}",
-                        lon = lon,
-                        lat = lat,
-                        id = p.id,
-                        name = p.name.replace('"', "\\\""),
+            let mut features = Vec::new();
+            let mut omitted = 0usize;
+            for p in &places {
+                let (Some(lat), Some(lon)) = (p.latitude, p.longitude) else {
+                    omitted += 1;
+                    continue;
+                };
+                if !lat.is_finite()
+                    || !lon.is_finite()
+                    || !(-90.0..=90.0).contains(&lat)
+                    || !(-180.0..=180.0).contains(&lon)
+                {
+                    return Err(kinforge_core::KinforgeError::Validation(format!(
+                        "Invalid coordinates for place {}",
+                        p.id
                     ))
-                })
-                .collect();
-            let geojson = format!(
-                "{{\n  \"type\": \"FeatureCollection\",\n  \"features\": [\n{}\n  ]\n}}\n",
-                features.join(",\n")
-            );
+                    .into());
+                }
+                features.push(serde_json::json!({
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [lon, lat]},
+                    "properties": {"id": p.id.as_str(), "name": p.name}
+                }));
+            }
+            let count = features.len();
+            let geojson = serde_json::json!({"type": "FeatureCollection", "features": features});
             kinforge_storage::backup::publish_new_file(std::path::Path::new(&output), |f| {
-                f.write_all(geojson.as_bytes())?;
+                serde_json::to_writer_pretty(&mut *f, &geojson)
+                    .map_err(|e| kinforge_core::KinforgeError::ImportExport(e.to_string()))?;
+                f.write_all(b"\n")?;
                 Ok(())
             })?;
-            println!(
-                "{} {} {}",
-                "Exported GeoJSON \u{2192}".green().bold(),
-                output.bold(),
-                format!("({} places with coordinates)", features.len()).bright_black()
-            );
+            println!("Exported GeoJSON to {output} ({count} places with coordinates)");
+            eprintln!("{omitted} places omitted because their coordinate pair is incomplete; historical coordinate assertions are not included.");
         }
     }
     Ok(())
