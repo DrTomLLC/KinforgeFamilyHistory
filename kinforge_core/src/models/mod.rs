@@ -7,6 +7,7 @@ pub mod person;
 pub mod place;
 pub mod relationship;
 pub mod source;
+pub mod source_template;
 pub mod task;
 
 pub use citation::{Citation, ConfidenceLevel};

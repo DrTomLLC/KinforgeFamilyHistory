@@ -426,6 +426,7 @@ struct RepositoryAdditionDraft {
 
 struct SourceEdit {
     original: Option<Source>,
+    template: Option<kinforge_core::models::source_template::SourceTemplate>,
     draft: Source,
     year_text: String,
 }
@@ -435,6 +436,17 @@ impl SourceEdit {
         let year_text = draft.year.map(|y| y.to_string()).unwrap_or_default();
         Self {
             original,
+            template: None,
+            draft,
+            year_text,
+        }
+    }
+    fn from_bibliography(source: &Source) -> Self {
+        let draft = kinforge_core::models::source_template::bibliographic_draft(source);
+        let year_text = draft.year.map(|year| year.to_string()).unwrap_or_default();
+        Self {
+            original: None,
+            template: None,
             draft,
             year_text,
         }
@@ -4216,6 +4228,9 @@ impl KinforgeApp {
                 if tracked_action(ui, "Edit source").clicked() && self.source_edit.is_none() {
                     self.source_edit = Some(SourceEdit::new(Some(source.clone())));
                 }
+                if tracked_action(ui, "New source from bibliography").clicked() && self.source_edit.is_none() {
+                    self.source_edit = Some(SourceEdit::from_bibliography(&source));
+                }
                 ui.separator();
                 ui.heading("Citations");
                 match app.list_citations_for_source(&id) {
@@ -4860,6 +4875,28 @@ impl KinforgeApp {
             egui::Window::new("Source details")
                 .open(&mut open)
                 .show(ctx, |ui| {
+                    use kinforge_core::models::source_template::SourceTemplate;
+                    if edit.original.is_none() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Source drafting template");
+                            let response = egui::ComboBox::from_id_salt("source_draft_template")
+                                .selected_text(edit.template.map(SourceTemplate::label).unwrap_or("Freeform"))
+                                .show_ui(ui,|ui| {
+                                    ui.selectable_value(&mut edit.template,None,"Freeform");
+                                    for template in SourceTemplate::ALL {
+                                        tracked_control(ui.selectable_value(&mut edit.template,Some(template),template.label()), &format!("source-template:{}",template.key()));
+                                    }
+                                });
+                            tracked_control(response.response,"source-template:open");
+                        });
+                        if let Some(template) = edit.template {
+                            let guidance = template.guidance();
+                            ui.small("Template field guidance").on_hover_text(format!(
+                                "Title: {}\nAuthor: {}\nPublication: {}\nRepository: {}",
+                                guidance[0], guidance[1], guidance[2], guidance[3]
+                            ));
+                        }
+                    }
                     ui.label("Title");
                     tracked_control(
                         ui.text_edit_singleline(&mut edit.draft.title),
@@ -6300,6 +6337,48 @@ mod interactive_editor_tests {
         assert_eq!(copied[0].source_id, template.source_id);
         assert_eq!(copied[0].notes, template.notes);
         assert_eq!(app.get_citation(&template.id).unwrap(), template);
+    }
+
+    #[test]
+    fn source_guidance_preserves_draft_and_bibliographic_copy_excludes_evidence() {
+        use kinforge_core::models::source_template::SourceTemplate;
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_in_memory().unwrap();
+        let mut original = Source::new("Original family register");
+        original.notes = Some("Diplomatic transcription".into());
+        original.author = Some("Recorded creator".into());
+        original.year = Some(1837);
+        let original = app.add_source_record(original).unwrap();
+        ui.app = Some(app);
+        ui.refresh_sources();
+        let mut edit = SourceEdit::from_bibliography(&original);
+        edit.draft.title = "Reviewed separate register".into();
+        edit.draft.publication = Some("Recorded imprint".into());
+        let id = edit.draft.id.clone();
+        ui.source_edit = Some(edit);
+        let ctx = egui::Context::default();
+        click(&ctx, &mut ui, "source-template:open");
+        // The popup must contain real interactive template rows.
+        click(&ctx, &mut ui, "source-template:bible");
+        let editor = ui.source_edit.as_ref().unwrap();
+        assert_eq!(editor.template, Some(SourceTemplate::FamilyBible));
+        assert_eq!(editor.draft.id, id);
+        assert_eq!(editor.draft.title, "Reviewed separate register");
+        assert_eq!(
+            editor.draft.publication.as_deref(),
+            Some("Recorded imprint")
+        );
+        assert!(editor.draft.notes.is_none());
+        assert_eq!(ui.app.as_ref().unwrap().list_sources().unwrap().len(), 1);
+        click(&ctx, &mut ui, "Save source");
+        assert!(ui.source_edit.is_none(), "{}", ui.status_msg);
+        let app = ui.app.as_ref().unwrap();
+        assert_eq!(app.get_source(&original.id).unwrap(), original);
+        let saved = app.get_source(&id).unwrap();
+        assert_eq!(saved.title, "Reviewed separate register");
+        assert_eq!(saved.year, Some(1837));
+        assert!(saved.notes.is_none());
+        assert!(app.list_citations_for_source(&id).unwrap().is_empty());
     }
 
     #[test]
