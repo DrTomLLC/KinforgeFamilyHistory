@@ -2,6 +2,7 @@
 
 mod backup_settings;
 mod bulk_media;
+mod citation_picker;
 mod desktop_style;
 mod event_order;
 mod evidence_studio;
@@ -462,6 +463,7 @@ fn parse_source_year(text: &str) -> Result<Option<i32>, String> {
 struct CitationEdit {
     original: Option<Citation>,
     reuse: Option<(Citation, Event)>,
+    picker: Option<citation_picker::Picker>,
     reuse_id: String,
     reuse_error: String,
     event_id: EventId,
@@ -482,6 +484,7 @@ impl CitationEdit {
             notes: original.as_ref().and_then(|c| c.notes.clone()),
             original,
             reuse: None,
+            picker: None,
             reuse_id: String::new(),
             reuse_error: String::new(),
             event_id,
@@ -500,13 +503,20 @@ impl CitationEdit {
             ));
         }
         app.get_source(&citation.source_id)?;
+        self.apply_reuse(citation, destination);
+        Ok(())
+    }
+
+    fn apply_reuse(&mut self, citation: Citation, destination: Event) {
+        self.reuse_id = citation.id.to_string();
+        self.reuse_error.clear();
+        self.picker = None;
         self.source_id = Some(citation.source_id.clone());
         self.page = citation.page.clone();
         self.notes = citation.notes.clone();
         // Confidence is specific to the destination evidence, not the template.
         self.confidence = ConfidenceLevel::Secondary;
         self.reuse = Some((citation, destination));
-        Ok(())
     }
 }
 
@@ -4976,6 +4986,8 @@ impl KinforgeApp {
             let mut save = false;
             let mut cancel = false;
             egui::Window::new("Citation details")
+                .default_width(540.0)
+                .vscroll(true)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label(format!("Event: {}", edit.event_id));
@@ -4985,20 +4997,34 @@ impl KinforgeApp {
                             ui.label(format!("From citation {}", template.id));
                             if let Some(app) = &self.app {
                                 match app.get_event(&template.event_id) {
-                                    Ok(event) => ui.label(format!("From: {} ? {} ? {}",
+                                    Ok(event) => ui.label(format!("From: {} | {} | {}",
                                         self.person_label(&event.person_id), event.event_type,
                                         event.date.as_ref().map(ToString::to_string).unwrap_or_else(|| "Undated".into()))),
                                     Err(e) => ui.colored_label(egui::Color32::RED, e.to_string()),
                                 };
                             }
-                            ui.label(format!("To: {} ? {} ? {}", self.person_label(&destination.person_id),
+                            ui.label(format!("To: {} | {} | {}", self.person_label(&destination.person_id),
                                 destination.event_type, destination.date.as_ref().map(ToString::to_string).unwrap_or_else(|| "Undated".into())));
                             ui.small(format!("Destination event {}", destination.id));
                             ui.label("Review locator, transcription and destination-specific confidence before saving. The original remains unchanged.");
                             if tracked_action(ui, "Clear reuse").clicked() {
                                 edit = CitationEdit::new(edit.event_id.clone(), None);
                             }
+                        } else if let Some(picker) = &mut edit.picker {
+                            ui.strong("Choose existing evidence");
+                            let chosen = self.app.as_ref().and_then(|app| picker.ui(ui, app));
+                            if let Some((citation, destination)) = chosen {
+                                edit.apply_reuse(citation, destination);
+                            } else if tracked_action(ui, "Cancel citation search").clicked() {
+                                edit.picker = None;
+                            }
                         } else {
+                            if tracked_action(ui, "Find existing citation").clicked() {
+                                match self.app.as_ref().ok_or_else(|| "No open database".to_owned()).and_then(|app| citation_picker::Picker::load(app, &edit.event_id).map_err(|e| e.to_string())) {
+                                    Ok(picker) => { edit.picker = Some(picker); edit.reuse_error.clear(); }
+                                    Err(e) => edit.reuse_error = e,
+                                }
+                            }
                             ui.horizontal(|ui| {
                                 ui.label("Reuse citation UUID:");
                                 if ui.text_edit_singleline(&mut edit.reuse_id).changed() {
@@ -5061,7 +5087,7 @@ impl KinforgeApp {
                         true,
                     );
                     ui.horizontal(|ui| {
-                        let ready = edit.reuse_error.is_empty() && (edit.reuse_id.trim().is_empty() || edit.reuse.is_some());
+                        let ready = edit.picker.is_none() && edit.reuse_error.is_empty() && (edit.reuse_id.trim().is_empty() || edit.reuse.is_some());
                         ui.add_enabled_ui(ready, |ui| {
                             save = tracked_action(ui, "Save citation").clicked();
                         });
@@ -6150,6 +6176,75 @@ mod interactive_editor_tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn graphical_citation_picker_cancels_then_reuses_exact_evidence() {
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_in_memory().unwrap();
+        let p = app
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let q = app
+            .add_person(Some("Same"), Some("Name"), Sex::Unknown, None)
+            .unwrap();
+        let from = app
+            .add_event(p.id.clone(), EventType::Census, None, None, None)
+            .unwrap();
+        let to = app
+            .add_event(q.id.clone(), EventType::Residence, None, None, None)
+            .unwrap();
+        let source = app.add_source_record(Source::new("Register")).unwrap();
+        let original = app
+            .add_citation(
+                source.id.clone(),
+                from.id.clone(),
+                Some("Sheet 2"),
+                ConfidenceLevel::Direct,
+                Some("Exact wording"),
+            )
+            .unwrap();
+        ui.app = Some(app);
+        ui.refresh_people();
+        ui.refresh_sources();
+        let mut edit = CitationEdit::new(to.id.clone(), None);
+        edit.page = Some("Unsubmitted draft".into());
+        ui.citation_edit = Some(edit);
+        let ctx = egui::Context::default();
+        click(&ctx, &mut ui, "Find existing citation");
+        assert!(ui.citation_edit.as_ref().unwrap().picker.is_some());
+        click(&ctx, &mut ui, "Cancel citation search");
+        let edit = ui.citation_edit.as_ref().unwrap();
+        assert!(edit.picker.is_none());
+        assert_eq!(edit.page.as_deref(), Some("Unsubmitted draft"));
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_citations_for_event(&to.id)
+            .unwrap()
+            .is_empty());
+        click(&ctx, &mut ui, "Find existing citation");
+        click(&ctx, &mut ui, &format!("reuse:{}", original.id));
+        let edit = ui.citation_edit.as_ref().unwrap();
+        assert!(edit.picker.is_none());
+        assert_eq!(edit.reuse.as_ref().unwrap().0, original);
+        assert_eq!(edit.page, original.page);
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_citations_for_event(&to.id)
+            .unwrap()
+            .is_empty());
+        click(&ctx, &mut ui, "Save citation");
+        assert!(ui.citation_edit.is_none(), "{}", ui.status_msg);
+        let app = ui.app.as_ref().unwrap();
+        let saved = app.list_citations_for_event(&to.id).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_ne!(saved[0].id, original.id);
+        assert_eq!(saved[0].source_id, original.source_id);
+        assert_eq!(app.get_citation(&original.id).unwrap(), original);
     }
 
     #[test]
