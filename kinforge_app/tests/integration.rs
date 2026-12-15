@@ -4544,3 +4544,71 @@ fn file_backed_locality_assertions_preserve_alternatives_and_reviewed_identity()
     );
     assert_eq!(reopened.get_place(&place.id).unwrap(), changed);
 }
+
+#[test]
+fn reviewed_citation_reuse_is_independent_and_rejects_stale_records() {
+    let a = app();
+    let p = a
+        .add_person(Some("Synthetic"), None, Sex::Unknown, None)
+        .unwrap();
+    let q = a
+        .add_person(Some("Other"), None, Sex::Unknown, None)
+        .unwrap();
+    let from = a
+        .add_event(p.id.clone(), EventType::Census, None, None, None)
+        .unwrap();
+    let to = a
+        .add_event(q.id.clone(), EventType::Residence, None, None, None)
+        .unwrap();
+    let source = a
+        .add_source_record(Source::new("Original register"))
+        .unwrap();
+    let template = a
+        .add_citation(
+            source.id.clone(),
+            from.id.clone(),
+            Some("folio 7"),
+            ConfidenceLevel::Direct,
+            Some("Original wording\n?lise"),
+        )
+        .unwrap();
+    let reuse = |template: &Citation, to: &Event| {
+        a.reuse_citation_checked(
+            template,
+            to,
+            template.page.as_deref(),
+            ConfidenceLevel::Secondary,
+            template.notes.as_deref(),
+        )
+    };
+    assert!(reuse(&template, &from).is_err());
+    let mut stale = template.clone();
+    stale.notes = Some("Stale wording".into());
+    assert!(reuse(&stale, &to).is_err());
+    let mut changed = to.clone();
+    changed.notes = Some("New evidence".into());
+    a.update_event(changed.clone()).unwrap();
+    assert!(reuse(&template, &to).is_err());
+    assert!(a.list_citations_for_event(&to.id).unwrap().is_empty());
+    let copied = reuse(&template, &changed).unwrap();
+    assert_ne!(copied.id, template.id);
+    assert_eq!(copied.event_id, to.id);
+    assert_eq!(copied.source_id, template.source_id);
+    assert_eq!(copied.page, template.page);
+    assert_eq!(copied.notes, template.notes);
+    assert_eq!(copied.confidence, ConfidenceLevel::Secondary);
+    assert!(reuse(&template, &changed).is_err());
+    assert_eq!(a.get_citation(&template.id).unwrap(), template);
+    assert_eq!(a.get_event(&from.id).unwrap(), from);
+    assert_eq!(a.get_event(&to.id).unwrap(), changed);
+    assert_eq!(
+        a.list_citations_for_event(&to.id).unwrap(),
+        vec![copied.clone()]
+    );
+    let mut distinct = copied.clone();
+    distinct.notes = Some("Independent assessment".into());
+    a.update_citation_checked(&copied, distinct.clone())
+        .unwrap();
+    assert_eq!(a.get_citation(&template.id).unwrap(), template);
+    assert_eq!(a.get_citation(&copied.id).unwrap(), distinct);
+}

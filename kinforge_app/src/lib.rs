@@ -1448,6 +1448,57 @@ impl Application {
         Ok(citation)
     }
 
+    /// Create a new independently assessed citation from a reviewed template.
+    /// Recheck both records under the writer reservation before inserting.
+    pub fn reuse_citation_checked(
+        &self,
+        template: &Citation,
+        destination: &Event,
+        page: Option<&str>,
+        confidence: ConfidenceLevel,
+        notes: Option<&str>,
+    ) -> KinforgeResult<Citation> {
+        self.db.write_reserved(|| {
+            if self.db.get_citation(&template.id)? != *template {
+                return Err(KinforgeError::Validation(
+                    "Citation template changed. Reopen and review the current record.".into(),
+                ));
+            }
+            if self.db.get_event(&destination.id)? != *destination {
+                return Err(KinforgeError::Validation(
+                    "Destination event changed. Reopen and review the current event.".into(),
+                ));
+            }
+            if template.event_id == destination.id {
+                return Err(KinforgeError::Validation(
+                    "Select a different destination event".into(),
+                ));
+            }
+            self.db.get_source(&template.source_id)?;
+            let mut draft = Citation::new(template.source_id.clone(), destination.id.clone());
+            draft.page = page.map(str::to_owned);
+            draft.confidence = confidence;
+            draft.notes = notes.map(str::to_owned);
+            if self
+                .db
+                .list_citations_for_event(&destination.id)?
+                .iter()
+                .any(|c| {
+                    c.source_id == draft.source_id
+                        && c.page == draft.page
+                        && c.confidence == draft.confidence
+                        && c.notes == draft.notes
+                })
+            {
+                return Err(KinforgeError::Validation(
+                    "An identical citation already exists on this event".into(),
+                ));
+            }
+            self.db.insert_citation(&draft)?;
+            Ok(draft)
+        })
+    }
+
     pub fn update_citation(&self, citation: Citation) -> KinforgeResult<Citation> {
         self.protected_atomic(true, || {
             self.db.update_citation(&citation)?;

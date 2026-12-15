@@ -461,6 +461,9 @@ fn parse_source_year(text: &str) -> Result<Option<i32>, String> {
 
 struct CitationEdit {
     original: Option<Citation>,
+    reuse: Option<(Citation, Event)>,
+    reuse_id: String,
+    reuse_error: String,
     event_id: EventId,
     source_id: Option<SourceId>,
     page: Option<String>,
@@ -478,8 +481,32 @@ impl CitationEdit {
                 .unwrap_or_default(),
             notes: original.as_ref().and_then(|c| c.notes.clone()),
             original,
+            reuse: None,
+            reuse_id: String::new(),
+            reuse_error: String::new(),
             event_id,
         }
+    }
+
+    fn select_reuse(&mut self, app: &Application, id: &str) -> kinforge_core::KinforgeResult<()> {
+        let citation_id = CitationId::from_str(id).map_err(|_| {
+            kinforge_core::KinforgeError::Validation("Enter the exact citation UUID".into())
+        })?;
+        let citation = app.get_citation(&citation_id)?;
+        let destination = app.get_event(&self.event_id)?;
+        if citation.event_id == destination.id {
+            return Err(kinforge_core::KinforgeError::Validation(
+                "Select a citation from a different event".into(),
+            ));
+        }
+        app.get_source(&citation.source_id)?;
+        self.source_id = Some(citation.source_id.clone());
+        self.page = citation.page.clone();
+        self.notes = citation.notes.clone();
+        // Confidence is specific to the destination evidence, not the template.
+        self.confidence = ConfidenceLevel::Secondary;
+        self.reuse = Some((citation, destination));
+        Ok(())
     }
 }
 
@@ -4911,6 +4938,12 @@ impl KinforgeApp {
                                         .map(|s| s.title)
                                         .unwrap_or_else(|e| e.to_string());
                                     ui.strong(title);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.small(c.id.to_string());
+                                        if ui.button("Copy citation ID").clicked() {
+                                            ui.ctx().copy_text(c.id.to_string());
+                                        }
+                                    });
                                     ui.label(format!(
                                         "{} | {}",
                                         c.page.as_deref().unwrap_or("No location"),
@@ -4946,12 +4979,51 @@ impl KinforgeApp {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label(format!("Event: {}", edit.event_id));
+                    if edit.original.is_none() {
+                        if let Some((template, destination)) = &edit.reuse {
+                            ui.strong("Reuse reviewed citation");
+                            ui.label(format!("From citation {}", template.id));
+                            if let Some(app) = &self.app {
+                                match app.get_event(&template.event_id) {
+                                    Ok(event) => ui.label(format!("From: {} ? {} ? {}",
+                                        self.person_label(&event.person_id), event.event_type,
+                                        event.date.as_ref().map(ToString::to_string).unwrap_or_else(|| "Undated".into()))),
+                                    Err(e) => ui.colored_label(egui::Color32::RED, e.to_string()),
+                                };
+                            }
+                            ui.label(format!("To: {} ? {} ? {}", self.person_label(&destination.person_id),
+                                destination.event_type, destination.date.as_ref().map(ToString::to_string).unwrap_or_else(|| "Undated".into())));
+                            ui.small(format!("Destination event {}", destination.id));
+                            ui.label("Review locator, transcription and destination-specific confidence before saving. The original remains unchanged.");
+                            if tracked_action(ui, "Clear reuse").clicked() {
+                                edit = CitationEdit::new(edit.event_id.clone(), None);
+                            }
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label("Reuse citation UUID:");
+                                if ui.text_edit_singleline(&mut edit.reuse_id).changed() {
+                                    edit.reuse_error.clear();
+                                }
+                            });
+                            if tracked_action(ui, "Review citation reuse").clicked() {
+                                let id = edit.reuse_id.trim().to_owned();
+                                edit.reuse_error = match self.app.as_ref().ok_or_else(|| "No open database".to_owned()).and_then(|app| edit.select_reuse(app, &id).map_err(|e| e.to_string())) {
+                                    Ok(()) => String::new(),
+                                    Err(e) => e,
+                                };
+                            }
+                        }
+                        if !edit.reuse_error.is_empty() {
+                            ui.colored_label(egui::Color32::RED, &edit.reuse_error);
+                        }
+                    }
                     let source_label = self
                         .sources
                         .iter()
                         .find(|s| Some(&s.id) == edit.source_id.as_ref())
                         .map(|s| s.title.clone())
                         .unwrap_or_else(|| "Select a source".into());
+                    ui.add_enabled_ui(edit.reuse.is_none(), |ui| {
                     egui::ComboBox::from_id_salt("citation_source")
                         .selected_text(source_label)
                         .show_ui(ui, |ui| {
@@ -4963,6 +5035,7 @@ impl KinforgeApp {
                                 );
                             }
                         });
+                    });
                     edit_optional(ui, "Page / folio / entry", &mut edit.page, false);
                     egui::ComboBox::from_id_salt("citation_confidence")
                         .selected_text(edit.confidence.to_string())
@@ -4988,7 +5061,10 @@ impl KinforgeApp {
                         true,
                     );
                     ui.horizontal(|ui| {
-                        save = tracked_action(ui, "Save citation").clicked();
+                        let ready = edit.reuse_error.is_empty() && (edit.reuse_id.trim().is_empty() || edit.reuse.is_some());
+                        ui.add_enabled_ui(ready, |ui| {
+                            save = tracked_action(ui, "Save citation").clicked();
+                        });
                         cancel = ui.button("Cancel").clicked();
                     });
                 });
@@ -5003,6 +5079,14 @@ impl KinforgeApp {
                         draft.confidence = edit.confidence.clone();
                         draft.notes = edit.notes.clone();
                         app.update_citation_checked(original, draft)
+                    } else if let Some((template, destination)) = &edit.reuse {
+                        app.reuse_citation_checked(
+                            template,
+                            destination,
+                            edit.page.as_deref(),
+                            edit.confidence.clone(),
+                            edit.notes.as_deref(),
+                        )
                     } else {
                         app.add_citation(
                             source_id,
@@ -6066,6 +6150,61 @@ mod interactive_editor_tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+    }
+
+    #[test]
+    fn desktop_citation_reuse_reviews_and_saves_independent_record() {
+        let mut ui = KinforgeApp::new();
+        let app = Application::open_in_memory().unwrap();
+        let p = app
+            .add_person(Some("Synthetic"), None, Sex::Unknown, None)
+            .unwrap();
+        let from = app
+            .add_event(p.id.clone(), EventType::Birth, None, None, None)
+            .unwrap();
+        let to = app
+            .add_event(p.id.clone(), EventType::Baptism, None, None, None)
+            .unwrap();
+        let source = app
+            .add_source_record(Source::new("Parish register"))
+            .unwrap();
+        let template = app
+            .add_citation(
+                source.id.clone(),
+                from.id.clone(),
+                Some("page 3"),
+                ConfidenceLevel::Direct,
+                Some("Original transcription"),
+            )
+            .unwrap();
+        ui.app = Some(app);
+        ui.refresh_sources();
+        let mut editor = CitationEdit::new(to.id.clone(), None);
+        editor.reuse_id = template.id.to_string();
+        ui.citation_edit = Some(editor);
+        let ctx = egui::Context::default();
+        click(&ctx, &mut ui, "Review citation reuse");
+        let edit = ui.citation_edit.as_ref().unwrap();
+        assert!(edit.reuse.is_some(), "{}", edit.reuse_error);
+        assert_eq!(edit.page, template.page);
+        assert_eq!(edit.confidence, ConfidenceLevel::Secondary);
+        assert_eq!(edit.notes, template.notes);
+        assert!(ui
+            .app
+            .as_ref()
+            .unwrap()
+            .list_citations_for_event(&to.id)
+            .unwrap()
+            .is_empty());
+        click(&ctx, &mut ui, "Save citation");
+        assert!(ui.citation_edit.is_none(), "{}", ui.status_msg);
+        let app = ui.app.as_ref().unwrap();
+        let copied = app.list_citations_for_event(&to.id).unwrap();
+        assert_eq!(copied.len(), 1);
+        assert_ne!(copied[0].id, template.id);
+        assert_eq!(copied[0].source_id, template.source_id);
+        assert_eq!(copied[0].notes, template.notes);
+        assert_eq!(app.get_citation(&template.id).unwrap(), template);
     }
 
     #[test]

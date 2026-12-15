@@ -19,6 +19,15 @@ pub enum CitationCommands {
         #[arg(long)]
         notes: Option<String>,
     },
+    /// Copy a reviewed citation to a different event (new independent record).
+    Reuse {
+        id: String,
+        #[arg(long)]
+        event: String,
+        /// Explicit destination-specific confidence; never inferred.
+        #[arg(long)]
+        confidence: String,
+    },
     /// Show a single citation's details
     Show { id: String },
     /// List citations for an event
@@ -68,6 +77,26 @@ pub fn handle(cmd: CitationCommands, app: &Application) -> Result<()> {
             );
         }
 
+        CitationCommands::Reuse {
+            id,
+            event,
+            confidence,
+        } => {
+            // Require exact identities for reuse, never an empty or ambiguous prefix.
+            let template = app.get_citation(&kinforge_core::models::CitationId::from_str(&id)?)?;
+            let destination = app.get_event(&kinforge_core::models::EventId::from_str(&event)?)?;
+            let result = app.reuse_citation_checked(
+                &template,
+                &destination,
+                template.page.as_deref(),
+                confidence.parse()?,
+                template.notes.as_deref(),
+            )?;
+            println!(
+                "Reused citation {} as {} on event {}",
+                template.id, result.id, destination.id
+            );
+        }
         CitationCommands::Show { id } => {
             let cid = app.resolve_citation_id(&id)?;
             let c = app.get_citation(&cid)?;
