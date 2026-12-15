@@ -25,3 +25,6 @@ anyhow = { workspace = true }
 colored = { workspace = true }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
 crossterm = "0.29"
+
+[dev-dependencies]
+rusqlite = { workspace = true }

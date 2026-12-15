@@ -1590,6 +1590,7 @@ dependencies = [
  "kinforge_sync",
  "kinforge_viz",
  "ratatui",
+ "rusqlite",
 ]
 
 [[package]]

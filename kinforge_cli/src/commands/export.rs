@@ -2,7 +2,10 @@ use anyhow::Result;
 use clap::Subcommand;
 use colored::Colorize;
 use kinforge_app::Application;
-use kinforge_core::models::{EventDate, EventType, RelationshipType};
+use kinforge_core::{
+    models::{EventDate, EventType, RelationshipType},
+    KinforgeResult,
+};
 use kinforge_import_export::{export_gedcom_file_report, export_json_file};
 use kinforge_reports::html_export;
 use std::io::{BufWriter, Write};
@@ -56,6 +59,32 @@ pub enum ExportCommands {
     },
 }
 
+/// Preserve field contents verbatim; quote any RFC 4180 delimiter or newline.
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_owned()
+    }
+}
+
+/// The destination becomes visible only after the complete, consistent export
+/// has been written and flushed. A failed query or write never publishes it.
+fn publish_text_export(
+    app: &Application,
+    output: &str,
+    write: impl FnOnce(&mut BufWriter<&mut std::fs::File>) -> KinforgeResult<()>,
+) -> KinforgeResult<()> {
+    kinforge_storage::backup::publish_new_file(std::path::Path::new(output), |file| {
+        app.database().atomic(|| {
+            let mut writer = BufWriter::new(file);
+            write(&mut writer)?;
+            writer.flush()?;
+            Ok(())
+        })
+    })
+}
+
 pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
     match cmd {
         ExportCommands::Gedcom { output } => {
@@ -81,121 +110,107 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
             println!("Verified native library: {output}");
         }
         ExportCommands::Csv { output } => {
-            let people = app.list_people()?;
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&output)?;
-            let mut writer = BufWriter::new(file);
+            let mut people_count = 0usize;
+            publish_text_export(app, &output, |writer| {
+                let people = app.list_people()?;
+                people_count = people.len();
 
-            writeln!(writer, "id,given,surname,sex,birth_year,death_year")?;
+                write!(writer, "id,given,surname,sex,birth_year,death_year\r\n")?;
 
-            for p in &people {
-                let given = p
-                    .names
-                    .first()
-                    .and_then(|n| n.given.as_deref())
-                    .unwrap_or("");
-                let surname = p
-                    .names
-                    .first()
-                    .and_then(|n| n.surname.as_deref())
-                    .unwrap_or("");
-                let events = app.list_events_for_person(&p.id).unwrap_or_default();
+                for p in &people {
+                    let given = p
+                        .names
+                        .first()
+                        .and_then(|n| n.given.as_deref())
+                        .unwrap_or("");
+                    let surname = p
+                        .names
+                        .first()
+                        .and_then(|n| n.surname.as_deref())
+                        .unwrap_or("");
+                    let events = app.list_events_for_person(&p.id)?;
 
-                let birth_year = events
-                    .iter()
-                    .find(|e| matches!(e.event_type, EventType::Birth))
-                    .and_then(|e| e.date.as_ref())
-                    .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
+                    let birth_year = events
+                        .iter()
+                        .find(|e| matches!(e.event_type, EventType::Birth))
+                        .and_then(|e| e.date.as_ref())
+                        .and_then(|d| match d {
+                            EventDate::Exact(nd) | EventDate::Approximate(nd) => {
+                                Some(nd.year_string())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_default();
 
-                let death_year = events
-                    .iter()
-                    .find(|e| matches!(e.event_type, EventType::Death))
-                    .and_then(|e| e.date.as_ref())
-                    .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
+                    let death_year = events
+                        .iter()
+                        .find(|e| matches!(e.event_type, EventType::Death))
+                        .and_then(|e| e.date.as_ref())
+                        .and_then(|d| match d {
+                            EventDate::Exact(nd) | EventDate::Approximate(nd) => {
+                                Some(nd.year_string())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_default();
 
-                // Escape commas in name fields
-                let escape = |s: &str| {
-                    if s.contains(',') || s.contains('"') {
-                        format!("\"{}\"", s.replace('"', "\"\""))
-                    } else {
-                        s.to_string()
-                    }
-                };
+                    write!(
+                        writer,
+                        "{},{},{},{},{},{}\r\n",
+                        p.id,
+                        csv_field(given),
+                        csv_field(surname),
+                        p.sex,
+                        birth_year,
+                        death_year
+                    )?;
+                }
 
-                writeln!(
-                    writer,
-                    "{},{},{},{},{},{}",
-                    p.id,
-                    escape(given),
-                    escape(surname),
-                    p.sex,
-                    birth_year,
-                    death_year
-                )?;
-            }
-
-            writer.flush()?;
+                Ok(())
+            })?;
             println!(
                 "{} {} {}",
                 "Exported CSV \u{2192}".green().bold(),
                 output.bold(),
-                format!("({} people)", people.len()).bright_black()
+                format!("({} people)", people_count).bright_black()
             );
         }
 
         ExportCommands::EventsCsv { output } => {
-            let people = app.list_people()?;
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&output)?;
-            let mut writer = BufWriter::new(file);
-            writeln!(writer, "person_id,person_name,event_type,date,place")?;
-
             let mut row_count = 0usize;
-            let escape = |s: &str| -> String {
-                if s.contains(',') || s.contains('"') || s.contains('\n') {
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                } else {
-                    s.to_string()
-                }
-            };
-            let id_str = |id: &kinforge_core::models::PersonId| id.as_str();
+            publish_text_export(app, &output, |writer| {
+                let people = app.list_people()?;
 
-            for p in &people {
-                let name = p.display_name();
-                let events = app.list_events_for_person(&p.id).unwrap_or_default();
-                for ev in &events {
-                    let date_str = ev.date.as_ref().map(|d| d.to_string()).unwrap_or_default();
-                    let place_str = ev
-                        .place_id
-                        .as_ref()
-                        .and_then(|pid| app.get_place(pid).ok())
-                        .map(|pl| pl.name)
-                        .unwrap_or_default();
-                    writeln!(
-                        writer,
-                        "{},{},{},{},{}",
-                        escape(&id_str(&p.id)),
-                        escape(&name),
-                        escape(&ev.event_type.to_string()),
-                        escape(&date_str),
-                        escape(&place_str)
-                    )?;
-                    row_count += 1;
+                write!(writer, "person_id,person_name,event_type,date,place\r\n")?;
+
+                let id_str = |id: &kinforge_core::models::PersonId| id.as_str();
+
+                for p in &people {
+                    let name = p.display_name();
+                    let events = app.list_events_for_person(&p.id)?;
+                    for ev in &events {
+                        let date_str = ev.date.as_ref().map(|d| d.to_string()).unwrap_or_default();
+                        let place_str = ev
+                            .place_id
+                            .as_ref()
+                            .map(|pid| app.get_place(pid))
+                            .transpose()?
+                            .map(|pl| pl.name)
+                            .unwrap_or_default();
+                        write!(
+                            writer,
+                            "{},{},{},{},{}\r\n",
+                            csv_field(&id_str(&p.id)),
+                            csv_field(&name),
+                            csv_field(&ev.event_type.to_string()),
+                            csv_field(&date_str),
+                            csv_field(&place_str)
+                        )?;
+                        row_count += 1;
+                    }
                 }
-            }
-            writer.flush()?;
+                Ok(())
+            })?;
             println!(
                 "{} {} {}",
                 "Exported events CSV \u{2192}".green().bold(),
@@ -205,41 +220,31 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
         }
 
         ExportCommands::SourcesCsv { output } => {
-            let sources = app.list_sources()?;
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&output)?;
-            let mut writer = BufWriter::new(file);
-            writeln!(writer, "id,title,author,year,citation_count")?;
-            let escape = |s: &str| -> String {
-                if s.contains(',') || s.contains('"') || s.contains('\n') {
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                } else {
-                    s.to_string()
+            let mut source_count = 0usize;
+            publish_text_export(app, &output, |writer| {
+                let sources = app.list_sources()?;
+                source_count = sources.len();
+
+                write!(writer, "id,title,author,year,citation_count\r\n")?;
+                for s in &sources {
+                    let citation_count = app.list_citations_for_source(&s.id)?.len();
+                    write!(
+                        writer,
+                        "{},{},{},{},{}\r\n",
+                        csv_field(&s.id.as_str()),
+                        csv_field(&s.title),
+                        csv_field(s.author.as_deref().unwrap_or("")),
+                        s.year.map(|y| y.to_string()).unwrap_or_default(),
+                        citation_count
+                    )?;
                 }
-            };
-            for s in &sources {
-                let citation_count = app
-                    .list_citations_for_source(&s.id)
-                    .map(|v| v.len())
-                    .unwrap_or(0);
-                writeln!(
-                    writer,
-                    "{},{},{},{},{}",
-                    escape(&s.id.as_str()),
-                    escape(&s.title),
-                    escape(s.author.as_deref().unwrap_or("")),
-                    s.year.map(|y| y.to_string()).unwrap_or_default(),
-                    citation_count
-                )?;
-            }
-            writer.flush()?;
+                Ok(())
+            })?;
             println!(
                 "{} {} {}",
                 "Exported sources CSV \u{2192}".green().bold(),
                 output.bold(),
-                format!("({} sources)", sources.len()).bright_black()
+                format!("({} sources)", source_count).bright_black()
             );
         }
 
@@ -259,129 +264,131 @@ pub fn handle(cmd: ExportCommands, app: &Application) -> Result<()> {
         }
 
         ExportCommands::Markdown { output } => {
-            let mut people = app.list_people()?;
-            people.sort_by_key(|a| a.display_name());
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&output)?;
-            let mut w = BufWriter::new(file);
+            let mut people_count = 0usize;
+            publish_text_export(app, &output, |w| {
+                let mut people = app.list_people()?;
+                people.sort_by_key(|a| a.display_name());
+                people_count = people.len();
 
-            writeln!(w, "# Family History Register")?;
-            writeln!(w)?;
-            writeln!(w, "_Generated by Kinforge_")?;
-            writeln!(w)?;
-            writeln!(w, "---")?;
-            writeln!(w)?;
-
-            for p in &people {
-                let events = app.list_events_for_person(&p.id).unwrap_or_default();
-
-                let birth_year = events
-                    .iter()
-                    .find(|e| matches!(e.event_type, EventType::Birth))
-                    .and_then(|e| e.date.as_ref())
-                    .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
-                        _ => None,
-                    });
-                let death_year = events
-                    .iter()
-                    .find(|e| matches!(e.event_type, EventType::Death))
-                    .and_then(|e| e.date.as_ref())
-                    .and_then(|d| match d {
-                        EventDate::Exact(nd) | EventDate::Approximate(nd) => Some(nd.year_string()),
-                        _ => None,
-                    });
-
-                let life_str = match (birth_year.as_deref(), death_year.as_deref()) {
-                    (Some(b), Some(d)) => format!(" (b. {} – d. {})", b, d),
-                    (Some(b), None) => format!(" (b. {})", b),
-                    (None, Some(d)) => format!(" (d. {})", d),
-                    (None, None) => String::new(),
-                };
-
-                writeln!(w, "## {}{}", p.display_name(), life_str)?;
+                writeln!(w, "# Family History Register")?;
                 writeln!(w)?;
-                writeln!(w, "**ID:** `{}`  ", p.id)?;
-                writeln!(w, "**Sex:** {}  ", p.sex)?;
-                if let Some(ref notes) = p.notes {
-                    writeln!(w)?;
-                    writeln!(w, "_{}_", notes.replace('_', "\\_"))?;
-                }
-
-                if !events.is_empty() {
-                    writeln!(w)?;
-                    writeln!(w, "### Events")?;
-                    writeln!(w)?;
-                    for ev in &events {
-                        let date_s = ev.date.as_ref().map(|d| d.to_string()).unwrap_or_default();
-                        let place_s = ev
-                            .place_id
-                            .as_ref()
-                            .and_then(|pid| app.get_place(pid).ok())
-                            .map(|pl| format!(", {}", pl.name))
-                            .unwrap_or_default();
-                        writeln!(
-                            w,
-                            "- **{}**{}{}",
-                            ev.event_type,
-                            if date_s.is_empty() {
-                                String::new()
-                            } else {
-                                format!(": {}", date_s)
-                            },
-                            place_s
-                        )?;
-                    }
-                }
-
-                let rels = app.list_relationships_for_person(&p.id).unwrap_or_default();
-                if !rels.is_empty() {
-                    writeln!(w)?;
-                    writeln!(w, "### Relationships")?;
-                    writeln!(w)?;
-                    for rel in &rels {
-                        let is_p1 = rel.person1_id == p.id;
-                        let other_id = if is_p1 {
-                            &rel.person2_id
-                        } else {
-                            &rel.person1_id
-                        };
-                        let other_name = app
-                            .get_person(other_id)
-                            .map(|op| op.display_name())
-                            .unwrap_or_else(|_| other_id.to_string());
-                        let label = match (&rel.rel_type, is_p1) {
-                            (RelationshipType::ParentChild, true) => "Parent of",
-                            (RelationshipType::ParentChild, false) => "Child of",
-                            (RelationshipType::Spouse, _) => "Spouse of",
-                            (RelationshipType::Sibling, _) => "Sibling of",
-                            (RelationshipType::AdoptiveParent, true) => "Adoptive parent of",
-                            (RelationshipType::AdoptiveParent, false) => "Adopted by",
-                            (RelationshipType::Godparent, true) => "Godparent of",
-                            (RelationshipType::Godparent, false) => "Godchild of",
-                            (RelationshipType::HalfSibling, _) => "Half-sibling of",
-                            (RelationshipType::StepParent, true) => "Stepparent of",
-                            (RelationshipType::StepParent, false) => "Stepchild of",
-                            (RelationshipType::Foster, true) => "Foster parent of",
-                            (RelationshipType::Foster, false) => "Foster child of",
-                        };
-                        writeln!(w, "- **{}** {}", label, other_name)?;
-                    }
-                }
-
+                writeln!(w, "_Generated by Kinforge_")?;
                 writeln!(w)?;
                 writeln!(w, "---")?;
                 writeln!(w)?;
-            }
 
-            w.flush()?;
+                for p in &people {
+                    let events = app.list_events_for_person(&p.id)?;
+
+                    let birth_year = events
+                        .iter()
+                        .find(|e| matches!(e.event_type, EventType::Birth))
+                        .and_then(|e| e.date.as_ref())
+                        .and_then(|d| match d {
+                            EventDate::Exact(nd) | EventDate::Approximate(nd) => {
+                                Some(nd.year_string())
+                            }
+                            _ => None,
+                        });
+                    let death_year = events
+                        .iter()
+                        .find(|e| matches!(e.event_type, EventType::Death))
+                        .and_then(|e| e.date.as_ref())
+                        .and_then(|d| match d {
+                            EventDate::Exact(nd) | EventDate::Approximate(nd) => {
+                                Some(nd.year_string())
+                            }
+                            _ => None,
+                        });
+
+                    let life_str = match (birth_year.as_deref(), death_year.as_deref()) {
+                        (Some(b), Some(d)) => format!(" (b. {} – d. {})", b, d),
+                        (Some(b), None) => format!(" (b. {})", b),
+                        (None, Some(d)) => format!(" (d. {})", d),
+                        (None, None) => String::new(),
+                    };
+
+                    writeln!(w, "## {}{}", p.display_name(), life_str)?;
+                    writeln!(w)?;
+                    writeln!(w, "**ID:** `{}`  ", p.id)?;
+                    writeln!(w, "**Sex:** {}  ", p.sex)?;
+                    if let Some(ref notes) = p.notes {
+                        writeln!(w)?;
+                        writeln!(w, "_{}_", notes.replace('_', "\\_"))?;
+                    }
+
+                    if !events.is_empty() {
+                        writeln!(w)?;
+                        writeln!(w, "### Events")?;
+                        writeln!(w)?;
+                        for ev in &events {
+                            let date_s =
+                                ev.date.as_ref().map(|d| d.to_string()).unwrap_or_default();
+                            let place_s = ev
+                                .place_id
+                                .as_ref()
+                                .map(|pid| app.get_place(pid))
+                                .transpose()?
+                                .map(|pl| format!(", {}", pl.name))
+                                .unwrap_or_default();
+                            writeln!(
+                                w,
+                                "- **{}**{}{}",
+                                ev.event_type,
+                                if date_s.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(": {}", date_s)
+                                },
+                                place_s
+                            )?;
+                        }
+                    }
+
+                    let rels = app.list_relationships_for_person(&p.id)?;
+                    if !rels.is_empty() {
+                        writeln!(w)?;
+                        writeln!(w, "### Relationships")?;
+                        writeln!(w)?;
+                        for rel in &rels {
+                            let is_p1 = rel.person1_id == p.id;
+                            let other_id = if is_p1 {
+                                &rel.person2_id
+                            } else {
+                                &rel.person1_id
+                            };
+                            let other_name = app.get_person(other_id)?.display_name();
+                            let label = match (&rel.rel_type, is_p1) {
+                                (RelationshipType::ParentChild, true) => "Parent of",
+                                (RelationshipType::ParentChild, false) => "Child of",
+                                (RelationshipType::Spouse, _) => "Spouse of",
+                                (RelationshipType::Sibling, _) => "Sibling of",
+                                (RelationshipType::AdoptiveParent, true) => "Adoptive parent of",
+                                (RelationshipType::AdoptiveParent, false) => "Adopted by",
+                                (RelationshipType::Godparent, true) => "Godparent of",
+                                (RelationshipType::Godparent, false) => "Godchild of",
+                                (RelationshipType::HalfSibling, _) => "Half-sibling of",
+                                (RelationshipType::StepParent, true) => "Stepparent of",
+                                (RelationshipType::StepParent, false) => "Stepchild of",
+                                (RelationshipType::Foster, true) => "Foster parent of",
+                                (RelationshipType::Foster, false) => "Foster child of",
+                            };
+                            writeln!(w, "- **{}** {}", label, other_name)?;
+                        }
+                    }
+
+                    writeln!(w)?;
+                    writeln!(w, "---")?;
+                    writeln!(w)?;
+                }
+
+                Ok(())
+            })?;
             println!(
                 "{} {} {}",
                 "Exported Markdown →".green().bold(),
                 output.bold(),
-                format!("({} people)", people.len()).bright_black()
+                format!("({} people)", people_count).bright_black()
             );
         }
 
